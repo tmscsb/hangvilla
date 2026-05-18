@@ -24,7 +24,8 @@
 
     const sheet = app.currentSheet;
     const secPerBeat = 60 / sheet.tempo;
-    const staffIds = new Set(app.resolvePlaybackStaffIds());
+    const playbackStaffIds = app.resolvePlaybackStaffIds();
+    const staffIds = new Set(playbackStaffIds);
     const events = buildPlaybackEvents(sheet.staves.filter(staff => staffIds.has(staff.id)), secPerBeat);
     if (!events.length) return;
     const ready = await ensureAudioReady();
@@ -35,6 +36,10 @@
       0
     );
 
+    window.dispatchEvent(new CustomEvent('hangvilla-playback-start', {
+      detail: { staffIds: playbackStaffIds }
+    }));
+
     app.isPlaying = true;
     let stopped = false;
     const timers: ReturnType<typeof setTimeout>[] = [];
@@ -42,30 +47,32 @@
       stopped = true;
       timers.forEach(clearTimeout);
       stopAllMidi();
+      app.isPlaying = false;
       app.playingNoteId = null;
       app.playingNoteIds = [];
+      stopRef = null;
     };
 
-    const startAt = audioNow() + 0.06;
     for (const event of events) {
-      const highlightTimer = setTimeout(() => {
+      const eventTimer = setTimeout(() => {
         if (stopped) return;
         app.playingNoteIds = event.notes.map(({ note }) => note.id);
         app.playingNoteId = app.playingNoteIds[0] ?? null;
-      }, event.offsetSec * 1000);
-      timers.push(highlightTimer);
 
-      for (let i = 0; i < event.notes.length; i++) {
-        const { note, durationSec } = event.notes[i];
-        const gate = playbackGate(durationSec);
-        const velocity = eventVelocity(event.offsetBeat, i, getMeasureCapacity(sheet.timeSignature));
-        playMidiAt(
-          noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature),
-          gate,
-          startAt + event.offsetSec,
-          velocity
-        );
-      }
+        const now = audioNow();
+        for (let i = 0; i < event.notes.length; i++) {
+          const { note, durationSec } = event.notes[i];
+          const gate = playbackGate(durationSec);
+          const velocity = eventVelocity(event.offsetBeat, i, getMeasureCapacity(sheet.timeSignature));
+          playMidiAt(
+            noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature),
+            gate,
+            now + 0.004,
+            velocity
+          );
+        }
+      }, event.offsetSec * 1000);
+      timers.push(eventTimer);
     }
 
     const endTimer = setTimeout(() => {

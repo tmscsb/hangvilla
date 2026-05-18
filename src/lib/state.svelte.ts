@@ -45,10 +45,7 @@ class AppState {
 
   hoveredMidi = $state<number | null>(null);
   sidebarOpen = $state(false);
-  recordMode = $state(true);
-  previewInSheet = $state(
-    typeof localStorage !== 'undefined' ? localStorage.getItem('hangvilla-preview-in-sheet') === '1' : false
-  );
+  recordMode = $state(false);
   staffDensity = $state<'tight' | 'normal' | 'loose'>(
     (typeof localStorage !== 'undefined' && (localStorage.getItem('hangvilla-density') as any)) || 'normal'
   );
@@ -60,13 +57,6 @@ class AppState {
   setStaffDensity(d: 'tight' | 'normal' | 'loose'): void {
     this.staffDensity = d;
     if (typeof localStorage !== 'undefined') localStorage.setItem('hangvilla-density', d);
-  }
-
-  setPreviewInSheet(enabled: boolean): void {
-    this.previewInSheet = enabled;
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('hangvilla-preview-in-sheet', enabled ? '1' : '0');
-    }
   }
 
   private mut(fn: (s: Sheet[]) => Sheet[]): void {

@@ -138,17 +138,6 @@
       <span>{app.isRest ? 'rest' : 'note'} · {durationNames[app.selectedDuration]}{app.isDotted ? ' dotted' : ''}</span>
     </div>
     {#if !collapsed}
-      <label class="inline-flex items-center gap-[7px] min-h-[28px] text-[12px] text-[var(--ink-2)] cursor-pointer select-none">
-        <input
-          class="accent-[var(--accent)]"
-          type="checkbox"
-          checked={app.previewInSheet}
-          onchange={(e) => app.setPreviewInSheet((e.currentTarget as HTMLInputElement).checked)}
-        />
-        <span>Show in sheet</span>
-      </label>
-    {/if}
-    {#if !collapsed}
       <span class="text-[var(--ink-3)] text-[12px] max-[640px]:hidden">click key or staff to place</span>
     {/if}
   </div>

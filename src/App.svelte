@@ -36,6 +36,8 @@
   let exportOpen = $state(false);
   let urlSaveStatus = $state<'idle' | 'saved' | 'failed'>('idle');
   let urlSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let syncingStaffScroll = false;
+  const staffScrollEls = new Map<string, HTMLDivElement>();
 
   let viewportW = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
   const screenSize = $derived<'mobile' | 'tablet' | 'desktop'>(
@@ -96,6 +98,82 @@
     const b = staves[staffIdx + 1];
     return !!a.groupId && a.groupId === b.groupId;
   }
+
+  function registerStaffScroll(node: HTMLDivElement, staffId: string) {
+    staffScrollEls.set(staffId, node);
+
+    return {
+      update(nextStaffId: string) {
+        if (nextStaffId === staffId) return;
+        if (staffScrollEls.get(staffId) === node) staffScrollEls.delete(staffId);
+        staffId = nextStaffId;
+        staffScrollEls.set(staffId, node);
+      },
+      destroy() {
+        if (staffScrollEls.get(staffId) === node) staffScrollEls.delete(staffId);
+      }
+    };
+  }
+
+  function linkedStaffIds(staffIds: string[]): Set<string> {
+    const ids = new Set(staffIds);
+    const groupIds = new Set(
+      staves
+        .filter(staff => ids.has(staff.id) && staff.groupId)
+        .map(staff => staff.groupId!)
+    );
+
+    for (const staff of staves) {
+      if (staff.groupId && groupIds.has(staff.groupId)) ids.add(staff.id);
+    }
+
+    return ids;
+  }
+
+  function withStaffScrollSync(fn: () => void): void {
+    syncingStaffScroll = true;
+    fn();
+    window.setTimeout(() => {
+      syncingStaffScroll = false;
+    }, 0);
+  }
+
+  function syncLinkedStaffScroll(sourceStaffId: string): void {
+    if (syncingStaffScroll) return;
+    const sourceStaff = staves.find(staff => staff.id === sourceStaffId);
+    if (!sourceStaff?.groupId) return;
+
+    const sourceEl = staffScrollEls.get(sourceStaffId);
+    if (!sourceEl) return;
+
+    withStaffScrollSync(() => {
+      for (const staff of staves) {
+        if (staff.id === sourceStaffId || staff.groupId !== sourceStaff.groupId) continue;
+        const targetEl = staffScrollEls.get(staff.id);
+        if (targetEl) targetEl.scrollLeft = sourceEl.scrollLeft;
+      }
+    });
+  }
+
+  function resetPlaybackStaffScroll(staffIds: string[]): void {
+    const ids = linkedStaffIds(staffIds);
+    withStaffScrollSync(() => {
+      for (const staffId of ids) {
+        const el = staffScrollEls.get(staffId);
+        if (el) el.scrollLeft = 0;
+      }
+    });
+  }
+
+  $effect(() => {
+    function handlePlaybackStart(event: Event) {
+      const staffIds = (event as CustomEvent<{ staffIds?: string[] }>).detail?.staffIds;
+      resetPlaybackStaffScroll(staffIds?.length ? staffIds : app.resolvePlaybackStaffIds());
+    }
+
+    window.addEventListener('hangvilla-playback-start', handlePlaybackStart);
+    return () => window.removeEventListener('hangvilla-playback-start', handlePlaybackStart);
+  });
 
   async function saveSheetToUrl() {
     if (!sheet) return;
@@ -288,8 +366,10 @@
 
               <div
                 class="overflow-x-auto overflow-y-visible px-1 py-0.5 cursor-pointer [scrollbar-color:var(--line)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar]:h-[5px] [&::-webkit-scrollbar]:w-[5px] [&::-webkit-scrollbar-thumb]:rounded-[3px] [&::-webkit-scrollbar-thumb]:bg-[var(--line)]"
+                use:registerStaffScroll={staff.id}
                 role="button"
                 tabindex="0"
+                onscroll={() => syncLinkedStaffScroll(staff.id)}
                 onclick={() => { app.activeStaffId = staff.id; app.selectedNoteId = null; app.selectedMeasureId = null; }}
                 onkeydown={(e) => { if (e.key === 'Enter') app.activeStaffId = staff.id; }}
               >
@@ -361,7 +441,7 @@
         </span>
         {#if midi.supported}
           <span
-            class="inline-flex items-center gap-[5px] h-6 px-[9px] border border-[var(--line)] rounded-full font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] tracking-[0.06em] uppercase text-[var(--ink-3)] bg-transparent shrink-0"
+            class="midi-badge inline-flex items-center gap-[5px] h-6 px-[9px] border border-[var(--line)] rounded-full font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] tracking-[0.06em] uppercase text-[var(--ink-3)] bg-transparent shrink-0"
             class:midi-connected={midi.connected}
             title={midi.error ?? (midi.connected ? midi.deviceName ?? 'MIDI connected' : 'No MIDI device detected')}
           >
@@ -393,158 +473,6 @@
 <ExportModal open={exportOpen} onClose={() => { exportOpen = false; }} />
 
 <style>
-  .app-shell {
-    display: flex;
-    height: 100dvh;
-    overflow: hidden;
-    background: var(--bg);
-    color: var(--ink);
-  }
-
-  .main-column {
-    display: flex;
-    flex: 1;
-    min-width: 0;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
-  .sidebar-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    background: rgb(10 14 17 / 0.38);
-  }
-
-  .sidebar-drawer {
-    position: fixed;
-    inset: 0 auto 0 0;
-    z-index: 50;
-    display: flex;
-    transform: translateX(-100%);
-    transition: transform 220ms cubic-bezier(0.4, 0, 0.2, 1);
-  }
-
-  .sidebar-drawer.open {
-    transform: translateX(0);
-  }
-
-  .sidebar-drawer:not(.open) .sidebar-close {
-    display: none;
-  }
-
-  .sidebar-close {
-    position: absolute;
-    top: 10px;
-    right: -36px;
-    display: grid;
-    width: 32px;
-    height: 32px;
-    place-items: center;
-    border: 1px solid var(--line);
-    border-radius: 0 6px 6px 0;
-    background: var(--surface);
-    color: var(--muted);
-    cursor: pointer;
-  }
-
-  .top-bar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    height: 52px;
-    padding: 0 14px;
-    flex-shrink: 0;
-    border-bottom: 1px solid var(--line);
-    background: color-mix(in oklch, var(--surface) 88%, transparent);
-    backdrop-filter: blur(20px);
-  }
-
-  .brand-lockup {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .brand-mark {
-    display: grid;
-    width: 26px;
-    height: 26px;
-    place-items: center;
-    border-radius: 7px;
-    background: var(--accent);
-    color: white;
-    box-shadow: 0 4px 12px color-mix(in oklch, var(--accent) 24%, transparent);
-  }
-
-  .brand-name,
-  .title-button,
-  .title-input {
-    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-    font-size: 14px;
-    font-weight: 600;
-    letter-spacing: 0;
-  }
-
-  .brand-name {
-    color: var(--ink);
-  }
-
-  .crumb {
-    color: var(--muted);
-  }
-
-  .title-button {
-    max-width: min(34vw, 320px);
-    overflow: hidden;
-    border: 0;
-    background: transparent;
-    color: var(--ink);
-    cursor: text;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .title-button:hover {
-    color: var(--accent);
-  }
-
-  .title-input {
-    min-width: 160px;
-    max-width: 320px;
-    border: 0;
-    border-bottom: 1px solid var(--accent);
-    outline: 0;
-    background: transparent;
-    color: var(--ink);
-  }
-
-  .top-spacer,
-  .piano-spacer {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .staff-area {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 14px 16px;
-    background:
-      linear-gradient(180deg, color-mix(in oklch, var(--bg) 88%, white), var(--bg)),
-      radial-gradient(circle at 12% 0%, rgb(82 126 150 / 0.08), transparent 28%);
-    scrollbar-color: var(--line) transparent;
-    scrollbar-width: thin;
-  }
-
-  .staff-stack {
-    display: flex;
-    max-width: 1200px;
-    margin: 0 auto;
-    flex-direction: column;
-  }
-
   .staff-card {
     padding: 9px 14px 10px;
     border: 1px solid var(--line);
@@ -579,97 +507,6 @@
     border-color: color-mix(in oklch, var(--accent) 45%, var(--line));
     background: color-mix(in oklch, var(--accent) 10%, var(--surface));
     color: var(--accent);
-  }
-
-  .staff-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 7px;
-  }
-
-  .staff-meta,
-  .staff-actions,
-  .piano-head {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-  }
-
-  .staff-title,
-  .section-label {
-    font-family: "JetBrains Mono", ui-monospace, monospace;
-    font-size: 10px;
-    line-height: 1;
-    color: var(--muted);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-
-  .staff-scroll {
-    overflow-x: auto;
-    overflow-y: visible;
-    padding: 2px 4px;
-    cursor: pointer;
-    scrollbar-color: var(--line) transparent;
-    scrollbar-width: thin;
-  }
-
-  .staff-scroll::-webkit-scrollbar,
-  .staff-area::-webkit-scrollbar {
-    height: 5px;
-    width: 5px;
-  }
-
-  .staff-scroll::-webkit-scrollbar-thumb,
-  .staff-area::-webkit-scrollbar-thumb {
-    border-radius: 3px;
-    background: var(--line);
-  }
-
-  .add-staff-card {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    height: 40px;
-    border: 1px dashed color-mix(in oklch, var(--muted) 48%, var(--line));
-    border-radius: 8px;
-    background: transparent;
-    color: var(--muted);
-    cursor: pointer;
-    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-    font-size: 12px;
-    font-weight: 600;
-  }
-
-  .add-staff-card:hover {
-    border-color: var(--accent);
-    color: var(--accent);
-    background: color-mix(in oklch, var(--accent) 6%, transparent);
-  }
-
-  .empty-state {
-    display: grid;
-    height: 96px;
-    place-items: center;
-    color: var(--muted);
-    font-size: 13px;
-  }
-
-  .conn-row {
-    height: 8px;
-    margin-bottom: 0;
-    display: flex;
-    align-items: center;
-    padding-left: 0;
-    transition: border-color 150ms;
-  }
-
-  .conn-row.conn-linked {
-    border-left: 3px solid color-mix(in oklch, var(--accent) 76%, transparent);
-    padding-left: 10px;
   }
 
   .staff-connector {
@@ -735,38 +572,6 @@
     background: color-mix(in oklch, var(--accent) 7%, var(--surface));
     color: color-mix(in oklch, var(--accent) 72%, var(--ink-2));
     font-size: 9px;
-  }
-
-  .conn-label {
-    font-size: 8px;
-    font-family: "JetBrains Mono", ui-monospace, monospace;
-    letter-spacing: 0.1em;
-    color: color-mix(in oklch, var(--accent) 56%, transparent);
-    text-transform: uppercase;
-  }
-
-  .piano-dock {
-    flex-shrink: 0;
-    border-top: 1px solid var(--line);
-    background: var(--surface);
-    color: var(--ink-2);
-    box-shadow: 0 -6px 20px rgb(18 24 29 / 0.05);
-  }
-
-  .piano-head {
-    min-height: 42px;
-    padding: 7px 14px;
-    border-bottom: 1px solid var(--line);
-    background: color-mix(in oklch, var(--surface) 82%, var(--bg));
-  }
-
-  .piano-head .section-label {
-    color: var(--ink-3);
-  }
-
-  .piano-hint {
-    color: var(--ink-3);
-    font-size: 12px;
   }
 
   .midi-badge {
@@ -879,51 +684,7 @@
     font-size: 11px;
   }
 
-  .key-well {
-    position: relative;
-    z-index: 3;
-    height: 0;
-    pointer-events: none;
-    background: transparent;
-  }
-
-  .keyboard-pad {
-    padding: 0 0 4px;
-  }
-
-  .key-bed {
-    height: 4px;
-    border-top: 1px solid var(--line);
-    background: var(--surface-2);
-    box-shadow: none;
-  }
-
-  @media (max-width: 1023px) {
-    .staff-stack {
-      max-width: 720px;
-    }
-  }
-
   @media (max-width: 720px) {
-    .top-bar {
-      gap: 7px;
-      padding: 0 10px;
-      height: 48px;
-    }
-
-    .brand-name,
-    .crumb,
-    .top-bar .tag,
-    .top-bar .toolbar-divider,
-    .top-bar .btn:not(.btn-icon),
-    .piano-hint {
-      display: none;
-    }
-
-    .staff-area {
-      padding: 8px 6px;
-    }
-
     .staff-card {
       padding: 8px;
       border-radius: 6px;
@@ -932,29 +693,9 @@
     .staff-connector {
       min-height: 30px;
     }
-
-    .staff-actions .btn-small {
-      display: none;
-    }
   }
 
-  /* Mobile: lift piano dock above bottom tab-bar (60px + safe-area) */
   @media (max-width: 699px) {
-    .app-shell {
-      padding-bottom: calc(60px + env(safe-area-inset-bottom));
-      height: 100dvh;
-    }
-
-    .piano-head {
-      padding: 6px 10px;
-      min-height: 38px;
-    }
-
-    .piano-head .section-label,
-    .piano-head .tag {
-      display: none;
-    }
-
     .range-seg {
       height: 28px;
     }

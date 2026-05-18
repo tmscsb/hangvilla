@@ -1,6 +1,6 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
-  import { exportSheet, type ExportFormat, type PaperSize } from '$lib/export';
+  import type { ExportFormat, PaperSize } from '$lib/export';
   import X from '@lucide/svelte/icons/x';
   import FileDown from '@lucide/svelte/icons/file-down';
   import FileImage from '@lucide/svelte/icons/file-image';
@@ -40,6 +40,7 @@
     busy = true;
     error = null;
     try {
+      const { exportSheet } = await import('$lib/export');
       await exportSheet(sheet, { format, paper, title: title.trim() || sheet.title, composer: composer.trim() || undefined });
       onClose();
     } catch (e) {

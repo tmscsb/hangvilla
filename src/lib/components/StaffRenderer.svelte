@@ -17,11 +17,12 @@
 
   const isMobile = $derived(screenSize === 'mobile');
 
-  const densityMap = { tight: 8, normal: 10, loose: 12 } as const;
-  const LS = $derived(compact ? 9 : densityMap[app.staffDensity]);
+  const lineSpacingByDensity = { tight: 8, normal: 10, loose: 12 } as const;
+  const beatWidthByDensity = { tight: 26, normal: 30, loose: 34 } as const;
+  const LS = $derived(compact ? 9 : lineSpacingByDensity[app.staffDensity]);
   const ST = $derived(compact ? 22 : 30);                       // staff top
   const HS = $derived(LS / 2);                                  // half step
-  const BW = $derived(isMobile ? 26 : compact ? 28 : 38);      // beat width (quarter note)
+  const BW = $derived(isMobile ? 22 : compact ? 24 : beatWidthByDensity[app.staffDensity]); // beat width (quarter note)
   const NRX = $derived(compact ? 4.5 : 5.5);                   // notehead rx
   const NRY = $derived(compact ? 3.2 : 4);                     // notehead ry
   const SL = $derived(compact ? 26 : 32);                      // stem length
@@ -80,7 +81,7 @@
   const lastMeasureId = $derived(staff.measures[staff.measures.length - 1]?.id ?? null);
 
   const previewNote = $derived.by(() => {
-    if (!app.previewInSheet || app.activeStaffId !== staff.id) return null;
+    if (app.activeStaffId !== staff.id) return null;
     if (app.isRest) return { rest: true as const, note: null };
     if (app.hoveredMidi === null) return null;
     return { rest: false as const, note: midiToNoteInKey(app.hoveredMidi, sheet.keySignature) };
@@ -146,12 +147,13 @@
     onNoteClick?.(staff.id, measureId, noteId);
   }
 
-  function previewX(): number {
-    const mi = Math.max(0, staff.measures.length - 1);
-    const measure = staff.measures[mi];
-    const mLeft = staff.measures.slice(0, mi).reduce((a, m, i) => a + mW(m, isFirst && i === 0), 0);
-    if (!previewAddsMeasure()) return noteX(measure, measure.notes.length, mLeft, isFirst && mi === 0);
+  function cursorX(measure: Measure, mLeft: number, firstM: boolean): number {
+    const selectedNoteIndex = app.selectedNoteId ? measure.notes.findIndex(n => n.id === app.selectedNoteId) : -1;
+    const selectedNoteX = selectedNoteIndex >= 0 ? noteX(measure, selectedNoteIndex, mLeft, firstM) : null;
+    return selectedNoteX ?? noteX(measure, measure.notes.length, mLeft, firstM);
+  }
 
+  function virtualPreviewX(): number {
     return noteX({ id: 'preview', notes: [] }, 0, previewMeasureLeft(), false);
   }
 
@@ -160,8 +162,9 @@
   }
 
   function previewAddsMeasure(): boolean {
-    if (!app.previewInSheet || app.activeStaffId !== staff.id) return false;
-    const measure = staff.measures[staff.measures.length - 1];
+    if (app.activeStaffId !== staff.id) return false;
+    if (cursorMeasureId !== lastMeasureId) return false;
+    const measure = staff.measures.find(m => m.id === cursorMeasureId);
     if (!measure) return false;
     const cap = getMeasureCapacity(sheet.timeSignature);
     const used = measureUsedBeats(measure.notes);
@@ -310,6 +313,54 @@
   role="img"
   aria-label="{staff.clef} clef staff"
 >
+  {#snippet renderSheetPreview(px: number)}
+    <g class="sheet-preview" opacity="0.42" pointer-events="none">
+      {#if previewNote?.rest}
+        {@const rp = restPath(app.selectedDuration, px, 4)}
+        {#if rp}
+          {#if app.selectedDuration === '4' || app.selectedDuration === '8' || app.selectedDuration === '16'}
+            <path d={rp} fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round"/>
+          {:else}
+            <path d={rp} fill="var(--accent)"/>
+          {/if}
+        {/if}
+        {#if app.isDotted}
+          <circle cx={px+NRX+7} cy={restDotY()} r={2} fill="var(--accent)"/>
+        {/if}
+      {:else if previewNote?.note}
+        {@const pStep = noteToStaffStep(previewNote.note.name, previewNote.note.octave, staff.clef)}
+        {@const py = nY(pStep)}
+        {@const pUp = up(pStep)}
+        {#each ledgerLines(pStep) as ls}
+          <line x1={px - LW/2} y1={nY(ls)} x2={px + LW/2} y2={nY(ls)}
+            stroke="var(--accent)" stroke-width="1.4"/>
+        {/each}
+        {@const previewAcc = displayAccidental({ noteName: previewNote.note.name, accidental: previewNote.note.accidental, octave: previewNote.note.octave })}
+        {#if previewAcc}
+          <text x={px-NRX-7} y={py+NRY}
+            font-size={accFontSize(previewAcc)} fill="var(--accent)" text-anchor="middle"
+            font-family="'Times New Roman',serif" style="user-select:none;"
+          >{accText(previewAcc)}</text>
+        {/if}
+        <ellipse
+          cx={px} cy={py} rx={NRX} ry={NRY}
+          transform={`rotate(-18,${px},${py})`}
+          fill={app.selectedDuration === '1' || app.selectedDuration === '2' ? 'none' : 'var(--accent)'}
+          stroke="var(--accent)"
+          stroke-width={app.selectedDuration === '1' ? 1.7 : 1.4}
+        />
+        {#if app.selectedDuration !== '1'}
+          {@const psx = pUp ? px + NRX - 1 : px - NRX + 1}
+          {@const psy2 = pUp ? py - SL : py + SL}
+          <line x1={psx} y1={py} x2={psx} y2={psy2} stroke="var(--accent)" stroke-width={STEM_W}/>
+        {/if}
+        {#if app.isDotted}
+          <circle cx={px+NRX+5} cy={py-2} r={2} fill="var(--accent)"/>
+        {/if}
+      {/if}
+    </g>
+  {/snippet}
+
   <!-- 5 staff lines -->
   {#each [0,1,2,3,4] as li}
     <line x1={0} y1={lY(li)} x2={totalW} y2={lY(li)}
@@ -553,14 +604,13 @@
 
     <!-- Cursor (blinking line at selected insertion point) -->
     {#if measure.id === cursorMeasureId}
-      {@const selectedNoteIndex = app.selectedNoteId ? measure.notes.findIndex(n => n.id === app.selectedNoteId) : -1}
-      {@const selectedNoteX = selectedNoteIndex >= 0 ? noteX(measure, selectedNoteIndex, mLeft, firstM) : null}
-      {@const cx = selectedNoteX !== null
-        ? selectedNoteX
-        : previewAddsMeasure() && cursorMeasureId === lastMeasureId ? previewX() : noteX(measure, measure.notes.length, mLeft, firstM)}
+      {@const cx = previewAddsMeasure() ? virtualPreviewX() : cursorX(measure, mLeft, firstM)}
       <line x1={cx} y1={lY(0)-4} x2={cx} y2={lY(4)+4}
         stroke="var(--accent)" stroke-width="2" opacity="0.75" class="cursor-blink"
         style="filter: drop-shadow(0 0 4px color-mix(in oklch, var(--accent) 35%, transparent));"/>
+      {#if previewNote && !previewAddsMeasure()}
+        {@render renderSheetPreview(cx)}
+      {/if}
     {/if}
   {/each}
 
@@ -569,6 +619,9 @@
     <line x1={nextLeft} y1={lY(0)} x2={nextLeft} y2={lY(4)}
       stroke="var(--ink)" stroke-width="1.2"
       vector-effect="non-scaling-stroke"/>
+    {#if previewNote}
+      {@render renderSheetPreview(virtualPreviewX())}
+    {/if}
   {/if}
 
   <!-- Final double barline -->
@@ -579,54 +632,6 @@
       vector-effect="non-scaling-stroke"/>
   {/if}
 
-  {#if previewNote}
-    {@const px = previewX()}
-    <g class="sheet-preview" opacity="0.42" pointer-events="none">
-      {#if previewNote.rest}
-        {@const rp = restPath(app.selectedDuration, px, 4)}
-        {#if rp}
-          {#if app.selectedDuration === '4' || app.selectedDuration === '8' || app.selectedDuration === '16'}
-            <path d={rp} fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round"/>
-          {:else}
-            <path d={rp} fill="var(--accent)"/>
-          {/if}
-        {/if}
-        {#if app.isDotted}
-          <circle cx={px+NRX+7} cy={restDotY()} r={2} fill="var(--accent)"/>
-        {/if}
-      {:else if previewNote.note}
-        {@const pStep = noteToStaffStep(previewNote.note.name, previewNote.note.octave, staff.clef)}
-        {@const py = nY(pStep)}
-        {@const pUp = up(pStep)}
-        {#each ledgerLines(pStep) as ls}
-          <line x1={px - LW/2} y1={nY(ls)} x2={px + LW/2} y2={nY(ls)}
-            stroke="var(--accent)" stroke-width="1.4"/>
-        {/each}
-        {@const previewAcc = displayAccidental({ noteName: previewNote.note.name, accidental: previewNote.note.accidental, octave: previewNote.note.octave })}
-        {#if previewAcc}
-          <text x={px-NRX-7} y={py+NRY}
-            font-size={accFontSize(previewAcc)} fill="var(--accent)" text-anchor="middle"
-            font-family="'Times New Roman',serif" style="user-select:none;"
-          >{accText(previewAcc)}</text>
-        {/if}
-        <ellipse
-          cx={px} cy={py} rx={NRX} ry={NRY}
-          transform={`rotate(-18,${px},${py})`}
-          fill={app.selectedDuration === '1' || app.selectedDuration === '2' ? 'none' : 'var(--accent)'}
-          stroke="var(--accent)"
-          stroke-width={app.selectedDuration === '1' ? 1.7 : 1.4}
-        />
-        {#if app.selectedDuration !== '1'}
-          {@const psx = pUp ? px + NRX - 1 : px - NRX + 1}
-          {@const psy2 = pUp ? py - SL : py + SL}
-          <line x1={psx} y1={py} x2={psx} y2={psy2} stroke="var(--accent)" stroke-width={STEM_W}/>
-        {/if}
-        {#if app.isDotted}
-          <circle cx={px+NRX+5} cy={py-2} r={2} fill="var(--accent)"/>
-        {/if}
-      {/if}
-    </g>
-  {/if}
 </svg>
 
 <style>
