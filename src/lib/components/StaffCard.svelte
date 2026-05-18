@@ -48,6 +48,7 @@
     app.activeStaffId = staff.id;
     app.selectedNoteId = null;
     app.selectedMeasureId = null;
+    app.selectedMeasureExplicit = false;
   }
 
   function selectNote(staffId: string, measureId: string, noteId: string): void {

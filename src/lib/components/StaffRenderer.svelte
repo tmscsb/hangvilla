@@ -170,7 +170,7 @@
 
   function previewAddsMeasure(): boolean {
     if (app.activeStaffId !== staff.id) return false;
-    if (app.selectedNoteId || app.selectedMeasureId) return false;
+    if (app.selectedNoteId || app.selectedMeasureExplicit) return false;
     if (cursorMeasureId !== lastMeasureId) return false;
     const measure = staff.measures.find(m => m.id === cursorMeasureId);
     if (!measure) return false;
@@ -447,7 +447,7 @@
     {@const measureRight = mLeft + mW(measure, firstM)}
     {@const measureBodyX = mLeft + noteOffset(measure, firstM) - (measure.repeatStart ? REPEAT_W : 0)}
     {@const measureBodyW = Math.max(18, measureRight - measureBodyX - 4)}
-    {@const measureSelected = app.activeStaffId === staff.id && app.selectedMeasureId === measure.id && !app.selectedNoteId}
+    {@const measureSelected = app.activeStaffId === staff.id && app.selectedMeasureExplicit && app.selectedMeasureId === measure.id && !app.selectedNoteId}
 
     {#if measure.repeatStart}
       {@const rx = repeatStartX(mLeft, firstM)}

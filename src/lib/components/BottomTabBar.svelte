@@ -212,7 +212,7 @@
         <Replace size={16} strokeWidth={2} />
         <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[13px] font-bold">Replace selected (X)</span>
       </button>
-    {:else if app.selectedMeasureId}
+    {:else if app.selectedMeasureExplicit && app.selectedMeasureId}
       <div class="h-px bg-(--line) my-3"></div>
 
       <div class="inline-flex items-center gap-2 min-h-8 px-3 rounded-full border border-[color-mix(in_oklch,_var(--accent)_28%,_var(--line))] bg-[color-mix(in_oklch,_var(--accent)_9%,_var(--surface))] text-[var(--accent)] font-[JetBrains_Mono,ui-monospace,monospace] text-[10px] uppercase tracking-[0.06em]">

@@ -20,7 +20,7 @@
 
   const sheet = $derived(app.currentSheet);
   const selectedMeasure = $derived.by(() => {
-    if (!sheet || !app.activeStaffId || !app.selectedMeasureId) return null;
+    if (!sheet || !app.activeStaffId || !app.selectedMeasureExplicit || !app.selectedMeasureId) return null;
     return sheet.staves
       .find(staff => staff.id === app.activeStaffId)
       ?.measures.find(measure => measure.id === app.selectedMeasureId) ?? null;
@@ -322,7 +322,7 @@
         <span class="kbd">Del</span>
         <span class="group-label">delete note</span>
       </div>
-    {:else if app.selectedMeasureId}
+    {:else if app.selectedMeasureExplicit && app.selectedMeasureId}
       <div class="toolbar-group toolbar-group--inline gap-[8px]">
         <span class="tag tag-accent">Segment selected</span>
         <button

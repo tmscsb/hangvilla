@@ -19,6 +19,7 @@ type HistorySnapshot = {
   activeStaffId: string | null;
   selectedNoteId: string | null;
   selectedMeasureId: string | null;
+  selectedMeasureExplicit: boolean;
   replaceMode: boolean;
   playbackMode: 'active' | 'linked' | 'selected' | 'all';
   selectedPlaybackStaffIds: string[];
@@ -58,6 +59,7 @@ class AppState {
   activeStaffId = $state<string | null>(null);
   selectedNoteId = $state<string | null>(null);
   selectedMeasureId = $state<string | null>(null);
+  selectedMeasureExplicit = $state(false);
   replaceMode = $state(false);
 
   isPlaying = $state(false);
@@ -126,6 +128,7 @@ class AppState {
       activeStaffId: this.activeStaffId,
       selectedNoteId: this.selectedNoteId,
       selectedMeasureId: this.selectedMeasureId,
+      selectedMeasureExplicit: this.selectedMeasureExplicit,
       replaceMode: this.replaceMode,
       playbackMode: this.playbackMode,
       selectedPlaybackStaffIds: [...this.selectedPlaybackStaffIds],
@@ -143,6 +146,7 @@ class AppState {
     this.activeStaffId = snapshot.activeStaffId;
     this.selectedNoteId = snapshot.selectedNoteId;
     this.selectedMeasureId = snapshot.selectedMeasureId;
+    this.selectedMeasureExplicit = snapshot.selectedMeasureExplicit;
     this.replaceMode = snapshot.replaceMode;
     this.playbackMode = snapshot.playbackMode;
     this.selectedPlaybackStaffIds = [...snapshot.selectedPlaybackStaffIds];
@@ -270,6 +274,8 @@ class AppState {
     this.currentSheetId = sheet.id;
     this.activeStaffId = null;
     this.selectedNoteId = null;
+    this.selectedMeasureId = null;
+    this.selectedMeasureExplicit = false;
   }
 
   duplicateSheet(id: string): void {
@@ -326,6 +332,7 @@ class AppState {
     this.activeStaffId = addedStaffId;
     this.selectedMeasureId = firstMeasureId;
     this.selectedNoteId = null;
+    this.selectedMeasureExplicit = false;
   }
 
   removeStaff(staffId: string): void {
@@ -626,6 +633,7 @@ class AppState {
 
       this.selectedNoteId = null;
       this.selectedMeasureId = addedMeasureId;
+      this.selectedMeasureExplicit = false;
       return { noteId: note.id, measureId: addedMeasureId };
     });
   }
@@ -773,12 +781,19 @@ class AppState {
       })
     }));
 
-    if (addedId) this.selectedNoteId = addedId;
+    if (addedId) {
+      this.selectedNoteId = addedId;
+      this.selectedMeasureExplicit = false;
+    }
   }
 
   deleteNote(staffId: string, measureId: string, noteId: string): void {
     this.withHistory(() => {
-      if (this.selectedNoteId === noteId) { this.selectedNoteId = null; this.selectedMeasureId = null; }
+      if (this.selectedNoteId === noteId) {
+        this.selectedNoteId = null;
+        this.selectedMeasureId = null;
+        this.selectedMeasureExplicit = false;
+      }
       this.mutCurrent(sheet => {
         const staves = sheet.staves.map(staff => {
           if (staff.id !== staffId) return staff;
@@ -803,11 +818,14 @@ class AppState {
 
   selectNote(staffId: string, measureId: string, noteId: string): void {
     if (this.selectedNoteId === noteId) {
-      this.selectedNoteId = null; this.selectedMeasureId = null;
+      this.selectedNoteId = null;
+      this.selectedMeasureId = null;
+      this.selectedMeasureExplicit = false;
     } else {
       this.activeStaffId = staffId;
       this.selectedMeasureId = measureId;
       this.selectedNoteId = noteId;
+      this.selectedMeasureExplicit = false;
       const note = this.getSelectedNote();
       if (note) this.syncInputFromNote(note);
     }
@@ -817,24 +835,32 @@ class AppState {
     this.activeStaffId = staffId;
     this.selectedMeasureId = measureId;
     this.selectedNoteId = null;
+    this.selectedMeasureExplicit = true;
   }
 
   deleteSelectedNote(): void {
-    if (!this.selectedMeasureId || !this.activeStaffId) return;
+    if (!this.activeStaffId) return;
     if (this.selectedNoteId) {
+      if (!this.selectedMeasureId) return;
       this.deleteNote(this.activeStaffId, this.selectedMeasureId, this.selectedNoteId);
       return;
     }
-    const staff = this.currentSheet.staves.find(s => s.id === this.activeStaffId);
-    const measure = staff?.measures.find(m => m.id === this.selectedMeasureId);
-    const previousNote = measure?.notes[measure.notes.length - 1];
-    if (previousNote) {
-      this.deleteNote(this.activeStaffId, this.selectedMeasureId, previousNote.id);
-      this.selectedMeasureId = measure.id;
-      this.selectedNoteId = null;
+    if (this.selectedMeasureExplicit && this.selectedMeasureId) {
+      this.deleteSelectedMeasure();
       return;
     }
-    this.deleteSelectedMeasure();
+    const staff = this.currentSheet.staves.find(s => s.id === this.activeStaffId);
+    const measureId = this.selectedMeasureId ?? staff?.measures[staff.measures.length - 1]?.id ?? null;
+    if (!measureId) return;
+    const measure = staff?.measures.find(m => m.id === measureId);
+    const previousNote = measure?.notes[measure.notes.length - 1];
+    if (previousNote) {
+      this.deleteNote(this.activeStaffId, measureId, previousNote.id);
+      this.selectedMeasureId = measure.id;
+      this.selectedNoteId = null;
+      this.selectedMeasureExplicit = false;
+      return;
+    }
   }
 
   deleteSelectedMeasure(): void {
@@ -856,11 +882,14 @@ class AppState {
           : s)
       };
     });
-    if (deleted) this.selectedMeasureId = null;
+    if (deleted) {
+      this.selectedMeasureId = null;
+      this.selectedMeasureExplicit = false;
+    }
   }
 
   copySelectedMeasure(): string | null {
-    if (!this.selectedMeasureId || !this.activeStaffId) return null;
+    if (!this.selectedMeasureExplicit || !this.selectedMeasureId || !this.activeStaffId) return null;
     const sid = this.activeStaffId;
     const mid = this.selectedMeasureId;
     const sheet = this.currentSheet;
@@ -913,7 +942,7 @@ class AppState {
   }
 
   pasteCopiedMeasure(): boolean {
-    if (!this.segmentClipboard?.length || !this.selectedMeasureId || !this.activeStaffId) return false;
+    if (!this.segmentClipboard?.length || !this.selectedMeasureExplicit || !this.selectedMeasureId || !this.activeStaffId) return false;
     const sid = this.activeStaffId;
     const mid = this.selectedMeasureId;
     let pasted = false;
@@ -978,7 +1007,7 @@ class AppState {
   }
 
   toggleSelectedRepeat(kind: 'start' | 'end'): void {
-    if (!this.selectedMeasureId || !this.activeStaffId) return;
+    if (!this.selectedMeasureExplicit || !this.selectedMeasureId || !this.activeStaffId) return;
     const sid = this.activeStaffId;
     const mid = this.selectedMeasureId;
     this.mutCurrent(sheet => {
@@ -1030,6 +1059,7 @@ class AppState {
     this.activeStaffId = sheet.staves[0]?.id ?? null;
     this.selectedMeasureId = null;
     this.selectedNoteId = null;
+    this.selectedMeasureExplicit = false;
   }
 }
 

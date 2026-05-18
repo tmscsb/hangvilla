@@ -94,7 +94,7 @@
     }
     const pianoKeys = new Set(['a','w','s','e','d','f','t','g','y','h','u','j','k']);
     if ((app.recordMode || (app.replaceMode && app.selectedNoteId)) && pianoKeys.has(e.key.toLowerCase())) return;
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && !app.selectedNoteId && app.selectedMeasureId) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !app.selectedNoteId && app.selectedMeasureExplicit && app.selectedMeasureId) {
       if (e.key.toLowerCase() === 'c') {
         e.preventDefault();
         void app.copySelectedMeasureToClipboard();
