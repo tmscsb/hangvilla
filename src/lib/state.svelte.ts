@@ -40,7 +40,7 @@ class AppState {
   isPlaying = $state(false);
   playingNoteId = $state<string | null>(null);
   playingNoteIds = $state<string[]>([]);
-  playbackMode = $state<'active' | 'linked' | 'selected' | 'all'>('linked');
+  playbackMode = $state<'active' | 'linked' | 'selected' | 'all'>('all');
   selectedPlaybackStaffIds = $state<string[]>([]);
 
   hoveredMidi = $state<number | null>(null);

@@ -14,16 +14,19 @@ export async function togglePlayback(): Promise<void> {
   const sheet = app.currentSheet;
   const secPerBeat = 60 / sheet.tempo;
   const playbackStaffIds = app.resolvePlaybackStaffIds();
-  const staffIds = new Set(playbackStaffIds);
-  const events = buildPlaybackEvents(sheet.staves.filter(staff => staffIds.has(staff.id)), secPerBeat);
+  const timeline = buildPlaybackTimeline(sheet.staves, playbackStaffIds, secPerBeat);
+  const events = timeline.events;
   if (!events.length) return;
 
   const ready = await ensureAudioReady();
   if (!ready) return;
 
-  const playbackEndSec = events.reduce(
-    (end, event) => Math.max(end, event.offsetSec + Math.max(...event.notes.map(note => note.durationSec))),
-    0
+  const playbackEndSec = Math.max(
+    timeline.durationSec,
+    events.reduce(
+      (end, event) => Math.max(end, event.offsetSec + Math.max(...event.notes.map(note => note.durationSec))),
+      0
+    )
   );
 
   window.dispatchEvent(new CustomEvent('hangvilla-playback-start', {
@@ -84,17 +87,64 @@ export function stopPlayback(): void {
   stopAllMidi();
 }
 
-function buildPlaybackEvents(staves: Staff[], secPerBeat: number): Array<{
+type PlaybackEvent = {
   offsetBeat: number;
   offsetSec: number;
   notes: Array<{ note: Note; durationSec: number }>;
-}> {
+};
+
+function buildPlaybackTimeline(staves: Staff[], staffIds: string[], secPerBeat: number): {
+  events: PlaybackEvent[];
+  durationSec: number;
+} {
+  const selected = new Set(staffIds);
+  const events: PlaybackEvent[] = [];
+  let cursorBeat = 0;
+
+  for (const group of buildSequentialStaffGroups(staves, selected)) {
+    if (!group.some(staffHasContent)) continue;
+    const groupTimeline = buildPlaybackEvents(group, secPerBeat, cursorBeat);
+    events.push(...groupTimeline.events);
+    cursorBeat += groupTimeline.durationBeat;
+  }
+
+  return {
+    events: events.sort((a, b) => a.offsetBeat - b.offsetBeat),
+    durationSec: cursorBeat * secPerBeat,
+  };
+}
+
+function buildSequentialStaffGroups(staves: Staff[], selected: Set<string>): Staff[][] {
+  const groups: Staff[][] = [];
+  const used = new Set<string>();
+
+  for (const staff of staves) {
+    if (!selected.has(staff.id) || used.has(staff.id)) continue;
+    const group = staff.groupId
+      ? staves.filter(candidate => selected.has(candidate.id) && candidate.groupId === staff.groupId)
+      : [staff];
+    group.forEach(candidate => used.add(candidate.id));
+    groups.push(group);
+  }
+
+  return groups;
+}
+
+function staffHasContent(staff: Staff): boolean {
+  return staff.measures.some(measure => measure.notes.length > 0);
+}
+
+function buildPlaybackEvents(staves: Staff[], secPerBeat: number, startBeat = 0): {
+  events: PlaybackEvent[];
+  durationBeat: number;
+} {
   const byOffset = new Map<number, Array<{ note: Note; durationSec: number }>>();
-  const measureOrder = buildMeasureOrder(staves[0]?.measures ?? []);
   const measureCapacity = getMeasureCapacity(app.currentSheet.timeSignature);
+  let durationBeat = 0;
 
   for (const staff of staves) {
     let beat = 0;
+    const measureOrder = buildMeasureOrder(staff.measures);
     for (const measureIndex of measureOrder) {
       const measure = staff.measures[measureIndex];
       if (!measure) {
@@ -121,11 +171,17 @@ function buildPlaybackEvents(staves: Staff[], secPerBeat: number): Array<{
       }
       beat = measureStartBeat + Math.max(measureCapacity, measureBeats);
     }
+    durationBeat = Math.max(durationBeat, beat);
   }
 
-  return [...byOffset.entries()]
+  const events = [...byOffset.entries()]
     .sort(([a], [b]) => a - b)
-    .map(([offsetBeat, notes]) => ({ offsetBeat, offsetSec: offsetBeat * secPerBeat, notes }));
+    .map(([localOffsetBeat, notes]) => {
+      const offsetBeat = startBeat + localOffsetBeat;
+      return { offsetBeat, offsetSec: offsetBeat * secPerBeat, notes };
+    });
+
+  return { events, durationBeat };
 }
 
 function playbackGate(durationSec: number): number {
