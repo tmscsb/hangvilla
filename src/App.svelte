@@ -73,6 +73,7 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
+    if (app.traceOpen) return;
     if (shortcutsOpen) {
       if (e.key === 'Escape') shortcutsOpen = false;
       return;

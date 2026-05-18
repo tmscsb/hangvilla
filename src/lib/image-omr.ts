@@ -44,6 +44,7 @@ export interface ImageOmrDebugStaff {
   index: number;
   clef: Clef;
   lines: number[];
+  slopes: number[];
   spacing: number;
   x1: number;
   x2: number;
@@ -162,16 +163,22 @@ async function createDebugOverlayUrl(sourceCanvas: HTMLCanvasElement, debug: Ima
     ctx.strokeRect(measure.x1, measure.y1, measure.x2 - measure.x1, h);
   }
 
+  ctx.lineWidth = 3 * scale;
   for (const staff of debug.staves) {
-    ctx.strokeStyle = staff.clef === 'bass' ? 'rgb(160 75 255 / 0.9)' : 'rgb(255 70 70 / 0.9)';
+    ctx.strokeStyle = staff.clef === 'bass' ? 'rgb(200 0 255)' : 'rgb(255 0 0)';
     ctx.fillStyle = ctx.strokeStyle;
-    for (const y of staff.lines) {
+    const centerX = (staff.x1 + staff.x2) / 2;
+    for (let i = 0; i < staff.lines.length; i++) {
+      const slope = staff.slopes[i] ?? 0;
+      const ly1 = staff.lines[i] + slope * (staff.x1 - centerX);
+      const ly2 = staff.lines[i] + slope * (staff.x2 - centerX);
       ctx.beginPath();
-      ctx.moveTo(staff.x1, y);
-      ctx.lineTo(staff.x2, y);
+      ctx.moveTo(staff.x1, ly1);
+      ctx.lineTo(staff.x2, ly2);
       ctx.stroke();
     }
-    ctx.fillText(`${staff.index + 1} ${staff.clef}`, staff.x1, staff.lines[0] - 3 * scale);
+    const labelSlope = staff.slopes[0] ?? 0;
+    ctx.fillText(`${staff.index + 1} ${staff.clef}`, staff.x1, staff.lines[0] + labelSlope * (staff.x1 - centerX) - 3 * scale);
   }
 
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
@@ -196,6 +203,7 @@ export function recognizeBinaryMask(mask: Uint8Array, width: number, height: num
       index,
       clef,
       lines: [...rowLines.lines],
+      slopes: rowLines.slopes ?? rowLines.lines.map(() => 0),
       spacing: rowLines.spacing,
       x1: rowLines.x1,
       x2: rowLines.x2,
@@ -298,24 +306,42 @@ function otsuThreshold(hist: number[], total: number): number {
 }
 
 function findStaffLines(mask: Uint8Array, width: number, height: number): StaffLines[] {
+  const rough = detectStavesWithSlope(mask, width, height, 0);
+  const allSlopes = rough.flatMap(s => s.slopes ?? []);
+  if (allSlopes.length === 0) return rough;
+  const meanSlope = allSlopes.reduce((a, b) => a + b, 0) / allSlopes.length;
+  if (Math.abs(meanSlope) <= 0.005) return rough;
+  return detectStavesWithSlope(mask, width, height, meanSlope);
+}
+
+function detectStavesWithSlope(mask: Uint8Array, width: number, height: number, slope: number): StaffLines[] {
+  const centerX = width / 2;
   const rowCounts = new Array<number>(height).fill(0);
   const lineScores = new Array<number>(height).fill(0);
   const minRun = Math.max(8, Math.round(width * 0.012));
-  for (let y = 0; y < height; y++) {
+  // Staff line segments (between barlines) span >>12% of width; text syllables don't
+  const minLongRun = Math.round(width * 0.12);
+  for (let ey = 0; ey < height; ey++) {
     let count = 0;
     let run = 0;
-    const row = y * width;
+    let maxRun = 0;
+    let totalScore = 0;
     for (let x = 0; x <= width; x++) {
-      const black = x < width && mask[row + x] === 1;
+      const y = slope === 0 ? ey : Math.round(ey + slope * (x - centerX));
+      const black = x < width && y >= 0 && y < height && mask[y * width + x] === 1;
       if (black) {
         count++;
         run++;
       } else {
-        if (run >= minRun) lineScores[y] += run;
+        if (run >= minRun) {
+          totalScore += run;
+          if (run > maxRun) maxRun = run;
+        }
         run = 0;
       }
     }
-    rowCounts[y] = count;
+    rowCounts[ey] = count;
+    lineScores[ey] = maxRun >= minLongRun ? totalScore : 0;
   }
 
   const scoreMax = Math.max(...lineScores);

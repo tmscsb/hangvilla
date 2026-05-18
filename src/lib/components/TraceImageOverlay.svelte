@@ -86,6 +86,36 @@
     }
   });
 
+  $effect(() => {
+    if (!app.traceOpen) return;
+    function onKey(e: KeyboardEvent) {
+      const el = e.target as HTMLElement;
+      if (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA') return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        e.stopPropagation();
+        undoTraceMark();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      let handled = true;
+      switch (e.key) {
+        case '1': app.setSelectedDuration('1'); traceRestMode = false; break;
+        case '2': app.setSelectedDuration('2'); traceRestMode = false; break;
+        case '3': app.setSelectedDuration('4'); traceRestMode = false; break;
+        case '4': app.setSelectedDuration('8'); traceRestMode = false; break;
+        case '5': app.setSelectedDuration('16'); traceRestMode = false; break;
+        case '.': case 'd': case 'D': app.toggleDotted(); break;
+        case 'r': case 'R': traceRestMode = !traceRestMode; break;
+        case 'Escape': app.closeTraceImage(); break;
+        default: handled = false;
+      }
+      if (handled) e.stopPropagation();
+    }
+    document.addEventListener('keydown', onKey, { capture: true });
+    return () => document.removeEventListener('keydown', onKey, { capture: true });
+  });
+
   function staffBottom(staff: ImageOmrDebugStaff): number {
     return staff.lines[4];
   }
@@ -126,7 +156,7 @@
     const pitch = stepToNote(step, staff.clef);
     const markY = traceRestMode ? staff.lines[2] : y;
 
-    lastLabel = `${traceRestMode ? 'Rest' : `${pitch.name}${pitch.octave}`} -> ${activeStaffLabel}`;
+    lastLabel = `${traceRestMode ? 'Rest' : `${pitch.name}${pitch.octave}`} → ${activeStaffLabel}`;
     const mark: TraceMark = {
       id: `${Date.now()}-${Math.random()}`,
       x,
@@ -270,36 +300,103 @@
   }
 </script>
 
+{#snippet noteIcon(d: Duration)}
+  <svg width="16" height="18" viewBox="0 0 24 30" style="display:block" aria-hidden="true">
+    {#if d === '1'}
+      <ellipse cx="12" cy="15" rx="10" ry="4.7" transform="rotate(-20 12 15)" fill="none" stroke="currentColor" stroke-width="2"/>
+    {:else if d === '2'}
+      <ellipse cx="7" cy="24" rx="6.8" ry="3.7" transform="rotate(-20 7 24)" fill="none" stroke="currentColor" stroke-width="2"/>
+      <line x1="13.1" y1="24" x2="13.1" y2="4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    {:else if d === '4'}
+      <ellipse cx="7" cy="24" rx="6.8" ry="3.7" transform="rotate(-20 7 24)" fill="currentColor"/>
+      <line x1="13.1" y1="24" x2="13.1" y2="4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    {:else if d === '8'}
+      <ellipse cx="7" cy="24" rx="6.8" ry="3.7" transform="rotate(-20 7 24)" fill="currentColor"/>
+      <line x1="13.1" y1="24" x2="13.1" y2="4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M13.1 4 C17 7 21 12 17 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    {:else}
+      <ellipse cx="7" cy="24" rx="6.8" ry="3.7" transform="rotate(-20 7 24)" fill="currentColor"/>
+      <line x1="13.1" y1="24" x2="13.1" y2="4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M13.1 4 C17 7 21 11 17 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M13.1 10 C17 13 21 17 17 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    {/if}
+  </svg>
+{/snippet}
+
 {#if app.traceOpen && imageUrl && debug}
   <div class="trace-backdrop">
     <div class="trace-panel">
       <div class="trace-toolbar">
-        <span>Click noteheads to add notes for {activeStaffLabel}.</span>
-        <div class="trace-controls" aria-label="Trace note controls">
-          <select bind:value={sourceStaffIndex} aria-label="Trace source staff">
-            {#each debug.staves as staff}
-              <option value={staff.index}>Image {staff.index + 1} {staff.clef}</option>
-            {/each}
-          </select>
-          <button class:active={traceRestMode} onclick={() => { traceRestMode = !traceRestMode; }}>Rest</button>
-          {#each DURATIONS as duration}
-            <button
-              class:active={app.selectedDuration === duration.value}
-              onclick={() => app.setSelectedDuration(duration.value)}
-            >{duration.label}</button>
+        <!-- Duration buttons -->
+        {#each DURATIONS as duration, i}
+          <button
+            class="tbar-btn"
+            class:active={app.selectedDuration === duration.value && !traceRestMode}
+            onclick={() => { app.setSelectedDuration(duration.value); traceRestMode = false; }}
+            title="{duration.label} ({i + 1})"
+            aria-label={duration.label}
+            aria-pressed={app.selectedDuration === duration.value && !traceRestMode}
+          >
+            {@render noteIcon(duration.value)}
+          </button>
+        {/each}
+
+        <!-- Dot -->
+        <button
+          class="tbar-btn"
+          class:active={app.isDotted}
+          onclick={() => app.toggleDotted()}
+          title="Dotted (D)"
+          aria-label="Toggle dotted"
+          aria-pressed={app.isDotted}
+        >
+          <svg width="16" height="18" viewBox="0 0 24 30" aria-hidden="true" style="display:block">
+            <circle cx="12" cy="15" r="3.5" fill="currentColor"/>
+          </svg>
+        </button>
+
+        <!-- Rest mode -->
+        <button
+          class="tbar-btn tbar-btn--wide"
+          class:active={traceRestMode}
+          onclick={() => { traceRestMode = !traceRestMode; }}
+          title="Rest mode (R)"
+          aria-label="Toggle rest mode"
+          aria-pressed={traceRestMode}
+        >
+          <svg width="10" height="16" viewBox="0 0 14 22" fill="none" aria-hidden="true" style="display:block">
+            <path d="M3 3 L8 9 L4 12 L9 18 L5 21" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Rest</span>
+        </button>
+
+        <div class="tbar-divider"></div>
+
+        <!-- Source staff -->
+        <select class="tbar-select" bind:value={sourceStaffIndex} aria-label="Trace source staff">
+          {#each debug.staves as staff}
+            <option value={staff.index}>Image {staff.index + 1} ({staff.clef})</option>
           {/each}
-          <button class:active={app.isDotted} onclick={() => app.toggleDotted()}>Dot</button>
-          <button onclick={() => zoomBy(-0.25)} aria-label="Zoom out" title="Zoom out"><ZoomOut size={15} /></button>
-          <span class="trace-zoom">{Math.round(zoom * 100)}%</span>
-          <button onclick={() => zoomBy(0.25)} aria-label="Zoom in" title="Zoom in"><ZoomIn size={15} /></button>
-        </div>
-        <span>{lastLabel}</span>
-        <button onclick={undoTraceMark} disabled={marks.length === 0} aria-label="Undo last trace mark" title="Undo last trace mark"><Undo2 size={15} /></button>
-        <button onclick={playTracePreview} disabled={previewMeasures.length === 0 || tracePlaying} aria-label="Play traced notes" title="Play traced notes"><Play size={15} /></button>
-        <button onclick={clearMarks} disabled={marks.length === 0} aria-label="Clear trace marks">Clear</button>
-        <button onclick={saveTrace} aria-label="Save traced notes to active staff">Save</button>
-        <button onclick={() => app.closeTraceImage()} aria-label="Close trace image"><X size={16} /></button>
+        </select>
+
+        <!-- Zoom -->
+        <button class="tbar-btn" onclick={() => zoomBy(-0.25)} aria-label="Zoom out" title="Zoom out"><ZoomOut size={14} /></button>
+        <span class="tbar-zoom">{Math.round(zoom * 100)}%</span>
+        <button class="tbar-btn" onclick={() => zoomBy(0.25)} aria-label="Zoom in" title="Zoom in"><ZoomIn size={14} /></button>
+
+        <!-- Status -->
+        <span class="tbar-status">{lastLabel || `→ ${activeStaffLabel}`}</span>
+
+        <div class="tbar-divider"></div>
+
+        <!-- Actions -->
+        <button class="tbar-btn" onclick={undoTraceMark} disabled={marks.length === 0} aria-label="Undo last mark" title="Undo (Ctrl+Z)"><Undo2 size={14} /></button>
+        <button class="tbar-btn" onclick={playTracePreview} disabled={previewMeasures.length === 0 || tracePlaying} aria-label="Play traced notes" title="Play"><Play size={14} /></button>
+        <button class="tbar-btn tbar-btn--wide" onclick={clearMarks} disabled={marks.length === 0} aria-label="Clear marks">Clear</button>
+        <button class="tbar-btn tbar-btn--wide tbar-btn--primary" onclick={saveTrace} aria-label="Save to active staff">Save</button>
+        <button class="tbar-btn" onclick={() => app.closeTraceImage()} aria-label="Close trace image" title="Close"><X size={14} /></button>
       </div>
+
       {#if previewStaff}
         <div class="trace-preview" aria-label="Traced staff preview">
           <div class="trace-preview-meta">
@@ -318,6 +415,7 @@
           </div>
         </div>
       {/if}
+
       <div
         class="trace-canvas"
         onclick={handleClick}
@@ -330,7 +428,11 @@
           <svg viewBox={`0 0 ${debug.width} ${debug.height}`} preserveAspectRatio="xMidYMin meet">
             {#each debug.staves as staff}
               {#each staff.lines as y}
-                <line x1={staff.x1} x2={staff.x2} y1={y} y2={y} class:staff-bass={staff.clef === 'bass'} />
+                <line
+                  x1={staff.x1} x2={staff.x2} y1={y} y2={y}
+                  class:staff-bass={staff.clef === 'bass'}
+                  class:staff-active={staff.index === sourceStaffIndex}
+                />
               {/each}
             {/each}
             {#each marks as mark}
@@ -372,54 +474,133 @@
     box-shadow: 0 24px 70px rgb(0 0 0 / 0.28);
   }
 
+  /* ── Toolbar ── */
   .trace-toolbar {
     display: flex;
     align-items: center;
-    gap: 12px;
-    min-height: 38px;
-    padding: 7px 10px;
-    border-bottom: 1px solid var(--line);
-    color: var(--ink-2);
-    font: 12px Inter, ui-sans-serif, system-ui, sans-serif;
-  }
-
-  .trace-toolbar span:first-child {
-    flex: 1;
-  }
-
-  .trace-controls {
-    display: inline-flex;
-    align-items: center;
     gap: 4px;
+    min-height: 46px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--line);
+    flex-shrink: 0;
+    overflow-x: auto;
   }
 
-  .trace-toolbar button,
-  .trace-controls button {
-    display: grid;
-    min-width: 28px;
-    height: 28px;
-    padding: 0 8px;
-    place-items: center;
-    border: 1px solid var(--line);
-    border-radius: 6px;
+  .tbar-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 30px;
+    min-height: 30px;
+    padding: 3px 5px;
     background: var(--surface);
-    color: var(--ink-3);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    color: var(--ink-2);
     cursor: pointer;
+    flex-shrink: 0;
+    transition: background 120ms, border-color 120ms, color 120ms, transform 80ms, box-shadow 100ms;
   }
 
-  .trace-controls button.active {
+  .tbar-btn:hover:not(:disabled) {
+    background: color-mix(in oklch, var(--surface-2) 54%, white);
+    border-color: color-mix(in oklch, var(--muted) 55%, var(--line));
+    transform: translateY(-1px);
+    box-shadow: 0 2px 8px rgb(18 24 29 / 0.08);
+  }
+
+  .tbar-btn:active:not(:disabled) {
+    transform: translateY(0);
+    box-shadow: none;
+  }
+
+  .tbar-btn.active {
+    background: var(--accent);
+    border-color: color-mix(in oklch, var(--accent) 76%, black);
+    color: var(--key-white);
+    box-shadow: 0 3px 12px color-mix(in oklch, var(--accent) 30%, transparent);
+  }
+
+  .tbar-btn.active:hover:not(:disabled) {
+    background: color-mix(in oklch, var(--accent) 88%, black);
+    border-color: color-mix(in oklch, var(--accent) 70%, black);
+    transform: translateY(-1px);
+  }
+
+  .tbar-btn:disabled {
+    opacity: 0.38;
+    cursor: not-allowed;
+  }
+
+  .tbar-btn:focus-visible {
+    outline: 2px solid color-mix(in oklch, var(--accent) 60%, transparent);
+    outline-offset: 2px;
+  }
+
+  .tbar-btn--wide {
+    gap: 5px;
+    padding: 3px 10px;
+    font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .tbar-btn--primary {
+    background: var(--accent);
+    border-color: color-mix(in oklch, var(--accent) 76%, black);
+    color: var(--key-white);
+  }
+
+  .tbar-btn--primary:hover:not(:disabled) {
+    background: color-mix(in oklch, var(--accent) 88%, black);
+    border-color: color-mix(in oklch, var(--accent) 70%, black);
+    transform: translateY(-1px);
+  }
+
+  .tbar-divider {
+    width: 1px;
+    height: 26px;
+    background: var(--line);
+    flex-shrink: 0;
+    margin: 0 3px;
+  }
+
+  .tbar-select {
+    height: 30px;
+    padding: 0 8px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    color: var(--ink-2);
+    font: 600 11px Inter, ui-sans-serif, system-ui, sans-serif;
+    cursor: pointer;
+    flex-shrink: 0;
+    outline: none;
+    transition: border-color 120ms;
+  }
+
+  .tbar-select:focus {
     border-color: color-mix(in oklch, var(--accent) 70%, var(--line));
-    background: color-mix(in oklch, var(--accent) 12%, var(--surface));
-    color: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in oklch, var(--accent) 16%, transparent);
   }
 
-  .trace-canvas {
-    position: relative;
-    max-height: calc(94vh - 142px);
-    overflow: auto;
-    cursor: crosshair;
+  .tbar-zoom {
+    min-width: 38px;
+    text-align: center;
+    color: var(--ink-3);
+    font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+    flex-shrink: 0;
   }
 
+  .tbar-status {
+    flex: 1;
+    min-width: 60px;
+    color: var(--ink-3);
+    font: 11px Inter, ui-sans-serif, system-ui, sans-serif;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ── Preview ── */
   .trace-preview {
     border-bottom: 1px solid var(--line);
     background: color-mix(in oklch, var(--surface-2) 52%, var(--surface));
@@ -444,6 +625,14 @@
     pointer-events: none;
   }
 
+  /* ── Canvas ── */
+  .trace-canvas {
+    position: relative;
+    max-height: calc(94vh - 142px);
+    overflow: auto;
+    cursor: crosshair;
+  }
+
   .trace-stage {
     position: relative;
     min-width: 100%;
@@ -462,45 +651,47 @@
     pointer-events: none;
   }
 
-  .trace-zoom {
-    min-width: 42px;
-    text-align: center;
-    color: var(--ink-3);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px;
-  }
-
-  line {
-    stroke: rgb(245 65 65 / 0.88);
+  /* Staff lines — scoped to trace-stage to avoid bleeding into note icons */
+  .trace-stage line {
+    stroke: rgb(245 65 65 / 0.28);
     stroke-width: 1.4;
     vector-effect: non-scaling-stroke;
+    transition: stroke 0.15s;
   }
 
-  .staff-bass {
-    stroke: rgb(150 80 255 / 0.88);
+  .trace-stage .staff-bass {
+    stroke: rgb(150 80 255 / 0.28);
   }
 
-  .trace-note {
+  .trace-stage .staff-active {
+    stroke: rgb(245 65 65 / 0.9);
+  }
+
+  .trace-stage .staff-bass.staff-active {
+    stroke: rgb(150 80 255 / 0.9);
+  }
+
+  .trace-stage .trace-note {
     fill: rgb(0 185 90 / 0.38);
     stroke: rgb(0 135 65);
     stroke-width: 2;
     vector-effect: non-scaling-stroke;
   }
 
-  .trace-rest {
+  .trace-stage .trace-rest {
     fill: rgb(0 185 90 / 0.25);
     stroke: rgb(0 135 65);
     stroke-width: 2;
     vector-effect: non-scaling-stroke;
   }
 
-  .trace-stem {
+  .trace-stage .trace-stem {
     stroke: rgb(0 135 65);
     stroke-width: 2;
     vector-effect: non-scaling-stroke;
   }
 
-  text {
+  .trace-stage text {
     fill: rgb(0 105 50);
     font: 13px ui-monospace, SFMono-Regular, Menlo, monospace;
     paint-order: stroke;
