@@ -1,23 +1,23 @@
 import type { Sheet, Staff, Note, Measure, Clef, Duration } from './music';
-import { genId, midiToNote, noteToMidi, getMeasureCapacity, durationToBeats } from './music';
+import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, durationToBeats } from './music';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
-const VERSION = 4;
+const VERSION = 5;
 
 // 12 bits per note:
 //   bit11    : isRest
 //   bits10-4 : midi (0-127), 0 for rests
 //   bits3-1  : duration index (0-4)
 //   bit0     : dotted
-function encodeNote12(note: Note): number {
+function encodeNote12(note: Note, keySignature: number): number {
   const dIdx = DURATIONS.indexOf(note.duration);
   const d = note.dotted ? 1 : 0;
   if (note.isRest) return (1 << 11) | (dIdx << 1) | d;
-  const midi = noteToMidi(note.noteName, note.accidental, note.octave);
+  const midi = noteToMidiInKey(note.noteName, note.accidental, note.octave, keySignature);
   return ((midi & 0x7f) << 4) | (dIdx << 1) | d;
 }
 
-function decodeNote12(val: number): Note {
+function decodeNote12(val: number, keySignature: number): Note {
   const isRest = !!((val >> 11) & 1);
   const dIdx = (val >> 1) & 0x7;
   const dotted = (val & 1) === 1;
@@ -26,16 +26,16 @@ function decodeNote12(val: number): Note {
     return { id: genId(), noteName: 'C', accidental: '', octave: 4, duration, dotted, isRest: true };
   }
   const midi = (val >> 4) & 0x7f;
-  const { name, accidental, octave } = midiToNote(midi);
+  const { name, accidental, octave } = midiToNoteInKey(midi, keySignature);
   return { id: genId(), noteName: name, accidental, octave, duration, dotted, isRest: false };
 }
 
 // Pack 2 notes per 3 bytes (24 bits)
-function packNotes(notes: Note[]): Uint8Array {
+function packNotes(notes: Note[], keySignature: number): Uint8Array {
   const buf = new Uint8Array(Math.ceil(notes.length / 2) * 3);
   for (let i = 0; i < notes.length; i += 2) {
-    const a = encodeNote12(notes[i]);
-    const b = i + 1 < notes.length ? encodeNote12(notes[i + 1]) : 0;
+    const a = encodeNote12(notes[i], keySignature);
+    const b = i + 1 < notes.length ? encodeNote12(notes[i + 1], keySignature) : 0;
     const off = (i >> 1) * 3;
     buf[off]     = (a >> 4) & 0xff;
     buf[off + 1] = ((a & 0xf) << 4) | ((b >> 8) & 0xf);
@@ -44,15 +44,15 @@ function packNotes(notes: Note[]): Uint8Array {
   return buf;
 }
 
-function unpackNotes(buf: Uint8Array, count: number): Note[] {
+function unpackNotes(buf: Uint8Array, count: number, keySignature: number): Note[] {
   const notes: Note[] = [];
   for (let i = 0; i < count; i += 2) {
     const off = (i >> 1) * 3;
     const a = ((buf[off] ?? 0) << 4) | ((buf[off + 1] ?? 0) >> 4);
-    notes.push(decodeNote12(a));
+    notes.push(decodeNote12(a, keySignature));
     if (i + 1 < count) {
       const b = (((buf[off + 1] ?? 0) & 0xf) << 8) | (buf[off + 2] ?? 0);
-      notes.push(decodeNote12(b));
+      notes.push(decodeNote12(b, keySignature));
     }
   }
   return notes;
@@ -128,7 +128,7 @@ export function encodeSheet(sheet: Sheet): string {
   const groupIds = [...new Set(
     sheet.staves.map(s => s.groupId).filter((g): g is string => !!g)
   )];
-  const noteChunks = sheet.staves.map(st => st.measures.map(m => packNotes(m.notes)));
+  const noteChunks = sheet.staves.map(st => st.measures.map(m => packNotes(m.notes, sheet.keySignature)));
   const chordChunks = sheet.staves.map(st => st.measures.map(m => packChordFlags(m.notes)));
 
   const totalSize =
@@ -180,7 +180,7 @@ export function decodeSheet(encoded: string): Sheet | null {
   try {
     const buf = fromBase64Url(encoded);
     if (buf[0] === 1) return decodeSheetV1(buf);
-    if (buf[0] !== 2 && buf[0] !== 3 && buf[0] !== VERSION) return null;
+    if (buf[0] !== 2 && buf[0] !== 3 && buf[0] !== 4 && buf[0] !== VERSION) return null;
     const version = buf[0];
     let p = 1;
 
@@ -216,7 +216,7 @@ export function decodeSheet(encoded: string): Sheet | null {
         const noteBytes = Math.ceil(noteCount / 2) * 3;
         const notesBuf = buf.slice(p, p + noteBytes);
         p += noteBytes;
-        let notes = unpackNotes(notesBuf, noteCount);
+        let notes = unpackNotes(notesBuf, noteCount, keySignature);
         if (version >= 4) {
           const chordBytes = Math.ceil(noteCount / 8);
           notes = applyChordFlags(notes, buf.slice(p, p + chordBytes));
@@ -267,7 +267,7 @@ function decodeSheetV1(buf: Uint8Array): Sheet | null {
     const groupIdx = staffByte & 0x7f;
     const noteCount = (buf[p++] << 8) | buf[p++];
     const noteBytes = Math.ceil(noteCount / 2) * 3;
-    const flat = unpackNotes(buf.slice(p, p + noteBytes), noteCount);
+    const flat = unpackNotes(buf.slice(p, p + noteBytes), noteCount, keySignature);
     p += noteBytes;
 
     const measures: Measure[] = [];

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
-  import { midiToNote, noteToStaffStep } from '$lib/music';
+  import { midiToNoteInKey, noteToMidiInKey, noteToStaffStep } from '$lib/music';
+  import type { Accidental, NoteName } from '$lib/music';
 
   let collapsed = $state(false);
 
@@ -18,7 +19,7 @@
 
   const hoveredNote = $derived.by(() => {
     if (app.hoveredMidi === null) return null;
-    return midiToNote(app.hoveredMidi);
+    return midiToNoteInKey(app.hoveredMidi, app.currentSheet.keySignature);
   });
 
   const trebleStep = $derived.by(() => {
@@ -39,8 +40,15 @@
     '16': '16th',
   };
 
+  function displayAccidental(note: { name: NoteName; accidental: Accidental; octave: number }): Accidental {
+    const writtenPitch = noteToMidiInKey(note.name, note.accidental, note.octave, app.currentSheet.keySignature);
+    const keyPitch = noteToMidiInKey(note.name, '', note.octave, app.currentSheet.keySignature);
+    if (writtenPitch === keyPitch) return '';
+    return note.accidental;
+  }
+
   function accText(acc: string) {
-    return acc === '#' ? '♯' : acc === 'b' ? '♭' : '';
+    return acc === '#' ? '♯' : acc === 'b' ? '♭' : acc === 'n' ? '♮' : '';
   }
 
   function lineY(top: number, i: number): number {
@@ -95,8 +103,9 @@
           {#each ledgerLines(trebleStep) as step}
             <line class="preview-note" x1={NOTE_X - LEDGER_W / 2} y1={noteY(TREBLE_TOP, step)} x2={NOTE_X + LEDGER_W / 2} y2={noteY(TREBLE_TOP, step)} />
           {/each}
-          {#if hoveredNote.accidental}
-            <text class="accidental" x={NOTE_X - 14} y={trebleY + 3.5}>{accText(hoveredNote.accidental)}</text>
+          {@const hoveredAcc = displayAccidental(hoveredNote)}
+          {#if hoveredAcc}
+            <text class="accidental" x={NOTE_X - 14} y={trebleY + 3.5}>{accText(hoveredAcc)}</text>
           {/if}
           <ellipse class="notehead" cx={NOTE_X} cy={trebleY} rx={NOTE_RX} ry={NOTE_RY} transform={`rotate(-15,${NOTE_X},${trebleY})`} />
           {@const trebleStemX = trebleUp ? NOTE_X + NOTE_RX - 1 : NOTE_X - NOTE_RX + 1}
@@ -107,8 +116,8 @@
           {#each ledgerLines(bassStep) as step}
             <line class="preview-note" x1={NOTE_X - LEDGER_W / 2} y1={noteY(BASS_TOP, step)} x2={NOTE_X + LEDGER_W / 2} y2={noteY(BASS_TOP, step)} />
           {/each}
-          {#if hoveredNote.accidental}
-            <text class="accidental" x={NOTE_X - 14} y={bassY + 3.5}>{accText(hoveredNote.accidental)}</text>
+          {#if hoveredAcc}
+            <text class="accidental" x={NOTE_X - 14} y={bassY + 3.5}>{accText(hoveredAcc)}</text>
           {/if}
           <ellipse class="notehead" cx={NOTE_X} cy={bassY} rx={NOTE_RX} ry={NOTE_RY} transform={`rotate(-15,${NOTE_X},${bassY})`} />
           {@const bassStemX = bassUp ? NOTE_X + NOTE_RX - 1 : NOTE_X - NOTE_RX + 1}
@@ -145,8 +154,9 @@
   </div>
 
   {#if hoveredNote}
+    {@const hoveredAcc = displayAccidental(hoveredNote)}
     <span class="tag tag-accent ml-auto">
-      {hoveredNote.name}{accText(hoveredNote.accidental)}<sub>{hoveredNote.octave}</sub>
+      {hoveredNote.name}{accText(hoveredAcc)}<sub>{hoveredNote.octave}</sub>
     </span>
   {/if}
 </div>

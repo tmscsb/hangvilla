@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { Staff, Sheet, Measure, Note } from '$lib/music';
-  import { noteToStaffStep, durationToBeats, getMeasureCapacity, midiToNote, getBeamGroupBeats, BEAT_EPS, getNoteOnsetBeats, getChordRange, measureUsedBeats } from '$lib/music';
+  import type { Staff, Sheet, Measure, Note, Accidental } from '$lib/music';
+  import { noteToStaffStep, durationToBeats, getMeasureCapacity, midiToNoteInKey, noteToMidiInKey, getBeamGroupBeats, BEAT_EPS, getNoteOnsetBeats, getChordRange, measureUsedBeats } from '$lib/music';
   import { app } from '$lib/state.svelte';
 
   interface Props {
@@ -83,7 +83,7 @@
     if (!app.previewInSheet || app.activeStaffId !== staff.id) return null;
     if (app.isRest) return { rest: true as const, note: null };
     if (app.hoveredMidi === null) return null;
-    return { rest: false as const, note: midiToNote(app.hoveredMidi) };
+    return { rest: false as const, note: midiToNoteInKey(app.hoveredMidi, sheet.keySignature) };
   });
 
   function noteX(measure: Measure, ni: number, mLeft: number, firstM: boolean): number {
@@ -105,8 +105,21 @@
     return ls;
   }
 
+  function displayAccidental(note: Pick<Note, 'noteName' | 'accidental' | 'octave'>): Accidental {
+    const writtenPitch = noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature);
+    const keyPitch = noteToMidiInKey(note.noteName, '', note.octave, sheet.keySignature);
+    if (writtenPitch === keyPitch) return '';
+    return note.accidental;
+  }
+
   function accText(acc: string): string {
-    return acc === '#' ? '♯' : acc === 'b' ? '♭' : '';
+    return acc === '#' ? '♯' : acc === 'b' ? '♭' : acc === 'n' ? '♮' : '';
+  }
+
+  function accFontSize(acc: Accidental): number {
+    if (acc === 'b') return LS * 1.45;
+    if (acc === 'n') return LS * 1.35;
+    return LS * 1.3;
   }
 
   // Simple rest paths
@@ -448,11 +461,12 @@
           {/each}
 
           <!-- Accidental -->
-          {#if note.accidental}
+          {@const noteAcc = displayAccidental(note)}
+          {#if noteAcc}
             <text x={nx-NRX-7} y={noteYv+NRY}
-              font-size={note.accidental === 'b' ? LS*1.45 : LS*1.3} fill={col} text-anchor="middle"
+              font-size={accFontSize(noteAcc)} fill={col} text-anchor="middle"
               font-family="'Times New Roman',serif" style="user-select:none;"
-            >{accText(note.accidental)}</text>
+            >{accText(noteAcc)}</text>
           {/if}
 
           <!-- Selected halo -->
@@ -588,11 +602,12 @@
           <line x1={px - LW/2} y1={nY(ls)} x2={px + LW/2} y2={nY(ls)}
             stroke="var(--accent)" stroke-width="1.4"/>
         {/each}
-        {#if previewNote.note.accidental}
+        {@const previewAcc = displayAccidental({ noteName: previewNote.note.name, accidental: previewNote.note.accidental, octave: previewNote.note.octave })}
+        {#if previewAcc}
           <text x={px-NRX-7} y={py+NRY}
-            font-size={previewNote.note.accidental === 'b' ? LS*1.45 : LS*1.3} fill="var(--accent)" text-anchor="middle"
+            font-size={accFontSize(previewAcc)} fill="var(--accent)" text-anchor="middle"
             font-family="'Times New Roman',serif" style="user-select:none;"
-          >{accText(previewNote.note.accidental)}</text>
+          >{accText(previewAcc)}</text>
         {/if}
         <ellipse
           cx={px} cy={py} rx={NRX} ry={NRY}

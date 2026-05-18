@@ -28,6 +28,8 @@
   let toolbarEl = $state<HTMLDivElement | null>(null);
   let toolbarWidth = $state(9999);
   let settingsOpen = $state(false);
+  let tempoInput = $state('120');
+  let editingTempo = $state(false);
 
   // Layout modes derived from measured width
   const isMobile  = $derived(toolbarWidth < 700);
@@ -67,9 +69,42 @@
     return () => document.removeEventListener('keydown', onKey);
   });
 
+  $effect(() => {
+    if (!editingTempo) tempoInput = String(sheet?.tempo ?? 120);
+  });
+
   function setDuration(d: Duration) {
     app.selectedDuration = d;
     app.isRest = false;
+  }
+
+  function commitTempo() {
+    editingTempo = false;
+    const value = Number.parseInt(tempoInput, 10);
+    if (Number.isFinite(value)) app.setTempo(value);
+    tempoInput = String(app.currentSheet?.tempo ?? 120);
+  }
+
+  function handleTempoKeydown(e: KeyboardEvent) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      (e.currentTarget as HTMLInputElement).blur();
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      editingTempo = false;
+      tempoInput = String(sheet?.tempo ?? 120);
+      (e.currentTarget as HTMLInputElement).blur();
+      return;
+    }
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const value = Number.parseInt(tempoInput, 10);
+      const base = Number.isFinite(value) ? value : (sheet?.tempo ?? 120);
+      app.setTempo(base + (e.key === 'ArrowUp' ? 5 : -5));
+      tempoInput = String(app.currentSheet?.tempo ?? 120);
+    }
   }
 </script>
 
@@ -152,12 +187,18 @@
       class="tool-input"
       type="number" min="20" max="300"
       style="width: 60px;"
-      value={sheet?.tempo ?? 120}
-      oninput={(e) => app.setTempo(parseInt((e.currentTarget as HTMLInputElement).value))}
-      onkeydown={(e) => {
-        if (e.key === 'ArrowUp') app.setTempo((sheet?.tempo ?? 120) + 5);
-        if (e.key === 'ArrowDown') app.setTempo((sheet?.tempo ?? 120) - 5);
+      value={tempoInput}
+      onfocus={(e) => {
+        editingTempo = true;
+        tempoInput = String(sheet?.tempo ?? 120);
+        (e.currentTarget as HTMLInputElement).select();
       }}
+      oninput={(e) => {
+        editingTempo = true;
+        tempoInput = (e.currentTarget as HTMLInputElement).value;
+      }}
+      onblur={commitTempo}
+      onkeydown={handleTempoKeydown}
     />
   </div>
 

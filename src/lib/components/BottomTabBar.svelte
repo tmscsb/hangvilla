@@ -12,6 +12,8 @@
 
   // Which bottom-sheet is currently open: null | 'notes' | 'settings'
   let openSheet = $state<null | 'notes' | 'settings'>(null);
+  let tempoInput = $state('120');
+  let editingTempo = $state(false);
 
   const durations: Array<{ d: Duration; label: string }> = [
     { d: '1', label: 'Whole' },
@@ -34,6 +36,39 @@
   function setDuration(d: Duration) {
     app.selectedDuration = d;
     app.isRest = false;
+  }
+
+  $effect(() => {
+    if (!editingTempo) tempoInput = String(sheet?.tempo ?? 120);
+  });
+
+  function commitTempo() {
+    editingTempo = false;
+    const value = Number.parseInt(tempoInput, 10);
+    if (Number.isFinite(value)) app.setTempo(value);
+    tempoInput = String(app.currentSheet?.tempo ?? 120);
+  }
+
+  function handleTempoKeydown(e: KeyboardEvent) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      (e.currentTarget as HTMLInputElement).blur();
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      editingTempo = false;
+      tempoInput = String(sheet?.tempo ?? 120);
+      (e.currentTarget as HTMLInputElement).blur();
+      return;
+    }
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const value = Number.parseInt(tempoInput, 10);
+      const base = Number.isFinite(value) ? value : (sheet?.tempo ?? 120);
+      app.setTempo(base + (e.key === 'ArrowUp' ? 5 : -5));
+      tempoInput = String(app.currentSheet?.tempo ?? 120);
+    }
   }
 
   // Close on Escape
@@ -232,12 +267,18 @@
           id="btb-tempo"
           class="btb-select text-center font-['JetBrains_Mono',monospace]"
           type="number" min="20" max="300"
-          value={sheet?.tempo ?? 120}
-          oninput={(e) => app.setTempo(parseInt((e.currentTarget as HTMLInputElement).value))}
-          onkeydown={(e) => {
-            if (e.key === 'ArrowUp') app.setTempo((sheet?.tempo ?? 120) + 5);
-            if (e.key === 'ArrowDown') app.setTempo((sheet?.tempo ?? 120) - 5);
+          value={tempoInput}
+          onfocus={(e) => {
+            editingTempo = true;
+            tempoInput = String(sheet?.tempo ?? 120);
+            (e.currentTarget as HTMLInputElement).select();
           }}
+          oninput={(e) => {
+            editingTempo = true;
+            tempoInput = (e.currentTarget as HTMLInputElement).value;
+          }}
+          onblur={commitTempo}
+          onkeydown={handleTempoKeydown}
         />
       </div>
     </div>

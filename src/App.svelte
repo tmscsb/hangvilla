@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from '$lib/state.svelte';
-  import { noteToMidi } from '$lib/music';
+  import { noteToMidiInKey } from '$lib/music';
   import { playMidi } from '$lib/audio';
 
   import SheetSidebar from '$lib/components/SheetSidebar.svelte';
@@ -302,7 +302,7 @@
                     app.selectNote(sid, mid, nid);
                     const st = staves.find(s => s.id === sid);
                     const note = st?.measures.find(m => m.id === mid)?.notes.find(n => n.id === nid);
-                    if (note && !note.isRest) playMidi(noteToMidi(note.noteName, note.accidental, note.octave));
+                    if (note && !note.isRest) playMidi(noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature));
                   }}
                   onMeasureClick={(sid, mid) => app.selectMeasure(sid, mid)}
                 />

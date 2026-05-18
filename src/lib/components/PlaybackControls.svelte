@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
   import { audioNow, ensureAudioReady, playMidiAt, stopAllMidi } from '$lib/audio';
-  import { noteToMidi, durationToBeats, getMeasureCapacity } from '$lib/music';
+  import { noteToMidiInKey, durationToBeats, getMeasureCapacity } from '$lib/music';
   import type { Measure, Note, Staff } from '$lib/music';
 
   let stopRef = $state<(() => void) | null>(null);
@@ -60,7 +60,7 @@
         const gate = playbackGate(durationSec);
         const velocity = eventVelocity(event.offsetBeat, i, getMeasureCapacity(sheet.timeSignature));
         playMidiAt(
-          noteToMidi(note.noteName, note.accidental, note.octave),
+          noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature),
           gate,
           startAt + event.offsetSec,
           velocity

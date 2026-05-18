@@ -1,8 +1,8 @@
 import {
-  type Sheet, type Note, type Staff, type Clef, type Duration, type Accidental, type NoteName,
+  type Sheet, type Note, type Staff, type Measure, type Clef, type Duration, type Accidental, type NoteName,
   createNewSheet, createEmptyMeasure, createEmptyStaff, genId,
-  getMeasureCapacity, durationToBeats, fitsInMeasure, measureUsedBeats, BEAT_EPS,
-  getChordRange, getChordRootIndex, noteToMidi, normalizeChordFlags,
+  getMeasureCapacity, durationToBeats, measureUsedBeats, BEAT_EPS,
+  getChordRange, getChordRootIndex, noteToMidiInKey, midiToNoteInKey, normalizeChordFlags,
 } from '$lib/music';
 
 const STORAGE_KEY = 'hangvilla-v1';
@@ -121,7 +121,9 @@ class AppState {
   }
 
   setTempo(bpm: number): void {
-    this.mutCurrent(s => ({ ...s, tempo: Math.max(20, Math.min(300, bpm)) }));
+    if (!Number.isFinite(bpm)) return;
+    const tempo = Math.max(20, Math.min(300, Math.trunc(bpm)));
+    this.mutCurrent(s => ({ ...s, tempo }));
   }
 
   addStaff(clef: Clef): void {
@@ -265,46 +267,80 @@ class AppState {
       dotted: this.isDotted,
       isRest: this.isRest,
     };
-    this.mutCurrent(sheet => ({
-      ...sheet,
-      staves: sheet.staves.map(staff => {
+    this.mutCurrent(sheet => {
+      let insertedMeasureIndex: number | null = null;
+      let activeMeasureCount = 0;
+      const staves = sheet.staves.map(staff => {
         if (staff.id !== sid) return staff;
+        const cap = getMeasureCapacity(sheet.timeSignature);
         return {
           ...staff,
-          measures: staff.measures.map(m => {
-            if (m.id !== mid) return m;
+          measures: staff.measures.reduce<Measure[]>((measures, m, measureIndex) => {
+            if (m.id !== mid) {
+              measures.push(m);
+              return measures;
+            }
             const selectedIndex = m.notes.findIndex(n => n.id === nid);
             const selectedNote = selectedIndex >= 0 ? m.notes[selectedIndex] : null;
-            if (!selectedNote?.chord && !fitsInMeasure(m.notes, sheet.timeSignature, replacement, nid)) return m;
-            const rootIndex = selectedIndex >= 0 ? getChordRootIndex(m.notes, selectedIndex) : -1;
+            if (!selectedNote) {
+              measures.push(m);
+              return measures;
+            }
             const range = selectedIndex >= 0 ? getChordRange(m.notes, selectedIndex) : null;
-            const rootNote = rootIndex >= 0 ? m.notes[rootIndex] : null;
+            if (durationToBeats(replacement.duration, replacement.dotted) > cap + BEAT_EPS) {
+              measures.push(m);
+              return measures;
+            }
             const notes = m.notes.map((n, index) => {
               if (n.id === nid) {
-                return n.chord && rootNote
-                  ? { ...replacement, duration: rootNote.duration, dotted: rootNote.dotted, chord: n.chord }
-                  : { ...replacement, chord: n.chord };
+                return { ...replacement, chord: n.chord };
               }
-              if (index >= (range?.start ?? -1) && index <= (range?.end ?? -2) && rootIndex === selectedIndex) {
+              if (index >= (range?.start ?? -1) && index <= (range?.end ?? -2)) {
                 return { ...n, duration: replacement.duration, dotted: replacement.dotted };
               }
               return n;
             });
-            return { ...m, notes: normalizeChordFlags(notes) };
+            let nextNotes = normalizeChordFlags(notes);
+            const carry: Note[] = [];
+            while (measureUsedBeats(nextNotes) > cap + BEAT_EPS) {
+              const lastRootIndex = getChordRootIndex(nextNotes, nextNotes.length - 1);
+              if (lastRootIndex <= (range?.end ?? selectedIndex)) {
+                measures.push(m);
+                return measures;
+              }
+              carry.unshift(...nextNotes.slice(lastRootIndex));
+              nextNotes = nextNotes.slice(0, lastRootIndex);
+            }
+            measures.push({ ...m, notes: nextNotes });
+            if (carry.length > 0) {
+              insertedMeasureIndex = measureIndex + 1;
+              measures.push({ id: genId(), notes: normalizeChordFlags(carry) });
+            }
+            activeMeasureCount = measures.length;
+            return measures;
+          }, [])
+        };
+      });
+      const activeStaff = staves.find(staff => staff.id === sid);
+      if (activeStaff && activeStaff.groupId && insertedMeasureIndex !== null) {
+        return {
+          ...sheet,
+          staves: staves.map(staff => {
+            if (staff.id === sid || staff.groupId !== activeStaff.groupId) return staff;
+            const measures = [...staff.measures];
+            measures.splice(insertedMeasureIndex, 0, createEmptyMeasure());
+            while (measures.length < activeMeasureCount) measures.push(createEmptyMeasure());
+            return { ...staff, measures };
           })
         };
-      })
-    }));
+      }
+      return { ...sheet, staves };
+    });
   }
 
   replaceSelectedNoteByMidi(midi: number): void {
-    const noteMap: [NoteName, Accidental][] = [
-      ['C', ''], ['C', '#'], ['D', ''], ['D', '#'], ['E', ''],
-      ['F', ''], ['F', '#'], ['G', ''], ['G', '#'], ['A', ''], ['A', '#'], ['B', '']
-    ];
-    const octave = Math.floor(midi / 12) - 1;
-    const [name, acc] = noteMap[((midi % 12) + 12) % 12];
-    this.replaceSelectedNote(name, acc, octave);
+    const { name, accidental, octave } = midiToNoteInKey(midi, this.currentSheet.keySignature);
+    this.replaceSelectedNote(name, accidental, octave);
   }
 
   addNote(
@@ -393,23 +429,13 @@ class AppState {
       this.replaceSelectedNoteByMidi(midi);
       return;
     }
-    const noteMap: [NoteName, Accidental][] = [
-      ['C', ''], ['C', '#'], ['D', ''], ['D', '#'], ['E', ''],
-      ['F', ''], ['F', '#'], ['G', ''], ['G', '#'], ['A', ''], ['A', '#'], ['B', '']
-    ];
-    const octave = Math.floor(midi / 12) - 1;
-    const [name, acc] = noteMap[((midi % 12) + 12) % 12];
-    this.addNote(staffId, name, acc, octave, { replaceSelection: false, insertBeforeSelection: options.insertBeforeSelection });
+    const { name, accidental, octave } = midiToNoteInKey(midi, this.currentSheet.keySignature);
+    this.addNote(staffId, name, accidental, octave, { replaceSelection: false, insertBeforeSelection: options.insertBeforeSelection });
   }
 
   addChordNoteByMidi(staffId: string, midi: number): void {
-    const noteMap: [NoteName, Accidental][] = [
-      ['C', ''], ['C', '#'], ['D', ''], ['D', '#'], ['E', ''],
-      ['F', ''], ['F', '#'], ['G', ''], ['G', '#'], ['A', ''], ['A', '#'], ['B', '']
-    ];
-    const octave = Math.floor(midi / 12) - 1;
-    const [name, acc] = noteMap[((midi % 12) + 12) % 12];
-    this.addChordNote(staffId, name, acc, octave);
+    const { name, accidental, octave } = midiToNoteInKey(midi, this.currentSheet.keySignature);
+    this.addChordNote(staffId, name, accidental, octave);
   }
 
   addChordNote(staffId: string, name: NoteName, accidental: Accidental, octave: number): void {
@@ -433,10 +459,10 @@ class AppState {
             const root = measure.notes[start];
             if (!root || root.isRest) return measure;
 
-            const midiValue = noteToMidi(name, accidental, octave);
+            const midiValue = noteToMidiInKey(name, accidental, octave, sheet.keySignature);
             const duplicate = measure.notes
               .slice(start, end + 1)
-              .some(note => !note.isRest && noteToMidi(note.noteName, note.accidental, note.octave) === midiValue);
+              .some(note => !note.isRest && noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature) === midiValue);
             if (duplicate) return measure;
 
             const chordNote: Note = {

@@ -1,5 +1,5 @@
 export type NoteName = 'C' | 'D' | 'E' | 'F' | 'G' | 'A' | 'B';
-export type Accidental = '#' | 'b' | '';
+export type Accidental = '#' | 'b' | 'n' | '';
 export type Duration = '1' | '2' | '4' | '8' | '16';
 export type Clef = 'treble' | 'bass';
 
@@ -50,6 +50,9 @@ const MIDI_NOTE_MAP: [NoteName, Accidental][] = [
   ['F', ''], ['F', '#'], ['G', ''], ['G', '#'], ['A', ''], ['A', '#'], ['B', '']
 ];
 
+const SHARP_KEY_ORDER: NoteName[] = ['F', 'C', 'G', 'D', 'A', 'E', 'B'];
+const FLAT_KEY_ORDER: NoteName[] = ['B', 'E', 'A', 'D', 'G', 'C', 'F'];
+
 export function genId(): string {
   return Math.random().toString(36).slice(2, 9) + Date.now().toString(36);
 }
@@ -60,11 +63,62 @@ export function noteToMidi(name: NoteName, accidental: Accidental, octave: numbe
   return (octave + 1) * 12 + base + acc;
 }
 
+export function keySignatureAccidentalFor(name: NoteName, keySignature: number): Accidental {
+  const count = Math.min(7, Math.abs(keySignature));
+  if (keySignature > 0 && SHARP_KEY_ORDER.slice(0, count).includes(name)) return '#';
+  if (keySignature < 0 && FLAT_KEY_ORDER.slice(0, count).includes(name)) return 'b';
+  return '';
+}
+
+export function noteToMidiInKey(
+  name: NoteName,
+  accidental: Accidental,
+  octave: number,
+  keySignature: number
+): number {
+  const effectiveAccidental = accidental === ''
+    ? keySignatureAccidentalFor(name, keySignature)
+    : accidental === 'n' ? '' : accidental;
+  return noteToMidi(name, effectiveAccidental, octave);
+}
+
 export function midiToNote(midi: number): { name: NoteName; accidental: Accidental; octave: number } {
   const octave = Math.floor(midi / 12) - 1;
   const semitone = ((midi % 12) + 12) % 12;
   const [name, accidental] = MIDI_NOTE_MAP[semitone];
   return { name, accidental, octave };
+}
+
+export function midiToNoteInKey(midi: number, keySignature: number): { name: NoteName; accidental: Accidental; octave: number } {
+  const keyCandidates = NOTE_ORDER
+    .map(name => noteCandidateForMidi(midi, name, keySignatureAccidentalFor(name, keySignature), keySignature))
+    .filter((note): note is { name: NoteName; accidental: Accidental; octave: number } => !!note);
+  if (keyCandidates.length > 0) return keyCandidates[0];
+
+  const accidentalOrder: Accidental[] = ['n', keySignature < 0 ? 'b' : '#', keySignature < 0 ? '#' : 'b'];
+  for (const accidental of accidentalOrder) {
+    for (const name of NOTE_ORDER) {
+      const note = noteCandidateForMidi(midi, name, accidental, keySignature);
+      if (note) return note;
+    }
+  }
+
+  return midiToNote(midi);
+}
+
+function noteCandidateForMidi(
+  midi: number,
+  name: NoteName,
+  accidental: Accidental,
+  keySignature: number
+): { name: NoteName; accidental: Accidental; octave: number } | null {
+  const approxOctave = Math.floor(midi / 12) - 1;
+  for (let octave = approxOctave - 1; octave <= approxOctave + 1; octave++) {
+    if (noteToMidiInKey(name, accidental, octave, keySignature) === midi) {
+      return { name, accidental, octave };
+    }
+  }
+  return null;
 }
 
 export function midiToFreq(midi: number): number {
