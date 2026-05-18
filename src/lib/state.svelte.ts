@@ -25,6 +25,11 @@ type HistorySnapshot = {
   recordMode: boolean;
 };
 
+type AddedNoteResult = {
+  noteId: string;
+  measureId: string;
+} | null;
+
 function loadSheets(): Sheet[] {
   if (typeof localStorage === 'undefined') return [createNewSheet('First Sheet')];
   try {
@@ -566,12 +571,12 @@ class AppState {
     accidental: Accidental,
     octave: number,
     options: { replaceSelection?: boolean; insertBeforeSelection?: boolean } = {}
-  ): void {
-    this.withHistory(() => {
+  ): AddedNoteResult {
+    return this.withHistory(() => {
       const replaceSelection = options.replaceSelection ?? true;
       if (replaceSelection && this.selectedNoteId && this.selectedMeasureId && this.activeStaffId === staffId) {
         this.replaceSelectedNote(name, accidental, octave);
-        return;
+        return null;
       }
       const note: Note = {
         id: genId(),
@@ -617,18 +622,21 @@ class AppState {
         });
         return { ...sheet, staves };
       });
-      this.selectedNoteId = note.id;
+      if (!addedMeasureId) return null;
+
+      this.selectedNoteId = null;
       this.selectedMeasureId = addedMeasureId;
+      return { noteId: note.id, measureId: addedMeasureId };
     });
   }
 
-  addNoteByMidi(staffId: string, midi: number, options: { replaceSelection?: boolean; insertBeforeSelection?: boolean } = {}): void {
+  addNoteByMidi(staffId: string, midi: number, options: { replaceSelection?: boolean; insertBeforeSelection?: boolean } = {}): AddedNoteResult {
     if ((options.replaceSelection ?? true) && this.selectedNoteId && this.selectedMeasureId && this.activeStaffId === staffId) {
       this.replaceSelectedNoteByMidi(midi);
-      return;
+      return null;
     }
     const { name, accidental, octave } = midiToNoteInKey(midi, this.currentSheet.keySignature);
-    this.addNote(staffId, name, accidental, octave, { replaceSelection: false, insertBeforeSelection: options.insertBeforeSelection });
+    return this.addNote(staffId, name, accidental, octave, { replaceSelection: false, insertBeforeSelection: options.insertBeforeSelection });
   }
 
   recordNoteByMidi(staffId: string, midi: number, recordedAtMs: number, options: { replaceSelection?: boolean } = {}): void {
@@ -642,13 +650,13 @@ class AppState {
       this.retimeRecordedPrevious(recordedAtMs);
       const maxDuration = this.selectedDuration;
       const maxDotted = this.isDotted;
-      this.addNoteByMidi(staffId, midi, { replaceSelection: false });
+      const added = this.addNoteByMidi(staffId, midi, { replaceSelection: false });
 
-      if (this.selectedNoteId && this.selectedMeasureId) {
+      if (added) {
         this.recordLast = {
           staffId,
-          measureId: this.selectedMeasureId,
-          noteId: this.selectedNoteId,
+          measureId: added.measureId,
+          noteId: added.noteId,
           atMs: recordedAtMs,
           maxDuration,
           maxDotted,
@@ -815,6 +823,15 @@ class AppState {
     if (!this.selectedMeasureId || !this.activeStaffId) return;
     if (this.selectedNoteId) {
       this.deleteNote(this.activeStaffId, this.selectedMeasureId, this.selectedNoteId);
+      return;
+    }
+    const staff = this.currentSheet.staves.find(s => s.id === this.activeStaffId);
+    const measure = staff?.measures.find(m => m.id === this.selectedMeasureId);
+    const previousNote = measure?.notes[measure.notes.length - 1];
+    if (previousNote) {
+      this.deleteNote(this.activeStaffId, this.selectedMeasureId, previousNote.id);
+      this.selectedMeasureId = measure.id;
+      this.selectedNoteId = null;
       return;
     }
     this.deleteSelectedMeasure();
