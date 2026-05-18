@@ -271,24 +271,24 @@
       <span class="tag max-[720px]:hidden">Draft</span>
       <div class="flex-1 min-w-0"></div>
 
-      <button class="btn btn-ghost btn-icon" title="Undo" aria-label="Undo">
+      <button class="btn btn-ghost btn-icon phone-hide-tight" title="Undo" aria-label="Undo">
         <Undo size={16} strokeWidth={1.8} />
       </button>
-      <button class="btn btn-ghost btn-icon" title="Redo" aria-label="Redo">
+      <button class="btn btn-ghost btn-icon phone-hide-tight" title="Redo" aria-label="Redo">
         <Redo size={16} strokeWidth={1.8} />
       </button>
       <div class="w-px h-[18px] bg-[var(--line)] mx-1 max-[720px]:hidden"></div>
       <button
-        class="btn btn-ghost max-[720px]:hidden"
+        class="btn btn-ghost phone-hide"
         title={urlSaveStatus === 'failed' ? 'URL saved in address bar' : 'Copy share URL'}
         onclick={saveSheetToUrl}
       >
         <Save size={15} strokeWidth={1.8} />
         {urlSaveStatus === 'saved' ? 'Copied' : urlSaveStatus === 'failed' ? 'URL saved' : 'Save URL'}
       </button>
-      <button class="btn" title="Export" onclick={() => exportOpen = true}>
+      <button class="btn phone-icon-only" title="Export" aria-label="Export" onclick={() => exportOpen = true}>
         <Share size={15} strokeWidth={1.8} />
-        Export
+        <span class="phone-label">Export</span>
       </button>
     </header>
 
@@ -701,6 +701,28 @@
     }
 
     .record-toggle {
+      display: none;
+    }
+  }
+
+  @media (max-width: 420px) {
+    .phone-hide {
+      display: none !important;
+    }
+  }
+
+  @media (max-width: 380px) {
+    .phone-hide-tight {
+      display: none !important;
+    }
+
+    .phone-icon-only {
+      width: 36px;
+      padding: 0;
+      gap: 0;
+    }
+
+    .phone-icon-only .phone-label {
       display: none;
     }
   }

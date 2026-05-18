@@ -68,7 +68,7 @@
 </script>
 
 <div
-  class="flex items-center gap-[10px] min-h-[94px] px-[14px] py-[7px] shrink-0 border-t border-b border-[var(--line)] bg-[color-mix(in_oklch,_var(--surface-2)_72%,_transparent)] max-[640px]:gap-2 max-[640px]:overflow-x-auto"
+  class="flex items-center gap-[10px] min-h-[94px] px-[14px] py-[7px] shrink-0 border-t border-b border-[var(--line)] bg-[color-mix(in_oklch,_var(--surface-2)_72%,_transparent)] max-[640px]:gap-2 max-[640px]:px-[10px] max-[640px]:overflow-x-hidden max-[640px]:justify-between"
   class:collapsed
 >
   <button
@@ -84,7 +84,7 @@
   </button>
 
   {#if !collapsed}
-    <div class="grid gap-1 w-[158px] shrink-0 px-[9px] pt-[7px] pb-[8px] border border-[var(--line)] rounded-lg bg-[var(--surface)] shadow-[0_1px_3px_rgb(18_24_29_/_0.06)] max-[640px]:w-[152px]">
+    <div class="grid gap-1 w-[158px] shrink-0 px-[9px] pt-[7px] pb-[8px] border border-[var(--line)] rounded-lg bg-[var(--surface)] shadow-[0_1px_3px_rgb(18_24_29_/_0.06)] max-[640px]:w-[152px] max-[360px]:w-[136px] max-[360px]:px-[7px]">
       <span class="font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] leading-none text-[var(--muted)] tracking-[0.08em] uppercase">Staff</span>
       <svg class="preview-staff block w-full h-auto overflow-visible" width={SVG_W} height={SVG_H} viewBox={`0 0 ${SVG_W} ${SVG_H}`} role="img" aria-label="note preview staff">
         {#each [0,1,2,3,4] as i}
@@ -129,7 +129,7 @@
     </div>
   {/if}
 
-  <div class="preview-details grid gap-[6px] min-w-0" class:collapsed>
+  <div class="preview-details grid gap-[6px] min-w-0 max-[360px]:hidden" class:collapsed>
     {#if !collapsed}
       <span class="font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] leading-none text-[var(--muted)] tracking-[0.08em] uppercase">Next</span>
     {/if}

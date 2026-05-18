@@ -7,8 +7,10 @@
   import Settings from '@lucide/svelte/icons/settings';
   import Circle from '@lucide/svelte/icons/circle';
   import Play from '@lucide/svelte/icons/play';
+  import Square from '@lucide/svelte/icons/square';
   import Replace from '@lucide/svelte/icons/replace';
   import Combine from '@lucide/svelte/icons/combine';
+  import { togglePlayback } from '$lib/playback';
 
   // Which bottom-sheet is currently open: null | 'notes' | 'settings'
   let openSheet = $state<null | 'notes' | 'settings'>(null);
@@ -380,11 +382,18 @@
   <!-- 5. Play -->
   <button
     class="btb__tab"
-    onclick={() => { window.dispatchEvent(new CustomEvent('hangvilla-playback-toggle')); }}
-    aria-label="Play"
+    class:btb__tab--active={app.isPlaying}
+    onclick={togglePlayback}
+    aria-label={app.isPlaying ? 'Stop' : 'Play'}
+    aria-pressed={app.isPlaying}
   >
-    <Play size={16} strokeWidth={1.8} fill="currentColor" class="btb__icon" />
-    <span class="btb__label">Play</span>
+    {#if app.isPlaying}
+      <span class="btb__dot"></span>
+      <Square size={15} strokeWidth={1.8} fill="currentColor" class="btb__icon" />
+    {:else}
+      <Play size={16} strokeWidth={1.8} fill="currentColor" class="btb__icon" />
+    {/if}
+    <span class="btb__label">{app.isPlaying ? 'Stop' : 'Play'}</span>
   </button>
 </nav>
 

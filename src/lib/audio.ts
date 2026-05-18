@@ -41,8 +41,8 @@ export function playMidi(midi: number, duration = 1.0): void {
 }
 
 export async function ensureAudioReady(): Promise<boolean> {
-  await initSampler();
   await Tone.start();
+  await initSampler();
   return !!sampler?.loaded;
 }
 
