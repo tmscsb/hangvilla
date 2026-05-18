@@ -43,7 +43,7 @@
   const blackKeys = $derived(keys.filter(k => k.isBlack));
 
   // Key sizing — fit white keys into container, respecting min floor
-  const MIN_KEY_W = 22;
+  const MIN_KEY_W = $derived(containerWidth > 0 && containerWidth < 640 ? 25 : 22);
   const KEY_W = $derived.by<number>(() => {
     const wCount = whiteKeys.length;
     if (wCount === 0) return MIN_KEY_W;
