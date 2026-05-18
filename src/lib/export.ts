@@ -100,6 +100,7 @@ function buildCompositeSvg(opts: ExportOptions): SVGSVGElement {
     for (const child of Array.from(svg.children)) {
       if (shouldOmitFromExport(child)) continue;
       const clone = child.cloneNode(true) as Element;
+      removeExportOnlyElements(clone);
       inlineColors(clone, '#2a2118');
       g.appendChild(clone);
     }
@@ -126,14 +127,23 @@ function inlineColors(el: Element, ink: string): void {
 }
 
 function shouldOmitFromExport(el: Element): boolean {
-  const exportOnlyInk = [
-    'cursor-blink',
-    'measure-hit',
-    'note-hit',
-    'selection-halo',
-    'sheet-preview',
-  ];
-  return exportOnlyInk.some(cls => el.classList?.contains(cls) || !!el.querySelector(`.${cls}`));
+  return exportOnlyClasses.some(cls => el.classList?.contains(cls));
+}
+
+const exportOnlyClasses = [
+  'cursor-blink',
+  'measure-hit',
+  'note-hit',
+  'selection-halo',
+  'sheet-preview',
+];
+
+function removeExportOnlyElements(el: Element): void {
+  for (const cls of exportOnlyClasses) {
+    for (const match of Array.from(el.querySelectorAll(`.${cls}`))) {
+      match.remove();
+    }
+  }
 }
 
 function serializeSvg(svg: SVGSVGElement): string {

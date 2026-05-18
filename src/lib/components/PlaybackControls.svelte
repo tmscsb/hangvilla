@@ -192,7 +192,7 @@
   <button
     class="playbar-action-btn"
     class:recording={app.recordMode}
-    onclick={() => { app.recordMode = !app.recordMode; }}
+    onclick={() => { app.setRecordMode(!app.recordMode); }}
     title={app.recordMode ? 'Record mode' : 'Play-only mode'}
   >
     <span class="record-dot" class:recording={app.recordMode}></span>

@@ -66,7 +66,7 @@
       app.addChordNoteByMidi(target.id, midi);
       return;
     }
-    app.addNoteByMidi(target.id, midi, { replaceSelection: app.replaceMode });
+    app.recordNoteByMidi(target.id, midi, performance.now(), { replaceSelection: app.replaceMode });
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -453,7 +453,7 @@
         <button
           class="btn record-toggle max-[699px]:hidden"
           class:active={app.recordMode}
-          onclick={() => { app.recordMode = !app.recordMode; }}
+          onclick={() => { app.setRecordMode(!app.recordMode); }}
           title="{app.recordMode ? 'Click to switch to play-only mode' : 'Click to switch to record mode'}"
         >
           <span class="rec-dot"></span>

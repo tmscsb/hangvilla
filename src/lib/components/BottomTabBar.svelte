@@ -360,7 +360,7 @@
   <button
     class="btb__tab"
     class:btb__tab--active={app.recordMode}
-    onclick={() => { app.recordMode = !app.recordMode; }}
+    onclick={() => { app.setRecordMode(!app.recordMode); }}
     aria-label="Record mode"
     aria-pressed={app.recordMode}
   >

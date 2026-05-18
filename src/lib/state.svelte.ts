@@ -50,6 +50,15 @@ class AppState {
     (typeof localStorage !== 'undefined' && (localStorage.getItem('hangvilla-density') as any)) || 'normal'
   );
 
+  private recordLast: {
+    staffId: string;
+    measureId: string;
+    noteId: string;
+    atMs: number;
+    maxDuration: Duration;
+    maxDotted: boolean;
+  } | null = null;
+
   get currentSheet(): Sheet {
     return this.sheets.find(s => s.id === this.currentSheetId) ?? this.sheets[0];
   }
@@ -57,6 +66,11 @@ class AppState {
   setStaffDensity(d: 'tight' | 'normal' | 'loose'): void {
     this.staffDensity = d;
     if (typeof localStorage !== 'undefined') localStorage.setItem('hangvilla-density', d);
+  }
+
+  setRecordMode(enabled: boolean): void {
+    this.recordMode = enabled;
+    this.recordLast = null;
   }
 
   private mut(fn: (s: Sheet[]) => Sheet[]): void {
@@ -421,6 +435,87 @@ class AppState {
     }
     const { name, accidental, octave } = midiToNoteInKey(midi, this.currentSheet.keySignature);
     this.addNote(staffId, name, accidental, octave, { replaceSelection: false, insertBeforeSelection: options.insertBeforeSelection });
+  }
+
+  recordNoteByMidi(staffId: string, midi: number, recordedAtMs: number, options: { replaceSelection?: boolean } = {}): void {
+    if (options.replaceSelection) {
+      this.recordLast = null;
+      this.addNoteByMidi(staffId, midi, { replaceSelection: true });
+      return;
+    }
+
+    this.retimeRecordedPrevious(recordedAtMs);
+    const maxDuration = this.selectedDuration;
+    const maxDotted = this.isDotted;
+    this.addNoteByMidi(staffId, midi, { replaceSelection: false });
+
+    if (this.selectedNoteId && this.selectedMeasureId) {
+      this.recordLast = {
+        staffId,
+        measureId: this.selectedMeasureId,
+        noteId: this.selectedNoteId,
+        atMs: recordedAtMs,
+        maxDuration,
+        maxDotted,
+      };
+    } else {
+      this.recordLast = null;
+    }
+  }
+
+  private retimeRecordedPrevious(recordedAtMs: number): void {
+    const last = this.recordLast;
+    if (!last) return;
+    const elapsedMs = recordedAtMs - last.atMs;
+    if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) return;
+
+    const elapsedBeats = (elapsedMs / 1000) * (this.currentSheet.tempo / 60);
+    const inferred = this.inferRecordedDuration(elapsedBeats, last.maxDuration, last.maxDotted);
+
+    this.mutCurrent(sheet => ({
+      ...sheet,
+      staves: sheet.staves.map(staff => {
+        if (staff.id !== last.staffId) return staff;
+        return {
+          ...staff,
+          measures: staff.measures.map(measure => {
+            if (measure.id !== last.measureId) return measure;
+            const noteIndex = measure.notes.findIndex(note => note.id === last.noteId);
+            if (noteIndex < 0) return measure;
+            const { start, end } = getChordRange(measure.notes, noteIndex);
+            const notes = measure.notes.map((note, index) => {
+              if (index < start || index > end) return note;
+              return { ...note, duration: inferred.duration, dotted: inferred.dotted };
+            });
+            return { ...measure, notes };
+          })
+        };
+      })
+    }));
+  }
+
+  private inferRecordedDuration(
+    elapsedBeats: number,
+    maxDuration: Duration,
+    maxDotted: boolean
+  ): { duration: Duration; dotted: boolean } {
+    const maxBeats = durationToBeats(maxDuration, maxDotted);
+    const targetBeats = Math.max(0.25, Math.min(maxBeats, elapsedBeats));
+    const candidates: Array<{ duration: Duration; dotted: boolean; beats: number }> = (['1', '2', '4', '8', '16'] as Duration[])
+      .map(duration => ({ duration, dotted: false, beats: durationToBeats(duration, false) }))
+      .filter(candidate => candidate.beats <= maxBeats + BEAT_EPS);
+
+    if (maxDotted) {
+      candidates.push({ duration: maxDuration, dotted: true, beats: maxBeats });
+    }
+
+    return candidates.reduce((best, candidate) => {
+      const bestDistance = Math.abs(best.beats - targetBeats);
+      const candidateDistance = Math.abs(candidate.beats - targetBeats);
+      if (candidateDistance < bestDistance - BEAT_EPS) return candidate;
+      if (Math.abs(candidateDistance - bestDistance) <= BEAT_EPS && candidate.beats < best.beats) return candidate;
+      return best;
+    }, candidates[0]);
   }
 
   addChordNoteByMidi(staffId: string, midi: number): void {
