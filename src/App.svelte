@@ -61,9 +61,13 @@
   }
 
   function handleKeyPress(midi: number) {
-    if (!app.recordMode) return;
     const target = staves.find(s => s.id === app.activeStaffId) ?? staves[0];
     if (!target) return;
+    if (app.replaceMode && app.selectedNoteId) {
+      app.addNoteByMidi(target.id, midi, { replaceSelection: true });
+      return;
+    }
+    if (!app.recordMode) return;
     if (app.chordMode && app.selectedNoteId && !app.replaceMode) {
       app.addChordNoteByMidi(target.id, midi);
       return;
@@ -79,7 +83,19 @@
     const el = e.target as HTMLElement;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return;
     const pianoKeys = new Set(['a','w','s','e','d','f','t','g','y','h','u','j','k']);
-    if (app.recordMode && pianoKeys.has(e.key.toLowerCase())) return;
+    if ((app.recordMode || (app.replaceMode && app.selectedNoteId)) && pianoKeys.has(e.key.toLowerCase())) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !app.selectedNoteId && app.selectedMeasureId) {
+      if (e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        void app.copySelectedMeasureToClipboard();
+        return;
+      }
+      if (e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        void app.pasteMeasureFromClipboard();
+        return;
+      }
+    }
     switch (e.key) {
       case 'Delete':
       case 'Backspace':
@@ -532,6 +548,8 @@
           <div><span><kbd>C</kbd></span><span>Chord mode</span></div>
           <div><span><kbd>X</kbd></span><span>Replace selected</span></div>
           <div><span><kbd>Del</kbd><kbd>Backspace</kbd></span><span>Delete selected</span></div>
+          <div><span><kbd>Ctrl</kbd><kbd>C</kbd></span><span>Copy selected segment</span></div>
+          <div><span><kbd>Ctrl</kbd><kbd>V</kbd></span><span>Paste into selected segment</span></div>
           <div><span><kbd>?</kbd></span><span>Show shortcuts</span></div>
           <div><span><kbd>Esc</kbd></span><span>Close dialog</span></div>
         </div>

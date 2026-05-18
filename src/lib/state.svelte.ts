@@ -6,6 +6,7 @@ import {
 } from '$lib/music';
 
 const STORAGE_KEY = 'hangvilla-v1';
+const SEGMENT_CLIPBOARD_KIND = 'hangvilla.segment';
 
 function loadSheets(): Sheet[] {
   if (typeof localStorage === 'undefined') return [createNewSheet('First Sheet')];
@@ -46,6 +47,7 @@ class AppState {
   hoveredMidi = $state<number | null>(null);
   sidebarOpen = $state(false);
   recordMode = $state(false);
+  segmentClipboard = $state<Measure[] | null>(null);
   staffDensity = $state<'tight' | 'normal' | 'loose'>(
     (typeof localStorage !== 'undefined' && (localStorage.getItem('hangvilla-density') as any)) || 'normal'
   );
@@ -768,6 +770,134 @@ class AppState {
       };
     });
     if (deleted) this.selectedMeasureId = null;
+  }
+
+  copySelectedMeasure(): string | null {
+    if (!this.selectedMeasureId || !this.activeStaffId) return null;
+    const sid = this.activeStaffId;
+    const mid = this.selectedMeasureId;
+    const sheet = this.currentSheet;
+    const staff = sheet.staves.find(s => s.id === sid);
+    if (!staff) return null;
+    const measureIndex = staff.measures.findIndex(m => m.id === mid);
+    if (measureIndex < 0) return null;
+
+    const sourceStaves = staff.groupId
+      ? sheet.staves.filter(s => s.groupId === staff.groupId)
+      : [staff];
+    const measures = sourceStaves
+      .map(s => s.measures[measureIndex])
+      .filter((measure): measure is Measure => !!measure)
+      .map(measure => this.cloneMeasureTemplate(measure));
+    if (!measures.length) return null;
+
+    this.segmentClipboard = measures;
+    return JSON.stringify({ kind: SEGMENT_CLIPBOARD_KIND, version: 1, measures });
+  }
+
+  async copySelectedMeasureToClipboard(): Promise<boolean> {
+    const text = this.copySelectedMeasure();
+    if (!text) return false;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch { /* internal clipboard still available */ }
+    }
+    return true;
+  }
+
+  async pasteMeasureFromClipboard(): Promise<boolean> {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (this.pasteMeasureFromClipboardText(text)) return true;
+      } catch { /* fall back to internal clipboard */ }
+    }
+    return this.pasteCopiedMeasure();
+  }
+
+  pasteMeasureFromClipboardText(text: string): boolean {
+    try {
+      const payload = JSON.parse(text) as { kind?: string; measures?: unknown };
+      if (payload.kind !== SEGMENT_CLIPBOARD_KIND || !Array.isArray(payload.measures)) return false;
+      const measures = payload.measures
+        .filter((measure): measure is Measure => this.isMeasureTemplate(measure))
+        .map(measure => this.cloneMeasureTemplate(measure));
+      if (!measures.length) return false;
+      this.segmentClipboard = measures;
+      return this.pasteCopiedMeasure();
+    } catch {
+      return false;
+    }
+  }
+
+  pasteCopiedMeasure(): boolean {
+    if (!this.segmentClipboard?.length || !this.selectedMeasureId || !this.activeStaffId) return false;
+    const sid = this.activeStaffId;
+    const mid = this.selectedMeasureId;
+    let pasted = false;
+
+    this.mutCurrent(sheet => {
+      const staff = sheet.staves.find(s => s.id === sid);
+      if (!staff) return sheet;
+      const measureIndex = staff.measures.findIndex(m => m.id === mid);
+      if (measureIndex < 0) return sheet;
+
+      const groupId = staff.groupId;
+      let targetIndex = 0;
+      return {
+        ...sheet,
+        staves: sheet.staves.map(s => {
+          const applies = groupId ? s.groupId === groupId : s.id === sid;
+          if (!applies) return s;
+          const source = this.segmentClipboard![targetIndex] ?? this.segmentClipboard![0];
+          targetIndex++;
+          if (!s.measures[measureIndex]) return s;
+          const measures = s.measures.map((measure, index) => {
+            if (index !== measureIndex) return measure;
+            const copy = this.copyMeasureIntoTarget(source, measure.id);
+            if (s.id === sid) pasted = true;
+            return copy;
+          });
+          return { ...s, measures };
+        })
+      };
+    });
+
+    if (pasted) this.selectedNoteId = null;
+    return pasted;
+  }
+
+  private cloneMeasureTemplate(measure: Measure): Measure {
+    return {
+      ...measure,
+      notes: measure.notes.map(note => ({ ...note })),
+    };
+  }
+
+  private copyMeasureIntoTarget(measure: Measure, targetId: string): Measure {
+    return {
+      ...measure,
+      id: targetId,
+      notes: measure.notes.map(note => ({ ...note, id: genId() })),
+    };
+  }
+
+  private isMeasureTemplate(value: unknown): value is Measure {
+    if (!value || typeof value !== 'object') return false;
+    const measure = value as Partial<Measure>;
+    if (!Array.isArray(measure.notes)) return false;
+    return measure.notes.every(note => {
+      if (!note || typeof note !== 'object') return false;
+      const n = note as Partial<Note>;
+      return typeof n.id === 'string'
+        && ['C', 'D', 'E', 'F', 'G', 'A', 'B'].includes(n.noteName ?? '')
+        && ['#', 'b', 'n', ''].includes(n.accidental ?? '')
+        && typeof n.octave === 'number'
+        && ['1', '2', '4', '8', '16'].includes(n.duration ?? '')
+        && typeof n.dotted === 'boolean'
+        && typeof n.isRest === 'boolean';
+    });
   }
 
   toggleSelectedRepeat(kind: 'start' | 'end'): void {

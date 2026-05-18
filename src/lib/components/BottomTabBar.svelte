@@ -10,6 +10,8 @@
   import Square from '@lucide/svelte/icons/square';
   import Replace from '@lucide/svelte/icons/replace';
   import Combine from '@lucide/svelte/icons/combine';
+  import Copy from '@lucide/svelte/icons/copy';
+  import ClipboardPaste from '@lucide/svelte/icons/clipboard-paste';
   import { togglePlayback } from '$lib/playback';
 
   // Which bottom-sheet is currently open: null | 'notes' | 'settings'
@@ -216,6 +218,22 @@
       <div class="inline-flex items-center gap-2 min-h-8 px-3 rounded-full border border-[color-mix(in_oklch,_var(--accent)_28%,_var(--line))] bg-[color-mix(in_oklch,_var(--accent)_9%,_var(--surface))] text-[var(--accent)] font-[JetBrains_Mono,ui-monospace,monospace] text-[10px] uppercase tracking-[0.06em]">
         Segment selected
       </div>
+      <button
+        class="btb-wide-btn"
+        onclick={() => void app.copySelectedMeasureToClipboard()}
+        aria-label="Copy segment"
+      >
+        <Copy size={16} strokeWidth={2} />
+        <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[13px] font-bold">Copy segment</span>
+      </button>
+      <button
+        class="btb-wide-btn"
+        onclick={() => void app.pasteMeasureFromClipboard()}
+        aria-label="Paste segment"
+      >
+        <ClipboardPaste size={16} strokeWidth={2} />
+        <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[13px] font-bold">Paste segment</span>
+      </button>
     {/if}
   </div>
 {/if}

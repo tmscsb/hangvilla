@@ -7,6 +7,8 @@
   import Replace from '@lucide/svelte/icons/replace';
   import Repeat2 from '@lucide/svelte/icons/repeat-2';
   import Combine from '@lucide/svelte/icons/combine';
+  import Copy from '@lucide/svelte/icons/copy';
+  import ClipboardPaste from '@lucide/svelte/icons/clipboard-paste';
 
   const durations: Array<{ d: Duration; title: string }> = [
     { d: '1', title: 'Whole' },
@@ -323,6 +325,24 @@
     {:else if app.selectedMeasureId}
       <div class="toolbar-group toolbar-group--inline gap-[8px]">
         <span class="tag tag-accent">Segment selected</span>
+        <button
+          class="icon-btn flex-row gap-1.25 px-3.5 py-1 min-w-[unset]"
+          onclick={() => void app.copySelectedMeasureToClipboard()}
+          title="Copy segment"
+          aria-label="Copy segment"
+        >
+          <Copy size={13} strokeWidth={2} />
+          <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[12px] font-bold tracking-[0] opacity-90">Copy</span>
+        </button>
+        <button
+          class="icon-btn flex-row gap-1.25 px-3.5 py-1 min-w-[unset]"
+          onclick={() => void app.pasteMeasureFromClipboard()}
+          title="Paste segment into selection"
+          aria-label="Paste segment"
+        >
+          <ClipboardPaste size={13} strokeWidth={2} />
+          <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[12px] font-bold tracking-[0] opacity-90">Paste</span>
+        </button>
         <button
           class="icon-btn flex-row gap-1.25 px-3.5 py-1 min-w-[unset]"
           class:active={!!selectedMeasure?.repeatStart}
