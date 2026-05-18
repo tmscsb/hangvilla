@@ -33,16 +33,38 @@ class AppState {
   activeStaffId = $state<string | null>(null);
   selectedNoteId = $state<string | null>(null);
   selectedMeasureId = $state<string | null>(null);
+  replaceMode = $state(true);
 
   isPlaying = $state(false);
   playingNoteId = $state<string | null>(null);
+  playingNoteIds = $state<string[]>([]);
+  playbackMode = $state<'active' | 'linked' | 'selected' | 'all'>('linked');
+  selectedPlaybackStaffIds = $state<string[]>([]);
 
   hoveredMidi = $state<number | null>(null);
   sidebarOpen = $state(false);
-  recordMode = $state(true); // true = keys add to sheet, false = keys only play
+  recordMode = $state(true);
+  previewInSheet = $state(
+    typeof localStorage !== 'undefined' ? localStorage.getItem('hangvilla-preview-in-sheet') === '1' : false
+  );
+  staffDensity = $state<'tight' | 'normal' | 'loose'>(
+    (typeof localStorage !== 'undefined' && (localStorage.getItem('hangvilla-density') as any)) || 'normal'
+  );
 
   get currentSheet(): Sheet {
     return this.sheets.find(s => s.id === this.currentSheetId) ?? this.sheets[0];
+  }
+
+  setStaffDensity(d: 'tight' | 'normal' | 'loose'): void {
+    this.staffDensity = d;
+    if (typeof localStorage !== 'undefined') localStorage.setItem('hangvilla-density', d);
+  }
+
+  setPreviewInSheet(enabled: boolean): void {
+    this.previewInSheet = enabled;
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('hangvilla-preview-in-sheet', enabled ? '1' : '0');
+    }
   }
 
   private mut(fn: (s: Sheet[]) => Sheet[]): void {
@@ -115,6 +137,39 @@ class AppState {
       return { ...sheet, staves: sheet.staves.filter(s => s.id !== staffId) };
     });
     if (this.activeStaffId === staffId) this.activeStaffId = null;
+    this.selectedPlaybackStaffIds = this.selectedPlaybackStaffIds.filter(id => id !== staffId);
+  }
+
+  togglePlaybackStaff(staffId: string): void {
+    const selected = new Set(this.selectedPlaybackStaffIds);
+    if (selected.has(staffId)) selected.delete(staffId);
+    else selected.add(staffId);
+    this.selectedPlaybackStaffIds = [...selected];
+    this.playbackMode = 'selected';
+  }
+
+  isPlaybackStaffSelected(staffId: string): boolean {
+    return this.selectedPlaybackStaffIds.includes(staffId);
+  }
+
+  resolvePlaybackStaffIds(): string[] {
+    const sheet = this.currentSheet;
+    const valid = new Set(sheet.staves.map(s => s.id));
+    const active = this.activeStaffId && valid.has(this.activeStaffId)
+      ? this.activeStaffId
+      : sheet.staves[0]?.id;
+    if (!active) return [];
+
+    if (this.playbackMode === 'all') return sheet.staves.map(s => s.id);
+    if (this.playbackMode === 'selected') {
+      const selected = this.selectedPlaybackStaffIds.filter(id => valid.has(id));
+      return selected.length ? selected : [active];
+    }
+    if (this.playbackMode === 'linked') {
+      const staff = sheet.staves.find(s => s.id === active);
+      if (staff?.groupId) return sheet.staves.filter(s => s.groupId === staff.groupId).map(s => s.id);
+    }
+    return [active];
   }
 
   connectStaves(id1: string, id2: string): void {
@@ -159,6 +214,34 @@ class AppState {
     });
   }
 
+  disconnectStaves(id1: string, id2: string): void {
+    this.mutCurrent(sheet => {
+      const i1 = sheet.staves.findIndex(s => s.id === id1);
+      const i2 = sheet.staves.findIndex(s => s.id === id2);
+      if (i1 < 0 || i2 < 0) return sheet;
+      const a = sheet.staves[i1];
+      const b = sheet.staves[i2];
+      if (!a.groupId || a.groupId !== b.groupId) return sheet;
+
+      const lo = Math.min(i1, i2);
+      const hi = Math.max(i1, i2);
+      const before = sheet.staves.filter((s, idx) => s.groupId === a.groupId && idx <= lo);
+      const after = sheet.staves.filter((s, idx) => s.groupId === a.groupId && idx >= hi);
+      const beforeGid = before.length > 1 ? genId() : undefined;
+      const afterGid = after.length > 1 ? genId() : undefined;
+
+      return {
+        ...sheet,
+        staves: sheet.staves.map((s, idx) => {
+          if (s.groupId !== a.groupId) return s;
+          if (idx <= lo) return { ...s, groupId: beforeGid };
+          if (idx >= hi) return { ...s, groupId: afterGid };
+          return { ...s, groupId: undefined };
+        })
+      };
+    });
+  }
+
   replaceSelectedNote(name: NoteName, accidental: Accidental, octave: number): void {
     if (!this.selectedNoteId || !this.selectedMeasureId || !this.activeStaffId) return;
     const sid = this.activeStaffId;
@@ -186,6 +269,16 @@ class AppState {
         };
       })
     }));
+  }
+
+  replaceSelectedNoteByMidi(midi: number): void {
+    const noteMap: [NoteName, Accidental][] = [
+      ['C', ''], ['C', '#'], ['D', ''], ['D', '#'], ['E', ''],
+      ['F', ''], ['F', '#'], ['G', ''], ['G', '#'], ['A', ''], ['A', '#'], ['B', '']
+    ];
+    const octave = Math.floor(midi / 12) - 1;
+    const [name, acc] = noteMap[((midi % 12) + 12) % 12];
+    this.replaceSelectedNote(name, acc, octave);
   }
 
   addNote(
@@ -251,13 +344,17 @@ class AppState {
   }
 
   addNoteByMidi(staffId: string, midi: number, options: { replaceSelection?: boolean } = {}): void {
+    if ((options.replaceSelection ?? true) && this.selectedNoteId && this.selectedMeasureId && this.activeStaffId === staffId) {
+      this.replaceSelectedNoteByMidi(midi);
+      return;
+    }
     const noteMap: [NoteName, Accidental][] = [
       ['C', ''], ['C', '#'], ['D', ''], ['D', '#'], ['E', ''],
       ['F', ''], ['F', '#'], ['G', ''], ['G', '#'], ['A', ''], ['A', '#'], ['B', '']
     ];
     const octave = Math.floor(midi / 12) - 1;
     const [name, acc] = noteMap[((midi % 12) + 12) % 12];
-    this.addNote(staffId, name, acc, octave, options);
+    this.addNote(staffId, name, acc, octave, { replaceSelection: false });
   }
 
   deleteNote(staffId: string, measureId: string, noteId: string): void {
@@ -303,6 +400,18 @@ class AppState {
       this.mut(s => [...s, sheet]);
       this.currentSheetId = sheet.id;
     } catch { /* ignore */ }
+  }
+
+  replaceCurrentSheet(sheet: Sheet): void {
+    const currentId = this.currentSheetId;
+    this.mut(sheets => {
+      if (!currentId || sheets.length === 0) return [sheet];
+      return sheets.map(s => s.id === currentId ? sheet : s);
+    });
+    this.currentSheetId = sheet.id;
+    this.activeStaffId = sheet.staves[0]?.id ?? null;
+    this.selectedMeasureId = null;
+    this.selectedNoteId = null;
   }
 }
 

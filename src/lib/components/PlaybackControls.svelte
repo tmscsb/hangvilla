@@ -2,8 +2,15 @@
   import { app } from '$lib/state.svelte';
   import { playMidi } from '$lib/audio';
   import { noteToMidi, durationToBeats } from '$lib/music';
+  import type { Note, Staff } from '$lib/music';
 
   let stopRef = $state<(() => void) | null>(null);
+
+  $effect(() => {
+    function handle() { toggle(); }
+    window.addEventListener('hangvilla-playback-toggle', handle);
+    return () => window.removeEventListener('hangvilla-playback-toggle', handle);
+  });
 
   async function toggle() {
     if (app.isPlaying) {
@@ -11,33 +18,44 @@
       stopRef = null;
       app.isPlaying = false;
       app.playingNoteId = null;
+      app.playingNoteIds = [];
       return;
     }
 
     const sheet = app.currentSheet;
     const secPerBeat = 60 / sheet.tempo;
-    const staff = sheet.staves[0];
-    if (!staff) return;
-
-    const notes = staff.measures.flatMap(m =>
-      m.notes.map(n => ({ note: n, measureId: m.id }))
+    const staffIds = new Set(app.resolvePlaybackStaffIds());
+    const events = buildPlaybackEvents(sheet.staves.filter(staff => staffIds.has(staff.id)), secPerBeat);
+    if (!events.length) return;
+    const playbackEndSec = events.reduce(
+      (end, event) => Math.max(end, event.offsetSec + Math.max(...event.notes.map(note => note.durationSec))),
+      0
     );
-    if (!notes.length) return;
 
     app.isPlaying = true;
     let stopped = false;
     stopRef = () => { stopped = true; };
 
-    for (const { note } of notes) {
+    let lastOffset = 0;
+    for (const event of events) {
       if (stopped) break;
-      app.playingNoteId = note.id;
-      const beats = durationToBeats(note.duration, note.dotted);
-      const dur = beats * secPerBeat;
-      if (!note.isRest) {
-        playMidi(noteToMidi(note.noteName, note.accidental, note.octave), dur * 0.9);
-      }
       await new Promise<void>(res => {
-        const t = setTimeout(res, dur * 1000);
+        const t = setTimeout(res, Math.max(0, event.offsetSec - lastOffset) * 1000);
+        const prev = stopRef;
+        stopRef = () => { clearTimeout(t); res(); prev?.(); };
+      });
+      if (stopped) break;
+      app.playingNoteIds = event.notes.map(({ note }) => note.id);
+      app.playingNoteId = app.playingNoteIds[0] ?? null;
+      for (const { note, durationSec } of event.notes) {
+        playMidi(noteToMidi(note.noteName, note.accidental, note.octave), durationSec * 0.9);
+      }
+      lastOffset = event.offsetSec;
+    }
+
+    if (!stopped) {
+      await new Promise<void>(res => {
+        const t = setTimeout(res, Math.max(0, playbackEndSec - lastOffset) * 1000);
         const prev = stopRef;
         stopRef = () => { clearTimeout(t); res(); prev?.(); };
       });
@@ -45,12 +63,41 @@
 
     app.isPlaying = false;
     app.playingNoteId = null;
+    app.playingNoteIds = [];
     stopRef = null;
+  }
+
+  function buildPlaybackEvents(staves: Staff[], secPerBeat: number): Array<{
+    offsetSec: number;
+    notes: Array<{ note: Note; durationSec: number }>;
+  }> {
+    const byOffset = new Map<number, Array<{ note: Note; durationSec: number }>>();
+
+    for (const staff of staves) {
+      let beat = 0;
+      for (const measure of staff.measures) {
+        for (const note of measure.notes) {
+          const beats = durationToBeats(note.duration, note.dotted);
+          if (!note.isRest) {
+            const offset = Math.round(beat * 1000) / 1000;
+            const notes = byOffset.get(offset) ?? [];
+            notes.push({ note, durationSec: beats * secPerBeat });
+            byOffset.set(offset, notes);
+          }
+          beat += beats;
+        }
+      }
+    }
+
+    return [...byOffset.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([offsetBeat, notes]) => ({ offsetSec: offsetBeat * secPerBeat, notes }));
   }
 
   const sheet = $derived(app.currentSheet);
   const totalNotes = $derived(sheet?.staves.reduce((a, s) => a + s.measures.reduce((b, m) => b + m.notes.length, 0), 0) ?? 0);
   const totalBars = $derived(Math.max(1, sheet?.staves[0]?.measures.length ?? 1));
+  const playbackCount = $derived(app.resolvePlaybackStaffIds().length);
 
   function keyLabel(ks: number): string {
     if (ks === 0) return 'C';
@@ -60,9 +107,9 @@
   }
 </script>
 
-<div class="playbar">
+<div class="flex items-center gap-2 px-[14px] h-11 shrink-0 bg-[var(--bg)] [backdrop-filter:blur(16px)] [-webkit-backdrop-filter:blur(16px)] border-b border-[var(--line)] max-[500px]:gap-[7px] max-[500px]:px-[10px]">
   <button
-    class="play-btn"
+    class="playbar-action-btn"
     class:playing={app.isPlaying}
     onclick={toggle}
     title={app.isPlaying ? 'Stop' : 'Play'}
@@ -77,36 +124,51 @@
   </button>
 
   <button
-    class="record-btn"
+    class="playbar-action-btn"
     class:recording={app.recordMode}
     onclick={() => { app.recordMode = !app.recordMode; }}
     title={app.recordMode ? 'Record mode' : 'Play-only mode'}
   >
-    <span class="record-dot"></span>
+    <span class="record-dot" class:recording={app.recordMode}></span>
     <span>{app.recordMode ? 'Record' : 'Play only'}</span>
   </button>
 
-  <div class="info-pill">
-    <span class="mono">{sheet?.tempo} BPM</span>
+  <div class="play-scope" aria-label="Playback scope">
+    <button class:active={app.playbackMode === 'active'} onclick={() => { app.playbackMode = 'active'; }} title="Play active staff">One</button>
+    <button class:active={app.playbackMode === 'linked'} onclick={() => { app.playbackMode = 'linked'; }} title="Play active linked group">Linked</button>
+    <button class:active={app.playbackMode === 'selected'} onclick={() => { app.playbackMode = 'selected'; }} title="Play checked staves">Selected</button>
+    <button class:active={app.playbackMode === 'all'} onclick={() => { app.playbackMode = 'all'; }} title="Play all staves">All</button>
   </div>
 
-  <div class="info-pill serif-pill">
+  <div class="inline-flex items-center text-[11px] text-[var(--ink-3)] font-['JetBrains_Mono',monospace] bg-[color-mix(in_oklch,_var(--surface-2)_72%,_transparent)] border border-[color-mix(in_oklch,_var(--line)_76%,_transparent)] rounded-full px-[10px] py-[3px] whitespace-nowrap max-[620px]:hidden">
+    {playbackCount} staff{playbackCount === 1 ? '' : 's'}
+  </div>
+
+  <div class="inline-flex items-center text-[11px] text-[var(--ink-3)] font-['JetBrains_Mono',monospace] bg-[color-mix(in_oklch,_var(--surface-2)_72%,_transparent)] border border-[color-mix(in_oklch,_var(--line)_76%,_transparent)] rounded-full px-[10px] py-[3px] whitespace-nowrap">
+    <span class="font-['JetBrains_Mono',monospace]">{sheet?.tempo} BPM</span>
+  </div>
+
+  <div class="inline-flex items-center text-[11px] text-[var(--ink-3)] font-['JetBrains_Mono',monospace] bg-[color-mix(in_oklch,_var(--surface-2)_72%,_transparent)] border border-[color-mix(in_oklch,_var(--line)_76%,_transparent)] rounded-full px-[10px] py-[3px] whitespace-nowrap">
     {sheet?.timeSignature[0]}/{sheet?.timeSignature[1]}
   </div>
 
-  <div class="info-pill serif-pill">
+  <div class="inline-flex items-center text-[11px] text-[var(--ink-3)] font-['JetBrains_Mono',monospace] bg-[color-mix(in_oklch,_var(--surface-2)_72%,_transparent)] border border-[color-mix(in_oklch,_var(--line)_76%,_transparent)] rounded-full px-[10px] py-[3px] whitespace-nowrap">
     {keyLabel(sheet?.keySignature ?? 0)}
   </div>
 
   <div style="flex: 1; min-width: 0;"></div>
 
-  <div class="bar-readout">
+  <div class="flex items-center gap-2 text-[var(--ink-3)] font-['JetBrains_Mono',monospace] text-[12px] max-[500px]:hidden">
     <span>BAR</span>
-    <strong>{String(Math.max(1, Math.ceil(totalNotes / 4))).padStart(2, '0')}</strong>
-    <em>/ {String(Math.max(4, totalBars)).padStart(2, '0')}</em>
+    <strong class="text-[var(--ink-2)] text-[13px]">{String(Math.max(1, Math.ceil(totalNotes / 4))).padStart(2, '0')}</strong>
+    <em class="not-italic text-[var(--ink-3)]">/ {String(Math.max(4, totalBars)).padStart(2, '0')}</em>
   </div>
-  <div class="play-divider"></div>
-  <button class="stop-btn" title="Stop" aria-label="Stop" onclick={() => { stopRef?.(); app.isPlaying = false; app.playingNoteId = null; }}>
+  <div class="w-px h-6 bg-[var(--line)] max-[500px]:hidden"></div>
+  <button
+    class="playbar-action-btn w-8 p-0 border-transparent bg-transparent max-[500px]:hidden"
+    title="Stop" aria-label="Stop"
+    onclick={() => { stopRef?.(); app.isPlaying = false; app.playingNoteId = null; app.playingNoteIds = []; }}
+  >
     <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
       <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
     </svg>
@@ -114,22 +176,7 @@
 </div>
 
 <style>
-  .playbar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 14px;
-    height: 44px;
-    flex-shrink: 0;
-    background: var(--bg);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border-bottom: 1px solid var(--line);
-  }
-
-  .play-btn,
-  .record-btn,
-  .stop-btn {
+  .playbar-action-btn {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -146,27 +193,55 @@
     flex-shrink: 0;
   }
 
-  .play-btn:hover,
-  .record-btn:hover,
-  .stop-btn:hover {
+  .playbar-action-btn:hover {
     background: color-mix(in oklch, var(--surface-2) 54%, white);
     border-color: color-mix(in oklch, var(--muted) 55%, var(--line));
     box-shadow: 0 2px 8px rgb(18 24 29 / 0.08);
   }
 
-  .play-btn.playing {
+  .playbar-action-btn.playing {
     background: var(--accent);
     border-color: color-mix(in oklch, var(--accent) 76%, black);
     color: var(--key-white);
     box-shadow: 0 2px 10px color-mix(in oklch, var(--accent) 28%, transparent);
   }
 
-  .play-btn.playing:hover {
+  .playbar-action-btn.playing:hover {
     background: color-mix(in oklch, var(--accent) 88%, black);
   }
 
-  .record-btn.recording {
-    border-color: var(--line);
+  .play-scope {
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    flex-shrink: 0;
+  }
+
+  .play-scope button {
+    height: 26px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-3);
+    cursor: pointer;
+    font: 600 11px/1 Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .play-scope button.active {
+    background: var(--accent);
+    color: var(--key-white);
+  }
+
+  @media (max-width: 620px) {
+    .play-scope button {
+      padding: 0 7px;
+      font-size: 10px;
+    }
   }
 
   .record-dot {
@@ -176,73 +251,7 @@
     background: var(--ink-3);
   }
 
-  .record-btn.recording .record-dot {
+  .record-dot.recording {
     background: var(--accent);
-  }
-
-  .info-pill {
-    font-size: 11px;
-    color: var(--ink-3);
-    font-family: 'JetBrains Mono', monospace;
-    background: color-mix(in oklch, var(--surface-2) 72%, transparent);
-    border: 1px solid color-mix(in oklch, var(--line) 76%, transparent);
-    border-radius: 999px;
-    padding: 3px 10px;
-    white-space: nowrap;
-  }
-
-  .serif-pill {
-    font-family: "JetBrains Mono", ui-monospace, monospace;
-    font-size: 11px;
-    font-style: normal;
-  }
-
-  .mono {
-    font-family: 'JetBrains Mono', monospace;
-  }
-
-  .bar-readout {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--ink-3);
-    font-family: "JetBrains Mono", ui-monospace, monospace;
-    font-size: 12px;
-  }
-
-  .bar-readout strong {
-    color: var(--ink-2);
-    font-size: 13px;
-  }
-
-  .bar-readout em {
-    color: var(--ink-3);
-    font-style: normal;
-  }
-
-  .play-divider {
-    width: 1px;
-    height: 24px;
-    background: var(--line);
-  }
-
-  .stop-btn {
-    width: 32px;
-    padding: 0;
-    border-color: transparent;
-    background: transparent;
-  }
-
-  @media (max-width: 500px) {
-    .playbar {
-      gap: 7px;
-      padding: 0 10px;
-    }
-
-    .bar-readout,
-    .play-divider,
-    .stop-btn {
-      display: none;
-    }
   }
 </style>

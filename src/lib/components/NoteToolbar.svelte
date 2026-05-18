@@ -2,6 +2,9 @@
   import { app } from '$lib/state.svelte';
   import { TIME_SIGNATURES, KEY_SIGNATURES } from '$lib/music';
   import type { Duration } from '$lib/music';
+  import Settings from '@lucide/svelte/icons/settings';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Replace from '@lucide/svelte/icons/replace';
 
   const durations: Array<{ d: Duration; title: string }> = [
     { d: '1', title: 'Whole' },
@@ -12,7 +15,49 @@
   ];
 
   const sheet = $derived(app.currentSheet);
-  let settingsOpen = $state(true);
+
+  // Width-based layout breakpoints
+  let toolbarEl = $state<HTMLDivElement | null>(null);
+  let toolbarWidth = $state(9999);
+  let settingsOpen = $state(false);
+
+  // Layout modes derived from measured width
+  const isMobile  = $derived(toolbarWidth < 700);
+  const isTablet  = $derived(toolbarWidth >= 700 && toolbarWidth < 1024);
+  const isDesktop = $derived(toolbarWidth >= 1024);
+
+  $effect(() => {
+    if (!toolbarEl) return;
+    const ro = new ResizeObserver((entries) => {
+      toolbarWidth = entries[0]?.contentRect.width ?? toolbarEl!.offsetWidth;
+    });
+    ro.observe(toolbarEl);
+    // Set initial width
+    toolbarWidth = toolbarEl.offsetWidth;
+    return () => ro.disconnect();
+  });
+
+  // Close settings popover on outside click
+  $effect(() => {
+    if (!settingsOpen) return;
+    function onPointerDown(e: PointerEvent) {
+      if (toolbarEl && !toolbarEl.contains(e.target as Node)) {
+        settingsOpen = false;
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown, { capture: true });
+    return () => document.removeEventListener('pointerdown', onPointerDown, { capture: true });
+  });
+
+  // Close on Escape
+  $effect(() => {
+    if (!settingsOpen) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') settingsOpen = false;
+    }
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  });
 
   function setDuration(d: Duration) {
     app.selectedDuration = d;
@@ -21,205 +66,242 @@
 </script>
 
 {#snippet noteIcon(d: Duration)}
-  {#if d === '1'}
-    <svg width="16" height="10" viewBox="0 0 24 15" style="display:block">
-      <ellipse cx="12" cy="9" rx="10" ry="6" transform="rotate(-12 12 9)"
-        fill="none" stroke="currentColor" stroke-width="2.2"/>
-    </svg>
-  {:else if d === '2'}
-    <svg width="12" height="20" viewBox="0 0 18 30" style="display:block">
-      <ellipse cx="7" cy="24" rx="7" ry="5" transform="rotate(-15 7 24)"
-        fill="none" stroke="currentColor" stroke-width="2.2"/>
-      <line x1="13.5" y1="23" x2="13.5" y2="3" stroke="currentColor" stroke-width="2.2"/>
-    </svg>
-  {:else if d === '4'}
-    <svg width="12" height="20" viewBox="0 0 18 30" style="display:block">
-      <ellipse cx="7" cy="24" rx="7" ry="5" transform="rotate(-15 7 24)"
-        fill="currentColor"/>
-      <line x1="13.5" y1="23" x2="13.5" y2="3" stroke="currentColor" stroke-width="2.2"/>
-    </svg>
-  {:else if d === '8'}
-    <svg width="16" height="20" viewBox="0 0 24 30" style="display:block">
-      <ellipse cx="7" cy="24" rx="7" ry="5" transform="rotate(-15 7 24)"
-        fill="currentColor"/>
-      <line x1="13.5" y1="23" x2="13.5" y2="3" stroke="currentColor" stroke-width="2.2"/>
-      <path d="M13.5 3 C18 6 23 11 18 19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-    </svg>
-  {:else}
-    <svg width="16" height="20" viewBox="0 0 24 30" style="display:block">
-      <ellipse cx="7" cy="24" rx="7" ry="5" transform="rotate(-15 7 24)"
-        fill="currentColor"/>
-      <line x1="13.5" y1="23" x2="13.5" y2="3" stroke="currentColor" stroke-width="2.2"/>
-      <path d="M13.5 3 C18 6 23 11 18 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-      <path d="M13.5 9 C18 12 23 17 18 22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-    </svg>
-  {/if}
+  <svg width="18" height="22" viewBox="0 0 24 30" style="display:block" aria-hidden="true">
+    {#if d === '1'}
+      <ellipse cx="12" cy="15" rx="9" ry="5.5" transform="rotate(-18 12 15)" fill="none" stroke="currentColor" stroke-width="2"/>
+    {:else if d === '2'}
+      <ellipse cx="7" cy="24" rx="6" ry="4.5" transform="rotate(-18 7 24)" fill="none" stroke="currentColor" stroke-width="2"/>
+      <line x1="12.5" y1="23" x2="12.5" y2="4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    {:else if d === '4'}
+      <ellipse cx="7" cy="24" rx="6" ry="4.5" transform="rotate(-18 7 24)" fill="currentColor"/>
+      <line x1="12.5" y1="23" x2="12.5" y2="4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    {:else if d === '8'}
+      <ellipse cx="7" cy="24" rx="6" ry="4.5" transform="rotate(-18 7 24)" fill="currentColor"/>
+      <line x1="12.5" y1="23" x2="12.5" y2="4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M12.5 4 C17 7 21 12 17 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    {:else}
+      <ellipse cx="7" cy="24" rx="6" ry="4.5" transform="rotate(-18 7 24)" fill="currentColor"/>
+      <line x1="12.5" y1="23" x2="12.5" y2="4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M12.5 4 C17 7 21 11 17 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M12.5 10 C17 13 21 17 17 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    {/if}
+  </svg>
 {/snippet}
 
-<div class="toolbar-row">
-  <!-- Duration group -->
-  <div class="tool-group">
-    <span class="group-label">Duration</span>
-    <div class="flex items-center gap-1">
-      {#each durations as { d, title }}
-        {@const active = app.selectedDuration === d && !app.isRest}
-        <button
-          class="icon-btn"
-          class:active
-          onclick={() => setDuration(d)}
-          title={title}
-          aria-label={title}
-          aria-pressed={active}
-        >
-          {@render noteIcon(d)}
-        </button>
+{#snippet settingsPanel()}
+  <!-- Time -->
+  <div class="toolbar-group">
+    <span class="group-label">Time</span>
+    <select
+      class="tool-select"
+      value={sheet?.timeSignature.join('/')}
+      onchange={(e) => {
+        const [n, d] = (e.currentTarget as HTMLSelectElement).value.split('/').map(Number);
+        app.setTimeSignature([n, d] as [number, number]);
+      }}
+    >
+      {#each TIME_SIGNATURES as ts}
+        <option value={ts.join('/')}>{ts[0]}/{ts[1]}</option>
       {/each}
+    </select>
+  </div>
 
-      <!-- Dot -->
-      <button
-        class="icon-btn dot-btn"
-        class:active={app.isDotted}
-        onclick={() => { app.isDotted = !app.isDotted; }}
-        title="Dotted note"
-        aria-label="Toggle dotted"
-        aria-pressed={app.isDotted}
-      >
-        <span class="dot-mark">·</span>
-      </button>
+  <div class="divider"></div>
+
+  <!-- Key -->
+  <div class="toolbar-group">
+    <span class="group-label">Key</span>
+    <select
+      class="tool-select"
+      style="min-width: 94px;"
+      value={sheet?.keySignature ?? 0}
+      onchange={(e) => app.setKeySignature(Number((e.currentTarget as HTMLSelectElement).value))}
+    >
+      {#each KEY_SIGNATURES as ks}
+        <option value={ks.value}>{ks.label}</option>
+      {/each}
+    </select>
+  </div>
+
+  <div class="divider"></div>
+
+  <!-- Staff density -->
+  <div class="toolbar-group">
+    <span class="group-label">Staff</span>
+    <div class="seg">
+      <button class:active={app.staffDensity === 'tight'} onclick={() => app.setStaffDensity('tight')} title="Tight staff spacing">Tight</button>
+      <button class:active={app.staffDensity === 'normal'} onclick={() => app.setStaffDensity('normal')} title="Normal staff spacing">Normal</button>
+      <button class:active={app.staffDensity === 'loose'} onclick={() => app.setStaffDensity('loose')} title="Loose staff spacing">Loose</button>
     </div>
   </div>
 
   <div class="divider"></div>
 
-  <!-- Rest -->
-  <div class="tool-group">
-    <button
-      class="icon-btn rest-btn"
-      class:active={app.isRest}
-      onclick={() => { app.isRest = !app.isRest; }}
-      title="Rest mode"
-      aria-label="Toggle rest"
-      aria-pressed={app.isRest}
-    >
-      <span class="rest-mark">𝄺</span>
-      <span class="btn-sublabel">Rest</span>
-    </button>
+  <!-- Tempo -->
+  <div class="toolbar-group">
+    <span class="group-label">Tempo</span>
+    <input
+      class="tool-input"
+      type="number" min="20" max="300"
+      style="width: 60px;"
+      value={sheet?.tempo ?? 120}
+      oninput={(e) => app.setTempo(parseInt((e.currentTarget as HTMLInputElement).value))}
+      onkeydown={(e) => {
+        if (e.key === 'ArrowUp') app.setTempo((sheet?.tempo ?? 120) + 5);
+        if (e.key === 'ArrowDown') app.setTempo((sheet?.tempo ?? 120) - 5);
+      }}
+    />
   </div>
 
-  {#if settingsOpen}
-    <div class="divider"></div>
+  <div class="divider"></div>
 
-    <!-- Time -->
-    <div class="tool-group">
-      <span class="group-label">Time</span>
-      <select
-        class="tool-select"
-        value={sheet?.timeSignature.join('/')}
-        onchange={(e) => {
-          const [n, d] = (e.currentTarget as HTMLSelectElement).value.split('/').map(Number);
-          app.setTimeSignature([n, d] as [number, number]);
-        }}
-      >
-        {#each TIME_SIGNATURES as ts}
-          <option value={ts.join('/')}>{ts[0]}/{ts[1]}</option>
-        {/each}
-      </select>
-    </div>
-
-    <div class="divider"></div>
-
-    <!-- Key -->
-    <div class="tool-group">
-      <span class="group-label">Key</span>
-      <select
-        class="tool-select"
-        style="min-width: 94px;"
-        value={sheet?.keySignature ?? 0}
-        onchange={(e) => app.setKeySignature(Number((e.currentTarget as HTMLSelectElement).value))}
-      >
-        {#each KEY_SIGNATURES as ks}
-          <option value={ks.value}>{ks.label}</option>
-        {/each}
-      </select>
-    </div>
-
-    <div class="divider"></div>
-
-    <!-- Tempo -->
-    <div class="tool-group">
-      <span class="group-label">Tempo</span>
-      <input
-        class="tool-input"
-        type="number" min="20" max="300"
-        style="width: 60px;"
-        value={sheet?.tempo ?? 120}
-        oninput={(e) => app.setTempo(parseInt((e.currentTarget as HTMLInputElement).value))}
-        onkeydown={(e) => {
-          if (e.key === 'ArrowUp') app.setTempo((sheet?.tempo ?? 120) + 5);
-          if (e.key === 'ArrowDown') app.setTempo((sheet?.tempo ?? 120) - 5);
-        }}
-      />
-    </div>
-
-    <div class="divider"></div>
-
-    <!-- Add staff -->
-    <div class="tool-group">
-      <span class="group-label">Add staff</span>
-      <div class="flex items-center gap-1">
+  <!-- Add staff -->
+  <div class="toolbar-group">
+    <span class="group-label">Add staff</span>
+    <div class="flex items-center gap-1">
       <button
-        class="icon-btn clef-btn wide"
+        class="icon-btn flex-row min-w-0 px-3.5 py-1"
         onclick={() => app.addStaff('treble')}
         title="Add treble staff"
       >
-        <span class="clef-mark">𝄞</span>
-        <span class="clef-label">Treble</span>
+        <Plus size={13} strokeWidth={2} />
+        <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[12px] font-bold">Treble</span>
       </button>
       <button
-        class="icon-btn clef-btn wide"
+        class="icon-btn flex-row min-w-0 px-3.5 py-1"
         onclick={() => app.addStaff('bass')}
         title="Add bass staff"
       >
-        <span class="clef-mark bass">𝄢</span>
-        <span class="clef-label">Bass</span>
+        <Plus size={13} strokeWidth={2} />
+        <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[12px] font-bold">Bass</span>
       </button>
+    </div>
+  </div>
+{/snippet}
+
+{#if !isMobile}
+  <div class="toolbar-row" bind:this={toolbarEl}>
+    <!-- Duration group -->
+    <div class="toolbar-group">
+      <span class="group-label">Duration</span>
+      <div class="flex items-center gap-1">
+        {#each durations as { d, title }}
+          {@const active = app.selectedDuration === d && !app.isRest}
+          <button
+            class="icon-btn"
+            class:active
+            onclick={() => setDuration(d)}
+            title={title}
+            aria-label={title}
+            aria-pressed={active}
+          >
+            {@render noteIcon(d)}
+          </button>
+        {/each}
+
+        <!-- Dot -->
+        <button
+          class="icon-btn min-w-7.5"
+          class:active={app.isDotted}
+          onclick={() => { app.isDotted = !app.isDotted; }}
+          title="Dotted note"
+          aria-label="Toggle dotted"
+          aria-pressed={app.isDotted}
+        >
+          <svg width="18" height="22" viewBox="0 0 24 30" aria-hidden="true" style="display:block">
+            <circle cx="12" cy="15" r="3" fill="currentColor"/>
+          </svg>
+        </button>
       </div>
     </div>
-  {/if}
 
-  {#if app.selectedNoteId}
-    <div class="del-hint">
-      <span class="kbd">Del</span>
-      <span class="group-label">delete note</span>
+    <div class="divider"></div>
+
+    <!-- Rest -->
+    <div class="toolbar-group toolbar-group--button">
+      <button
+        class="icon-btn flex-row gap-1.25 px-3.5 py-1 min-w-[unset]"
+        class:active={app.isRest}
+        onclick={() => { app.isRest = !app.isRest; }}
+        title="Rest mode"
+        aria-label="Toggle rest"
+        aria-pressed={app.isRest}
+      >
+        <svg width="11" height="18" viewBox="0 0 14 22" fill="none" aria-hidden="true" style="display:block">
+          <path d="M3 3 L8 9 L4 12 L9 18 L5 21" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[12px] font-bold tracking-[0] opacity-90">Rest</span>
+      </button>
     </div>
-  {:else}
-    <div style="flex: 1;"></div>
-  {/if}
 
-  <!-- Settings toggle -->
-  <button
-    class="settings-toggle"
-    onclick={() => { settingsOpen = !settingsOpen; }}
-    title="{settingsOpen ? 'Hide' : 'Show'} settings"
-    aria-expanded={settingsOpen}
-  >
-    <span class="settings-label">
-      <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/>
-        <path d="M19.4 15a7.7 7.7 0 00.1-1l2-1.5-2-3.5-2.4 1a7.4 7.4 0 00-1.8-1L15 6.4h-4L10.7 9a7.4 7.4 0 00-1.8 1l-2.4-1-2 3.5 2 1.5a7.7 7.7 0 00.1 2l-2 1.5 2 3.5 2.4-1a7.4 7.4 0 001.8 1l.3 2.6h4l.3-2.6a7.4 7.4 0 001.8-1l2.4 1 2-3.5-2.2-1.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
-      </svg>
-      Settings
-    </span>
-  </button>
-</div>
+    {#if isDesktop || settingsOpen}
+      <div class="divider"></div>
+      {@render settingsPanel()}
+    {/if}
+
+    {#if app.selectedNoteId}
+      <div class="toolbar-group toolbar-group--inline gap-[8px]">
+        <button
+          class="icon-btn flex-row gap-1.25 px-3.5 py-1 min-w-[unset]"
+          class:active={app.replaceMode}
+          onclick={() => { app.replaceMode = !app.replaceMode; }}
+          title={app.replaceMode ? 'Piano input replaces selected note' : 'Piano input appends notes'}
+          aria-label="Toggle replace selected note"
+          aria-pressed={app.replaceMode}
+        >
+          <Replace size={13} strokeWidth={2} />
+          <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[12px] font-bold tracking-[0] opacity-90">Replace</span>
+        </button>
+        <span class="kbd">Del</span>
+        <span class="group-label">delete note</span>
+      </div>
+    {:else}
+      <div style="flex: 1;"></div>
+    {/if}
+
+    <!-- Settings toggle — only shown in tablet mode -->
+    {#if isTablet}
+      <button
+        class="settings-toggle"
+        class:settings-toggle--active={settingsOpen}
+        onclick={() => { settingsOpen = !settingsOpen; }}
+        title="{settingsOpen ? 'Hide' : 'Show'} settings"
+        aria-expanded={settingsOpen}
+        aria-haspopup="dialog"
+      >
+        <span class="inline-flex items-center gap-[7px] font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[13px] font-bold tracking-[0]">
+          <Settings size={15} strokeWidth={1.8} />
+          Settings
+        </span>
+      </button>
+
+      <!-- Tablet settings popover -->
+      {#if settingsOpen}
+        <div
+          class="settings-popover"
+          role="dialog"
+          aria-label="Sheet settings"
+        >
+          <div class="flex items-center gap-3 flex-wrap">
+            {@render settingsPanel()}
+          </div>
+        </div>
+      {/if}
+    {/if}
+  </div>
+{:else}
+  <!-- Invisible sentinel so ResizeObserver can still measure container width on mobile -->
+  <div bind:this={toolbarEl} style="position:absolute;width:100%;pointer-events:none;visibility:hidden;height:0;"></div>
+{/if}
 
 <style>
+  /* toolbar-row: complex backdrop + position:relative for popover */
   .toolbar-row {
+    position: relative;
     display: flex;
-    align-items: center;
+    align-items: flex-end;
     gap: 12px;
     padding: 9px 14px;
-    flex-wrap: wrap;
     min-height: 56px;
     flex-shrink: 0;
     background: var(--bg);
@@ -228,13 +310,27 @@
     border-bottom: 1px solid var(--line);
   }
 
-  .tool-group {
+  .toolbar-group {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
+    justify-content: flex-end;
     gap: 5px;
+    min-height: 46px;
+    flex-shrink: 0;
   }
 
+  .toolbar-group--button {
+    justify-content: flex-end;
+  }
+
+  .toolbar-group--inline {
+    flex-direction: row;
+    align-items: center;
+    min-height: 32px;
+  }
+
+  /* group-label: used in both toolbar markup and settingsPanel snippet */
   .group-label {
     font-size: 9.5px;
     line-height: 1;
@@ -255,6 +351,7 @@
     margin: 0 1px;
   }
 
+  /* icon-btn: many instances, keep as class for hover/active/transform combos */
   .icon-btn {
     display: flex;
     flex-direction: column;
@@ -298,60 +395,32 @@
     transform: translateY(-1px);
   }
 
-  .dot-btn {
-    min-width: 30px;
-  }
-
-  .rest-btn {
+  .icon-btn.flex-row {
     flex-direction: row;
     gap: 5px;
+    min-height: 32px;
     padding: 4px 14px;
-    min-width: unset;
   }
 
-  .dot-mark {
-    font-size: 15px;
-    font-weight: 700;
-    line-height: 1;
-  }
-
-  .rest-mark,
-  .clef-mark {
-    font-family: Georgia, serif;
-    font-size: 18px;
-    line-height: 1;
-  }
-
-  .clef-mark {
-    font-size: 21px;
-  }
-
-  .clef-mark.bass {
-    font-size: 18px;
-  }
-
-  .btn-sublabel {
-    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0;
-    opacity: 0.9;
-  }
-
-  .clef-btn {
-    min-width: 34px;
-  }
-
-  .clef-btn.wide {
-    flex-direction: row;
+  .icon-btn.min-w-0 {
     min-width: 0;
-    padding: 4px 14px;
   }
 
-  .clef-label {
-    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-    font-size: 12px;
-    font-weight: 700;
+  /* Focus rings */
+  .icon-btn:focus-visible,
+  .tool-select:focus-visible,
+  .tool-input:focus-visible,
+  .settings-toggle:focus-visible {
+    outline: 2px solid color-mix(in oklch, var(--accent) 60%, transparent);
+    outline-offset: 2px;
+  }
+
+  /* Larger tap targets on touch devices */
+  @media (pointer: coarse) {
+    .icon-btn {
+      min-width: 44px;
+      min-height: 44px;
+    }
   }
 
   .tool-select {
@@ -395,37 +464,68 @@
     box-shadow: 0 0 0 2px color-mix(in oklch, var(--accent) 16%, transparent);
   }
 
-  .settings-toggle {
-    background: none;
-    border: none;
-    cursor: pointer;
-    color: var(--ink-2);
-    padding: 6px 10px;
-    border-radius: 6px;
-    flex-shrink: 0;
-    transition: background 120ms, opacity 120ms;
-  }
-
-  .settings-label {
+  /* seg: segmented control with child button pseudo-class hover/active */
+  .seg {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-    font-size: 13px;
-    font-weight: 700;
-    letter-spacing: 0;
+    padding: 3px;
+    height: 32px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: color-mix(in oklch, var(--surface-2) 60%, transparent);
+    gap: 2px;
   }
+
+  .seg button {
+    height: 24px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-3);
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 120ms, color 120ms;
+  }
+
+  .seg button:hover { color: var(--ink-2); }
+
+  .seg button.active {
+    background: var(--surface);
+    color: var(--ink-2);
+    box-shadow: 0 1px 4px rgb(18 24 29 / 0.10);
+  }
+
+  /* settings-toggle: hover background uses color-mix */
+  .settings-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    cursor: pointer;
+    color: var(--ink-2);
+    padding: 0 10px;
+    border-radius: 8px;
+    flex-shrink: 0;
+    transition: background 120ms, border-color 120ms, opacity 120ms, color 120ms, box-shadow 120ms;
+  }
+
+  .settings-toggle--active {
+    color: var(--accent);
+  }
+
   .settings-toggle:hover {
-    background: color-mix(in oklch, var(--surface-2) 55%, transparent);
+    background: color-mix(in oklch, var(--surface-2) 54%, white);
+    border-color: color-mix(in oklch, var(--muted) 55%, var(--line));
+    box-shadow: 0 2px 8px rgb(18 24 29 / 0.08);
     opacity: 1;
   }
 
-  .del-hint {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
+  /* kbd: border-bottom-width variation not expressible cleanly in Tailwind */
   .kbd {
     font-size: 11px;
     font-family: 'JetBrains Mono', monospace;
@@ -437,30 +537,22 @@
     color: var(--ink);
   }
 
-  @media (max-width: 700px) {
-    .toolbar-row {
-      padding: 8px 10px;
-      gap: 6px;
-      row-gap: 8px;
-    }
-    .icon-btn {
-      min-width: 38px;
-      min-height: 38px;
-    }
-    .group-label {
-      display: none;
-    }
-    .clef-label,
-    .settings-label {
-      font-size: 0;
-      gap: 0;
-    }
-    .settings-label svg {
-      width: 16px;
-      height: 16px;
-    }
-    .divider {
-      margin: 0 1px;
-    }
+  /* settings-popover: animation + absolute positioning */
+  .settings-popover {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 14px;
+    z-index: 30;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    box-shadow: 0 10px 30px rgb(18 24 29 / 0.10);
+    padding: 14px;
+    animation: popover-in 150ms ease both;
+  }
+
+  @keyframes popover-in {
+    from { opacity: 0; transform: translateY(-6px); }
+    to   { opacity: 1; transform: translateY(0); }
   }
 </style>

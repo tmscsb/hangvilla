@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Staff, Sheet, Measure } from '$lib/music';
-  import { noteToStaffStep, durationToBeats, getMeasureCapacity } from '$lib/music';
+  import { noteToStaffStep, durationToBeats, getMeasureCapacity, midiToNote } from '$lib/music';
   import { app } from '$lib/state.svelte';
 
   interface Props {
@@ -9,24 +9,30 @@
     isFirst?: boolean;
     onNoteClick?: (staffId: string, measureId: string, noteId: string) => void;
     compact?: boolean;
+    screenSize?: 'mobile' | 'tablet' | 'desktop';
   }
 
-  let { staff, sheet, isFirst = false, onNoteClick, compact = false }: Props = $props();
+  let { staff, sheet, isFirst = false, onNoteClick, compact = false, screenSize = 'desktop' }: Props = $props();
 
-  const LS = $derived(compact ? 9 : 12);       // line spacing
-  const ST = $derived(compact ? 30 : 40);      // staff top
-  const HS = $derived(LS / 2);                 // half step
-  const BW = $derived(compact ? 28 : 38);      // beat width (quarter note)
-  const NRX = $derived(compact ? 4.5 : 5.5);  // notehead rx
-  const NRY = $derived(compact ? 3.2 : 4);    // notehead ry
-  const SL = $derived(compact ? 26 : 32);     // stem length
-  const BLW = 2;                     // barline width
+  const isMobile = $derived(screenSize === 'mobile');
 
-  // Key signature layout
-  const CLEF_END_X = $derived(compact ? 42 : 50);
-  const KS_W = $derived(compact ? 9 : 14);    // px per accidental
-  const TS_W = $derived(compact ? 22 : 32);   // time sig zone width
-  const HW = $derived(CLEF_END_X + Math.abs(sheet.keySignature) * KS_W + TS_W);
+  const densityMap = { tight: 8, normal: 10, loose: 12 } as const;
+  const LS = $derived(compact ? 9 : densityMap[app.staffDensity]);
+  const ST = $derived(compact ? 22 : 30);                       // staff top
+  const HS = $derived(LS / 2);                                  // half step
+  const BW = $derived(isMobile ? 26 : compact ? 28 : 38);      // beat width (quarter note)
+  const NRX = $derived(compact ? 4.5 : 5.5);                   // notehead rx
+  const NRY = $derived(compact ? 3.2 : 4);                     // notehead ry
+  const SL = $derived(compact ? 26 : 32);                      // stem length
+  const BLW = 2;                                                // barline width
+  const STEM_W = $derived(compact ? 1.0 : 1.4);                // stem thickness
+
+  // Tight engraving (Elaine Gould "Behind Bars" defaults): clef ~2.4 spaces, sharp ~0.85 spaces, time sig ~1.7 spaces, gap-to-first-note ~1.2 spaces.
+  const CLEF_END_X = $derived(Math.round(2.6 * LS));
+  const KS_W = $derived(Math.round(LS * 0.85));
+  const TS_W = $derived(Math.round(LS * 1.7));
+  const POST_TS_GAP = $derived(Math.round(LS * 0.6));
+  const HW = $derived(CLEF_END_X + Math.abs(sheet.keySignature) * KS_W + TS_W + POST_TS_GAP);
 
   // Step positions for key signature accidentals (steps from bottom staff line)
   const SHARP_STEPS_TREBLE = [8, 5, 9, 6, 3, 7, 4];
@@ -34,7 +40,7 @@
   const SHARP_STEPS_BASS   = [6, 3, 7, 4, 1, 5, 2];
   const FLAT_STEPS_BASS    = [2, 5, 1, 4, 0, 3, -1];
 
-  const STAFF_H = $derived(ST + 4 * LS + (compact ? 28 : 38));
+  const STAFF_H = $derived(ST + 4 * LS + (compact ? 18 : 24));
   const LW = $derived(NRX * 2 + 4);           // ledger line width
 
   function lY(i: number) { return ST + i * LS; }
@@ -47,12 +53,19 @@
   }
 
   const totalW = $derived(
-    staff.measures.reduce((acc, m, i) => acc + mW(m, isFirst && i === 0), 0) + BLW + 40
+    staff.measures.reduce((acc, m, i) => acc + mW(m, isFirst && i === 0), 0) + (previewAddsMeasure() ? mW({ id: 'preview', notes: [] }, false) : 0) + BLW + 40
   );
 
   const endX = $derived(
-    staff.measures.reduce((acc, m, i) => acc + mW(m, isFirst && i === 0), 0)
+    staff.measures.reduce((acc, m, i) => acc + mW(m, isFirst && i === 0), 0) + (previewAddsMeasure() ? mW({ id: 'preview', notes: [] }, false) : 0)
   );
+
+  const previewNote = $derived.by(() => {
+    if (!app.previewInSheet || app.activeStaffId !== staff.id) return null;
+    if (app.isRest) return { rest: true as const, note: null };
+    if (app.hoveredMidi === null) return null;
+    return { rest: false as const, note: midiToNote(app.hoveredMidi) };
+  });
 
   function noteX(measure: Measure, ni: number, mLeft: number, firstM: boolean): number {
     const offset = firstM ? HW : BLW + 6;
@@ -91,6 +104,29 @@
     e.stopPropagation();
     onNoteClick?.(staff.id, measureId, noteId);
   }
+
+  function previewX(): number {
+    const mi = Math.max(0, staff.measures.length - 1);
+    const measure = staff.measures[mi];
+    const mLeft = staff.measures.slice(0, mi).reduce((a, m, i) => a + mW(m, isFirst && i === 0), 0);
+    if (!previewAddsMeasure()) return noteX(measure, measure.notes.length, mLeft, isFirst && mi === 0);
+
+    return noteX({ id: 'preview', notes: [] }, 0, previewMeasureLeft(), false);
+  }
+
+  function previewMeasureLeft(): number {
+    return staff.measures.reduce((a, m, i) => a + mW(m, isFirst && i === 0), 0);
+  }
+
+  function previewAddsMeasure(): boolean {
+    if (!app.previewInSheet || app.activeStaffId !== staff.id) return false;
+    const measure = staff.measures[staff.measures.length - 1];
+    if (!measure) return false;
+    const cap = getMeasureCapacity(sheet.timeSignature);
+    const used = measure.notes.reduce((a, n) => a + durationToBeats(n.duration, n.dotted), 0);
+    const need = durationToBeats(app.selectedDuration, app.isDotted);
+    return used > 0 && used + need > cap + 0.001;
+  }
 </script>
 
 <svg
@@ -103,25 +139,33 @@
   <!-- 5 staff lines -->
   {#each [0,1,2,3,4] as li}
     <line x1={0} y1={lY(li)} x2={totalW} y2={lY(li)}
-      stroke="var(--staff-line)" stroke-width="1.1"/>
+      stroke="var(--staff-line)" stroke-width="0.9"
+      vector-effect="non-scaling-stroke"/>
   {/each}
 
-  <!-- Clef + time sig on first measure -->
+  <!-- Clef on first measure. Bravura SMuFL font anchors clef baseline on its referenced staff line. -->
   {#if isFirst}
-    <text
-      x={4} y={lY(4) + 7}
-      font-size={compact ? 46 : 58}
-      fill="var(--ink)"
-      font-family="'Times New Roman', Georgia, serif"
-      style="user-select: none;"
-    >{staff.clef === 'treble' ? '𝄞' : '𝄢'}</text>
-
-    {#if staff.clef === 'bass'}
-      <circle cx={48} cy={lY(1)+2} r={2.5} fill="var(--ink)"/>
-      <circle cx={48} cy={lY(2)-2} r={2.5} fill="var(--ink)"/>
+    {#if staff.clef === 'treble'}
+      <!-- SMuFL U+E050: G-clef. Baseline on G4 = lY(3). -->
+      <text
+        x={6} y={lY(3)}
+        font-size={4 * LS}
+        font-family="Bravura, 'Bravura Text', BravuraText, 'Times New Roman', serif"
+        fill="var(--ink)"
+        style="user-select:none;"
+      >&#xE050;</text>
+    {:else}
+      <!-- SMuFL U+E062: F-clef. Baseline on F3 = lY(1). -->
+      <text
+        x={6} y={lY(1)}
+        font-size={4 * LS}
+        font-family="Bravura, 'Bravura Text', BravuraText, 'Times New Roman', serif"
+        fill="var(--ink)"
+        style="user-select:none;"
+      >&#xE062;</text>
     {/if}
 
-    <!-- Key signature -->
+    <!-- Key signature: SMuFL U+E262 sharp / U+E260 flat. Baseline sits on the relevant staff step. -->
     {#if sheet.keySignature !== 0}
       {@const count = Math.abs(sheet.keySignature)}
       {@const isSharp = sheet.keySignature > 0}
@@ -131,25 +175,27 @@
       {#each Array(count) as _, i}
         <text
           x={CLEF_END_X + i * KS_W + KS_W * 0.5}
-          y={nY(steps[i]) + (isSharp ? LS * 0.42 : LS * 0.55)}
-          font-size={isSharp ? LS * 1.4 : LS * 1.55}
+          y={nY(steps[i])}
+          font-size={4 * LS}
           fill="var(--ink)"
           text-anchor="middle"
-          font-family="'Times New Roman', serif"
+          font-family="Bravura, 'Bravura Text', BravuraText, serif"
           style="user-select: none;"
-        >{isSharp ? '♯' : '♭'}</text>
+        >{isSharp ? '\u{E262}' : '\u{E260}'}</text>
       {/each}
     {/if}
 
-    <!-- Time signature stacked numbers -->
-    <text x={HW - TS_W / 2} y={lY(1)+LS*0.9}
-      font-size={LS*1.85} fill="var(--ink)"
-      font-family="'Times New Roman', serif" text-anchor="middle" font-weight="bold"
-      style="user-select:none;">{sheet.timeSignature[0]}</text>
-    <text x={HW - TS_W / 2} y={lY(3)+LS*0.6}
-      font-size={LS*1.85} fill="var(--ink)"
-      font-family="'Times New Roman', serif" text-anchor="middle" font-weight="bold"
-      style="user-select:none;">{sheet.timeSignature[1]}</text>
+    <!-- Time signature: SMuFL U+E080..U+E089. Top digit on B4 (lY(2) - LS), bottom on D4 (lY(2) + LS). -->
+    {@const tsNum = sheet.timeSignature[0]}
+    {@const tsDen = sheet.timeSignature[1]}
+    <text x={HW - TS_W / 2} y={lY(1)}
+      font-size={4 * LS} fill="var(--ink)"
+      font-family="Bravura, 'Bravura Text', BravuraText, serif" text-anchor="middle"
+      style="user-select:none;">{String.fromCodePoint(0xE080 + tsNum)}</text>
+    <text x={HW - TS_W / 2} y={lY(3)}
+      font-size={4 * LS} fill="var(--ink)"
+      font-family="Bravura, 'Bravura Text', BravuraText, serif" text-anchor="middle"
+      style="user-select:none;">{String.fromCodePoint(0xE080 + tsDen)}</text>
   {/if}
 
   <!-- Measures -->
@@ -160,7 +206,8 @@
     <!-- Barline (not before very first measure) -->
     {#if mi > 0 || !isFirst}
       <line x1={mLeft} y1={lY(0)} x2={mLeft} y2={lY(4)}
-        stroke="var(--ink)" stroke-width="1.2"/>
+        stroke="var(--ink)" stroke-width="1.2"
+        vector-effect="non-scaling-stroke"/>
     {/if}
 
     <!-- Notes -->
@@ -170,7 +217,7 @@
       {@const noteYv = nY(step)}
       {@const stemUp = up(step)}
       {@const sel = app.selectedNoteId === note.id}
-      {@const playing = app.playingNoteId === note.id}
+      {@const playing = app.playingNoteId === note.id || app.playingNoteIds.includes(note.id)}
       {@const col = (sel || playing) ? 'var(--accent)' : 'var(--ink)'}
 
       <g
@@ -180,6 +227,7 @@
         onkeydown={(e) => handleNoteKeydown(e, measure.id, note.id)}
         style="cursor: pointer;"
         aria-label="{note.noteName}{note.accidental}{note.octave}"
+        class:playing={playing && !sel}
       >
         {#if note.isRest}
           {@const rp = restPath(note.duration, nx, step)}
@@ -194,21 +242,30 @@
           <!-- Ledger lines -->
           {#each ledgerLines(step) as ls}
             <line x1={nx - LW/2} y1={nY(ls)} x2={nx + LW/2} y2={nY(ls)}
-              stroke={col} stroke-width="1.2"/>
+              stroke={col} stroke-width="1.4"/>
           {/each}
 
           <!-- Accidental -->
           {#if note.accidental}
             <text x={nx-NRX-7} y={noteYv+NRY}
-              font-size={LS*1.3} fill={col} text-anchor="middle"
+              font-size={note.accidental === 'b' ? LS*1.45 : LS*1.3} fill={col} text-anchor="middle"
               font-family="'Times New Roman',serif" style="user-select:none;"
             >{accText(note.accidental)}</text>
+          {/if}
+
+          <!-- Selected halo -->
+          {#if sel}
+            <ellipse
+              cx={nx} cy={noteYv}
+              rx={NRX + 5} ry={NRY + 5}
+              fill="color-mix(in oklch, var(--accent) 22%, transparent)"
+            />
           {/if}
 
           <!-- Notehead -->
           <ellipse
             cx={nx} cy={noteYv} rx={NRX} ry={NRY}
-            transform={`rotate(-15,${nx},${noteYv})`}
+            transform={`rotate(-18,${nx},${noteYv})`}
             fill={note.duration === '1' || note.duration === '2' ? 'none' : col}
             stroke={col}
             stroke-width={note.duration === '1' ? 1.7 : 1.4}
@@ -218,7 +275,7 @@
           {#if note.duration !== '1'}
             {@const sx = stemUp ? nx + NRX - 1 : nx - NRX + 1}
             {@const sy2 = stemUp ? noteYv - SL : noteYv + SL}
-            <line x1={sx} y1={noteYv} x2={sx} y2={sy2} stroke={col} stroke-width="1.3"/>
+            <line x1={sx} y1={noteYv} x2={sx} y2={sy2} stroke={col} stroke-width={STEM_W}/>
 
             <!-- Flag(s) -->
             {#if note.duration === '8' || note.duration === '16'}
@@ -246,20 +303,95 @@
           {/if}
         {/if}
 
-        <!-- Invisible hit area -->
-        <rect x={nx-13} y={noteYv-15} width={26} height={30} fill="transparent"/>
+        <!-- Invisible hit area (larger for better touch) -->
+        <rect x={nx-16} y={noteYv-19} width={32} height={38} fill="transparent" class="note-hit"/>
       </g>
     {/each}
 
     <!-- Cursor (blinking line at end of active staff) -->
     {#if mi === staff.measures.length - 1 && app.activeStaffId === staff.id}
-      {@const cx = noteX(measure, measure.notes.length, mLeft, firstM)}
+      {@const cx = previewAddsMeasure() ? previewX() : noteX(measure, measure.notes.length, mLeft, firstM)}
       <line x1={cx} y1={lY(0)-4} x2={cx} y2={lY(4)+4}
-        stroke="var(--accent)" stroke-width="1.5" opacity="0.65" class="cursor-blink"/>
+        stroke="var(--accent)" stroke-width="2" opacity="0.75" class="cursor-blink"
+        style="filter: drop-shadow(0 0 4px color-mix(in oklch, var(--accent) 35%, transparent));"/>
     {/if}
   {/each}
 
+  {#if previewAddsMeasure()}
+    {@const nextLeft = previewMeasureLeft()}
+    <line x1={nextLeft} y1={lY(0)} x2={nextLeft} y2={lY(4)}
+      stroke="var(--ink)" stroke-width="1.2"
+      vector-effect="non-scaling-stroke"/>
+  {/if}
+
   <!-- Final double barline -->
-  <line x1={endX} y1={lY(0)} x2={endX} y2={lY(4)} stroke="var(--ink)" stroke-width="1.2"/>
-  <line x1={endX+4} y1={lY(0)} x2={endX+4} y2={lY(4)} stroke="var(--ink)" stroke-width="3.5"/>
+  <line x1={endX} y1={lY(0)} x2={endX} y2={lY(4)} stroke="var(--ink)" stroke-width="1.1"
+    vector-effect="non-scaling-stroke"/>
+  <line x1={endX+4} y1={lY(0)} x2={endX+4} y2={lY(4)} stroke="var(--ink)" stroke-width="3"
+    vector-effect="non-scaling-stroke"/>
+
+  {#if previewNote}
+    {@const px = previewX()}
+    <g class="sheet-preview" opacity="0.42" pointer-events="none">
+      {#if previewNote.rest}
+        {@const rp = restPath(app.selectedDuration, px, 4)}
+        {#if rp}
+          {#if app.selectedDuration === '4' || app.selectedDuration === '8' || app.selectedDuration === '16'}
+            <path d={rp} fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round"/>
+          {:else}
+            <path d={rp} fill="var(--accent)"/>
+          {/if}
+        {/if}
+      {:else if previewNote.note}
+        {@const pStep = noteToStaffStep(previewNote.note.name, previewNote.note.octave, staff.clef)}
+        {@const py = nY(pStep)}
+        {@const pUp = up(pStep)}
+        {#each ledgerLines(pStep) as ls}
+          <line x1={px - LW/2} y1={nY(ls)} x2={px + LW/2} y2={nY(ls)}
+            stroke="var(--accent)" stroke-width="1.4"/>
+        {/each}
+        {#if previewNote.note.accidental}
+          <text x={px-NRX-7} y={py+NRY}
+            font-size={previewNote.note.accidental === 'b' ? LS*1.45 : LS*1.3} fill="var(--accent)" text-anchor="middle"
+            font-family="'Times New Roman',serif" style="user-select:none;"
+          >{accText(previewNote.note.accidental)}</text>
+        {/if}
+        <ellipse
+          cx={px} cy={py} rx={NRX} ry={NRY}
+          transform={`rotate(-18,${px},${py})`}
+          fill={app.selectedDuration === '1' || app.selectedDuration === '2' ? 'none' : 'var(--accent)'}
+          stroke="var(--accent)"
+          stroke-width={app.selectedDuration === '1' ? 1.7 : 1.4}
+        />
+        {#if app.selectedDuration !== '1'}
+          {@const psx = pUp ? px + NRX - 1 : px - NRX + 1}
+          {@const psy2 = pUp ? py - SL : py + SL}
+          <line x1={psx} y1={py} x2={psx} y2={psy2} stroke="var(--accent)" stroke-width={STEM_W}/>
+        {/if}
+        {#if app.isDotted}
+          <circle cx={px+NRX+5} cy={py-2} r={2} fill="var(--accent)"/>
+        {/if}
+      {/if}
+    </g>
+  {/if}
 </svg>
+
+<style>
+  .cursor-blink {
+    animation: blink 1s step-end infinite;
+  }
+
+  @keyframes blink {
+    0%, 100% { opacity: 0.75; }
+    50% { opacity: 0; }
+  }
+
+  .playing {
+    animation: pulse-note 400ms ease-in-out infinite alternate;
+  }
+
+  @keyframes pulse-note {
+    from { opacity: 0.6; }
+    to   { opacity: 1.0; }
+  }
+</style>

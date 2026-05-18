@@ -1,6 +1,14 @@
 @import "tailwindcss";
 @plugin "daisyui";
 
+@font-face {
+  font-family: 'Bravura';
+  src: url('/fonts/Bravura.woff2') format('woff2');
+  font-weight: normal;
+  font-style: normal;
+  font-display: block;
+}
+
 @plugin "daisyui/theme" {
   name: "manuscript";
   default: true;
@@ -218,20 +226,16 @@ textarea {
 .key-black {
   background: linear-gradient(
     to bottom,
-    oklch(31% 0.008 50) 0%,
-    oklch(19% 0.010 50) 10%,
-    oklch(14% 0.008 50) 58%,
-    oklch(10% 0.006 50) 100%
+    oklch(24% 0.006 50) 0%,
+    oklch(17% 0.006 50) 42%,
+    oklch(11% 0.005 50) 100%
   );
-  border: 1px solid oklch(26% 0.007 50);
+  border: 1px solid oklch(18% 0.006 50);
   border-radius: 0 0 6px 6px;
   box-shadow:
-    0 10px 20px rgba(0,0,0,0.85),
-    0 4px 8px rgba(0,0,0,0.5),
-    inset 0 3px 1px rgba(255,255,255,0.22),
-    inset 2px 0 0 rgba(255,255,255,0.06),
-    inset -2px 0 0 rgba(255,255,255,0.04),
-    inset 0 -5px 10px rgba(0,0,0,0.55);
+    0 4px 8px rgba(0,0,0,0.36),
+    inset 0 1px 0 rgba(255,255,255,0.08),
+    inset 0 -2px 5px rgba(0,0,0,0.28);
   transition: background 60ms ease, box-shadow 60ms ease, transform 60ms ease;
   cursor: pointer;
   position: absolute;
@@ -240,31 +244,24 @@ textarea {
 .key-black:hover {
   background: linear-gradient(
     to bottom,
-    oklch(42% 0.008 50) 0%,
-    oklch(28% 0.010 50) 10%,
-    oklch(21% 0.008 50) 58%,
-    oklch(16% 0.006 50) 100%
+    oklch(28% 0.006 50) 0%,
+    oklch(20% 0.006 50) 42%,
+    oklch(13% 0.005 50) 100%
   );
   box-shadow:
-    0 10px 20px rgba(0,0,0,0.85),
-    0 4px 8px rgba(0,0,0,0.5),
-    inset 0 4px 1px rgba(255,255,255,0.32),
-    inset 2px 0 0 rgba(255,255,255,0.08),
-    inset -2px 0 0 rgba(255,255,255,0.06),
-    inset 0 -5px 10px rgba(0,0,0,0.5);
+    0 4px 8px rgba(0,0,0,0.38),
+    inset 0 1px 0 rgba(255,255,255,0.1),
+    inset 0 -2px 5px rgba(0,0,0,0.3);
 }
 .key-black.pressed {
   background: linear-gradient(
     to bottom,
-    oklch(24% 0.012 50) 0%,
-    oklch(16% 0.010 50) 12%,
-    oklch(13% 0.008 50) 58%,
-    oklch(9% 0.006 50) 100%
+    oklch(18% 0.006 50) 0%,
+    oklch(13% 0.005 50) 100%
   ) !important;
   box-shadow:
-    0 3px 6px rgba(0,0,0,0.9),
-    inset 0 2px 6px rgba(0,0,0,0.65),
-    inset 0 1px 0 rgba(255,255,255,0.07) !important;
+    0 2px 4px rgba(0,0,0,0.42),
+    inset 0 2px 5px rgba(0,0,0,0.46) !important;
   transform: translateY(2px);
 }
 
@@ -285,3 +282,33 @@ textarea {
 .staff-area { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border-col) transparent; }
 .staff-area::-webkit-scrollbar { width: 5px; }
 .staff-area::-webkit-scrollbar-thumb { background: var(--border-col); border-radius: 3px; }
+
+/* Unified focus ring */
+:focus-visible {
+  outline: 2px solid color-mix(in oklch, var(--accent) 60%, transparent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+button:focus-visible,
+.btn:focus-visible {
+  outline-offset: 2px;
+}
+
+/* Coarse pointer = bump tap targets */
+@media (pointer: coarse) {
+  .btn { min-height: 36px; }
+  .btn-icon { width: 38px; min-height: 38px; }
+}
+
+/* Respect prefers-reduced-motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .cursor-blink { animation: none; opacity: 0.75; }
+  .fade-in { animation: none; }
+}

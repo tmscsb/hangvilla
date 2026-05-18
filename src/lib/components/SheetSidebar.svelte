@@ -1,5 +1,12 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
+  import Copy from '@lucide/svelte/icons/copy';
+  import Download from '@lucide/svelte/icons/download';
+  import FileUp from '@lucide/svelte/icons/file-up';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Upload from '@lucide/svelte/icons/upload';
+  import X from '@lucide/svelte/icons/x';
 
   let newTitle = $state('');
   let editingId = $state<string | null>(null);
@@ -39,48 +46,23 @@
   }
 </script>
 
-<aside
-  style="
-    width: 214px; min-width: 214px; flex-shrink: 0;
-    background: var(--paper-dark);
-    border-right: 1px solid var(--border-col);
-    display: flex; flex-direction: column;
-    height: 100%; overflow: hidden;
-  "
->
-  <!-- Header -->
-  <div style="padding: 12px 16px 10px; border-bottom: 1px solid var(--border-col);">
-    <h2 style="font-size: 13px; font-weight: 600; letter-spacing: 0.08em; color: var(--ink); font-family: 'Crimson Pro', serif;">
-      SHEETS
-    </h2>
+<aside class="sheet-sidebar">
+  <div class="sheet-sidebar__header">
+    <div>
+      <h2>SHEETS</h2>
+      <p>{app.sheets.length} {app.sheets.length === 1 ? 'score' : 'scores'}</p>
+    </div>
   </div>
 
-  <!-- Sheet list -->
-  <div style="flex: 1; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border-col) transparent;">
+  <div class="sheet-list">
     {#each app.sheets as sheet}
       <div
-        style="
-          padding: 8px 12px 8px {app.currentSheetId === sheet.id ? '9px' : '12px'};
-          border-bottom: 1px solid var(--border-col);
-          border-left: {app.currentSheetId === sheet.id ? '3px solid var(--accent)' : '3px solid transparent'};
-          cursor: pointer;
-          background: {app.currentSheetId === sheet.id ? 'var(--paper-darker)' : 'transparent'};
-          transition: background 100ms;
-        "
-        role="button"
-        tabindex="0"
-        onclick={() => { app.currentSheetId = sheet.id; }}
-        onkeydown={(e) => { if (e.key === 'Enter') app.currentSheetId = sheet.id; }}
-        onmouseenter={(e) => { if (app.currentSheetId !== sheet.id) (e.currentTarget as HTMLElement).style.background = 'var(--paper-darker)'; }}
-        onmouseleave={(e) => { if (app.currentSheetId !== sheet.id) (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
+        class="sheet-item"
+        class:active={app.currentSheetId === sheet.id}
       >
         {#if editingId === sheet.id}
           <input
-            style="
-              width: 100%; background: var(--paper); border: 1px solid var(--accent);
-              color: var(--ink); font-family: 'Crimson Pro', serif; font-size: 13px;
-              padding: 1px 4px; border-radius: 2px; outline: none;
-            "
+            class="sheet-edit"
             bind:value={editTitle}
             onblur={commitEdit}
             onkeydown={(e) => {
@@ -91,101 +73,95 @@
             onclick={(e) => e.stopPropagation()}
           />
         {:else}
-          <div style="display: flex; align-items: center; justify-content: space-between;">
+          <button
+            class="sheet-main"
+            onclick={() => { app.currentSheetId = sheet.id; }}
+            ondblclick={(e) => { e.stopPropagation(); startEdit(sheet.id, sheet.title); }}
+            onkeydown={(e) => {
+              if (e.key === 'F2') {
+                e.stopPropagation();
+                startEdit(sheet.id, sheet.title);
+              }
+            }}
+            aria-label={`Select ${sheet.title}`}
+          >
             <span
-              style="font-size: 13px; color: var(--ink); font-family: 'Crimson Pro', serif; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
-              role="button"
-              tabindex="0"
-              aria-label={`Rename ${sheet.title}`}
-              ondblclick={(e) => { e.stopPropagation(); startEdit(sheet.id, sheet.title); }}
-              onkeydown={(e) => {
-                if (e.key === 'Enter' || e.key === 'F2') {
-                  e.stopPropagation();
-                  startEdit(sheet.id, sheet.title);
-                }
-              }}
+              class="sheet-title"
             >{sheet.title}</span>
-            <div style="display: flex; gap: 2px; flex-shrink: 0; margin-left: 4px; opacity: 0;" class="sheet-actions">
-              <button
-                style="background: none; border: none; cursor: pointer; color: var(--muted); font-size: 11px; padding: 0 2px; line-height: 1;"
-                title="Duplicate"
-                onclick={(e) => { e.stopPropagation(); app.duplicateSheet(sheet.id); }}
-              >⎘</button>
-              <button
-                style="background: none; border: none; cursor: pointer; color: var(--muted); font-size: 11px; padding: 0 2px; line-height: 1;"
-                title="Export"
-                onclick={(e) => { e.stopPropagation(); handleExport(sheet.id); }}
-              >↓</button>
-              <button
-                style="background: none; border: none; cursor: pointer; color: var(--muted); font-size: 11px; padding: 0 2px; line-height: 1;"
-                title="Delete"
-                onclick={(e) => { e.stopPropagation(); app.deleteSheet(sheet.id); }}
-              >✕</button>
-            </div>
-          </div>
-          <div style="font-size: 10px; color: var(--muted); font-family: 'JetBrains Mono', monospace; margin-top: 2px;">
-            {sheet.timeSignature[0]}/{sheet.timeSignature[1]} · {sheet.tempo}bpm · {sheet.staves.length}st
+            <span class="sheet-meta">
+              {sheet.timeSignature[0]}/{sheet.timeSignature[1]} · {sheet.tempo}bpm · {sheet.staves.length}st
+            </span>
+          </button>
+          <div class="sheet-actions">
+            <button
+              class="sheet-action"
+              title="Duplicate"
+              aria-label="Duplicate sheet"
+              onclick={(e) => { e.stopPropagation(); app.duplicateSheet(sheet.id); }}
+            ><Copy size={13} strokeWidth={1.8} /></button>
+            <button
+              class="sheet-action"
+              title="Export"
+              aria-label="Export sheet"
+              onclick={(e) => { e.stopPropagation(); handleExport(sheet.id); }}
+            ><Download size={13} strokeWidth={1.8} /></button>
+            <button
+              class="sheet-action sheet-action--danger"
+              title="Delete"
+              aria-label="Delete sheet"
+              onclick={(e) => { e.stopPropagation(); app.deleteSheet(sheet.id); }}
+            ><Trash2 size={13} strokeWidth={1.8} /></button>
           </div>
         {/if}
       </div>
     {/each}
   </div>
 
-  <!-- Footer: add + import -->
-  <div style="padding: 10px 12px; border-top: 1px solid var(--border-col);">
-    <div style="display: flex; gap: 4px; margin-bottom: 6px;">
+  <div class="sheet-sidebar__footer">
+    <div class="new-sheet">
       <input
-        style="
-          flex: 1; background: var(--paper); border: 1px solid var(--border-col);
-          color: var(--ink); font-family: 'Crimson Pro', serif; font-size: 12px;
-          height: 25px; padding: 0 6px; border-radius: 2px; outline: none;
-        "
-        placeholder="New sheet…"
+        class="sheet-input"
+        placeholder="New sheet"
         bind:value={newTitle}
         onkeydown={(e) => e.key === 'Enter' && createSheet()}
       />
       <button
-        style="
-          background: var(--accent); color: var(--key-white); border: none;
-          width: 25px; height: 25px; border-radius: 2px; cursor: pointer;
-          font-size: 16px; line-height: 1; display: flex; align-items: center; justify-content: center;
-        "
+        class="btn btn-icon sheet-create"
         onclick={createSheet}
         title="Create sheet"
-      >+</button>
+        aria-label="Create sheet"
+      ><Plus size={15} strokeWidth={2} /></button>
     </div>
 
     {#if showImport}
       <textarea
-        style="
-          width: 100%; height: 56px; background: var(--paper); border: 1px solid var(--border-col);
-          color: var(--ink); font-family: 'JetBrains Mono', monospace; font-size: 10px;
-          resize: none; padding: 4px; border-radius: 2px; outline: none; display: block;
-        "
-        placeholder="Paste JSON…"
+        class="sheet-import"
+        placeholder="Paste JSON"
         bind:value={importText}
       ></textarea>
-      <div style="display: flex; gap: 4px; margin-top: 4px;">
+      <div class="import-actions">
         <button
-          style="flex: 1; background: var(--accent); color: var(--key-white); border: none; height: 23px; font-size: 11px; border-radius: 2px; cursor: pointer;"
+          class="btn btn-small sheet-import-btn"
           onclick={() => { app.importSheet(importText); importText = ''; showImport = false; }}
-        >Import</button>
+        ><Upload size={13} strokeWidth={1.8} />Import</button>
         <button
-          style="background: var(--paper); border: 1px solid var(--border-col); color: var(--muted); height: 23px; width: 23px; font-size: 12px; border-radius: 2px; cursor: pointer;"
+          class="btn btn-icon btn-small"
           onclick={() => { showImport = false; importText = ''; }}
-        >✕</button>
+          aria-label="Cancel import"
+        ><X size={13} strokeWidth={1.8} /></button>
       </div>
     {:else}
-      <div style="display: flex; gap: 4px;">
+      <div class="import-actions">
         <button
-          style="flex: 1; background: var(--paper); border: 1px solid var(--border-col); color: var(--muted); height: 23px; font-size: 10px; border-radius: 2px; cursor: pointer;"
+          class="btn btn-small btn-ghost sheet-import-toggle"
           onclick={() => showImport = true}
-        >↑ Import JSON</button>
+        ><Upload size={13} strokeWidth={1.8} />Import JSON</button>
         <label
-          style="background: var(--paper); border: 1px solid var(--border-col); color: var(--muted); height: 23px; width: 30px; font-size: 12px; border-radius: 2px; cursor: pointer; display: flex; align-items: center; justify-content: center;"
+          class="btn btn-icon btn-small sheet-file"
           title="Import file"
+          aria-label="Import file"
         >
-          📁
+          <FileUp size={13} strokeWidth={1.8} />
           <input type="file" accept=".json" style="display: none;" onchange={handleFileImport}/>
         </label>
       </div>
@@ -194,6 +170,248 @@
 </aside>
 
 <style>
-  .sheet-actions { transition: opacity 150ms; }
-  div:hover > div > .sheet-actions { opacity: 1 !important; }
+  .sheet-sidebar {
+    display: flex;
+    width: min(286px, 86vw);
+    min-width: min(286px, 86vw);
+    height: 100%;
+    flex-shrink: 0;
+    flex-direction: column;
+    overflow: hidden;
+    border-right: 1px solid var(--line);
+    background: color-mix(in oklch, var(--surface) 94%, var(--bg));
+    box-shadow: 12px 0 32px rgb(18 24 29 / 0.1);
+  }
+
+  .sheet-sidebar__header,
+  .sheet-sidebar__footer {
+    flex-shrink: 0;
+    border-color: var(--line);
+    background: color-mix(in oklch, var(--surface) 86%, var(--bg));
+  }
+
+  .sheet-sidebar__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 52px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .sheet-sidebar__header h2 {
+    margin: 0;
+    color: var(--ink);
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+  }
+
+  .sheet-sidebar__header p {
+    margin: 4px 0 0;
+    color: var(--ink-3);
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 10px;
+    line-height: 1;
+  }
+
+  .sheet-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px;
+    scrollbar-color: var(--line) transparent;
+    scrollbar-width: thin;
+  }
+
+  .sheet-item {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px 10px 9px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    transition: background 120ms, border-color 120ms, box-shadow 120ms;
+  }
+
+  .sheet-item + .sheet-item {
+    margin-top: 4px;
+  }
+
+  .sheet-item:hover {
+    border-color: color-mix(in oklch, var(--muted) 34%, var(--line));
+    background: color-mix(in oklch, var(--surface-2) 54%, transparent);
+  }
+
+  .sheet-item.active {
+    border-color: color-mix(in oklch, var(--accent) 54%, var(--line));
+    background: color-mix(in oklch, var(--accent) 8%, var(--surface));
+    box-shadow: 0 0 0 1px color-mix(in oklch, var(--accent) 18%, transparent);
+  }
+
+  .sheet-item.active::before {
+    position: absolute;
+    top: 10px;
+    bottom: 10px;
+    left: -1px;
+    width: 3px;
+    border-radius: 999px;
+    background: var(--accent);
+    content: "";
+  }
+
+  .sheet-main {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .sheet-title {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    color: var(--ink);
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    font-size: 13px;
+    font-weight: 650;
+    line-height: 1.25;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sheet-meta {
+    margin-top: 5px;
+    color: var(--ink-3);
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 10px;
+    line-height: 1;
+    letter-spacing: 0.03em;
+  }
+
+  .sheet-actions {
+    display: flex;
+    flex-shrink: 0;
+    gap: 2px;
+    margin-top: -2px;
+    opacity: 0;
+    transition: opacity 120ms;
+  }
+
+  .sheet-item:hover .sheet-actions,
+  .sheet-item:focus-within .sheet-actions,
+  .sheet-item.active .sheet-actions {
+    opacity: 1;
+  }
+
+  .sheet-action {
+    display: grid;
+    width: 24px;
+    height: 24px;
+    place-items: center;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-3);
+    cursor: pointer;
+    transition: background 120ms, border-color 120ms, color 120ms;
+  }
+
+  .sheet-action:hover {
+    border-color: var(--line);
+    background: var(--surface);
+    color: var(--ink);
+  }
+
+  .sheet-action--danger:hover {
+    color: var(--accent);
+  }
+
+  .sheet-sidebar__footer {
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--line);
+  }
+
+  .new-sheet,
+  .import-actions {
+    display: flex;
+    gap: 7px;
+  }
+
+  .new-sheet {
+    margin-bottom: 8px;
+  }
+
+  .sheet-input,
+  .sheet-edit,
+  .sheet-import {
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    outline: none;
+    background: var(--surface);
+    color: var(--ink);
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    font-size: 12px;
+    transition: border-color 130ms, box-shadow 130ms;
+  }
+
+  .sheet-input {
+    min-width: 0;
+    flex: 1;
+    height: 32px;
+    padding: 0 10px;
+  }
+
+  .sheet-edit {
+    height: 30px;
+    padding: 0 9px;
+  }
+
+  .sheet-import {
+    display: block;
+    height: 72px;
+    margin-bottom: 7px;
+    padding: 8px;
+    resize: none;
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 10px;
+  }
+
+  .sheet-input:focus,
+  .sheet-edit:focus,
+  .sheet-import:focus {
+    border-color: color-mix(in oklch, var(--accent) 70%, var(--line));
+    box-shadow: 0 0 0 2px color-mix(in oklch, var(--accent) 14%, transparent);
+  }
+
+  .sheet-create,
+  .sheet-import-btn {
+    border-color: color-mix(in oklch, var(--accent) 76%, black);
+    background: var(--accent);
+    color: var(--key-white);
+  }
+
+  .sheet-import-btn,
+  .sheet-import-toggle {
+    flex: 1;
+  }
+
+  .sheet-file input {
+    display: none;
+  }
+
+  @media (max-width: 699px) {
+    .sheet-sidebar {
+      width: min(320px, 88vw);
+      min-width: min(320px, 88vw);
+    }
+  }
 </style>

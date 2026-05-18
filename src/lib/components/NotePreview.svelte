@@ -4,16 +4,16 @@
 
   let collapsed = $state(false);
 
-  const LS = 8;
+  const LS = 7;
   const HS = LS / 2;
-  const TREBLE_TOP = 10;
-  const BASS_TOP = TREBLE_TOP + 48;
-  const SVG_W = 150;
-  const SVG_H = BASS_TOP + 4 * LS + 14;
-  const NOTE_X = 106;
-  const NOTE_RX = 4.5;
-  const NOTE_RY = 3.2;
-  const STEM_LEN = 22;
+  const TREBLE_TOP = 8;
+  const BASS_TOP = TREBLE_TOP + 42;
+  const SVG_W = 136;
+  const SVG_H = BASS_TOP + 4 * LS + 8;
+  const NOTE_X = 98;
+  const NOTE_RX = 4;
+  const NOTE_RY = 2.9;
+  const STEM_LEN = 19;
   const LEDGER_W = NOTE_RX * 2 + 7;
 
   const hoveredNote = $derived.by(() => {
@@ -59,34 +59,35 @@
   }
 </script>
 
-<div class="preview-rail" class:collapsed>
+<div
+  class="flex items-center gap-[10px] min-h-[94px] px-[14px] py-[7px] shrink-0 border-t border-b border-[var(--line)] bg-[color-mix(in_oklch,_var(--surface-2)_72%,_transparent)] max-[640px]:gap-2 max-[640px]:overflow-x-auto"
+  class:collapsed
+>
   <button
-    class="preview-toggle"
+    class="inline-flex items-center gap-[6px] h-[30px] px-2 border border-[var(--line)] rounded-lg bg-[var(--surface)] text-[var(--ink-3)] cursor-pointer hover:border-[color-mix(in_oklch,_var(--muted)_55%,_var(--line))] hover:text-[var(--ink-2)]"
     onclick={() => { collapsed = !collapsed; }}
     aria-expanded={!collapsed}
     title={collapsed ? 'Show preview staff' : 'Hide preview staff'}
   >
-    <svg class:closed={collapsed} width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+    <svg class="transition-transform duration-[120ms] ease-[ease]" class:closed={collapsed} width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M8 10l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
-    <span class="section-label">Preview</span>
+    <span class="font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] leading-none text-[var(--muted)] tracking-[0.08em] uppercase">Preview</span>
   </button>
 
   {#if !collapsed}
-    <div class="preview-staff-panel">
-      <span class="section-label">Staff</span>
-      <svg class="preview-staff" width={SVG_W} height={SVG_H} viewBox={`0 0 ${SVG_W} ${SVG_H}`} role="img" aria-label="note preview staff">
+    <div class="grid gap-1 w-[158px] shrink-0 px-[9px] pt-[7px] pb-[8px] border border-[var(--line)] rounded-lg bg-[var(--surface)] shadow-[0_1px_3px_rgb(18_24_29_/_0.06)] max-[640px]:w-[152px]">
+      <span class="font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] leading-none text-[var(--muted)] tracking-[0.08em] uppercase">Staff</span>
+      <svg class="preview-staff block w-full h-auto overflow-visible" width={SVG_W} height={SVG_H} viewBox={`0 0 ${SVG_W} ${SVG_H}`} role="img" aria-label="note preview staff">
         {#each [0,1,2,3,4] as i}
-          <line x1="34" y1={lineY(TREBLE_TOP, i)} x2={SVG_W - 8} y2={lineY(TREBLE_TOP, i)} />
-          <line x1="34" y1={lineY(BASS_TOP, i)} x2={SVG_W - 8} y2={lineY(BASS_TOP, i)} />
+          <line x1="30" y1={lineY(TREBLE_TOP, i)} x2={SVG_W - 7} y2={lineY(TREBLE_TOP, i)} />
+          <line x1="30" y1={lineY(BASS_TOP, i)} x2={SVG_W - 7} y2={lineY(BASS_TOP, i)} />
         {/each}
 
-        <line class="barline" x1="34" y1={lineY(TREBLE_TOP, 0)} x2="34" y2={lineY(BASS_TOP, 4)} />
+        <line class="barline" x1="30" y1={lineY(TREBLE_TOP, 0)} x2="30" y2={lineY(BASS_TOP, 4)} />
 
-        <text class="clef" x="7" y={lineY(TREBLE_TOP, 4) + 7}>𝄞</text>
-        <text class="clef" x="8" y={lineY(BASS_TOP, 4) + 7}>𝄢</text>
-        <circle class="clef-dot" cx="27" cy={lineY(BASS_TOP, 1) + 1.6} r="1.8" />
-        <circle class="clef-dot" cx="27" cy={lineY(BASS_TOP, 2) - 1.6} r="1.8" />
+        <text class="clef" x="4" y={lineY(TREBLE_TOP, 3)}>&#xE050;</text>
+        <text class="clef" x="4" y={lineY(BASS_TOP, 1)}>&#xE062;</text>
 
         {#if hoveredNote && trebleStep !== null && bassStep !== null}
           {@const trebleY = noteY(TREBLE_TOP, trebleStep)}
@@ -119,98 +120,51 @@
     </div>
   {/if}
 
-  <div class="preview-details">
+  <div class="preview-details grid gap-[6px] min-w-0" class:collapsed>
     {#if !collapsed}
-      <span class="section-label">Next</span>
+      <span class="font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] leading-none text-[var(--muted)] tracking-[0.08em] uppercase">Next</span>
     {/if}
-    <div class="preview-card">
-      <span class="glyph" aria-hidden="true">{app.isRest ? '𝄺' : '♪'}</span>
+    <div class="inline-flex items-center gap-2 min-h-[30px] px-[9px] py-1 border border-[var(--line)] rounded-lg bg-[var(--surface)] text-[var(--ink-2)] font-['JetBrains_Mono',ui-monospace,monospace] text-[11px]">
+      <span class="text-[var(--ink)] font-[Georgia,serif] text-[18px] leading-none" aria-hidden="true">{app.isRest ? '𝄺' : '♪'}</span>
       <span>{app.isRest ? 'rest' : 'note'} · {durationNames[app.selectedDuration]}{app.isDotted ? ' dotted' : ''}</span>
     </div>
     {#if !collapsed}
-      <span class="preview-help">click key or staff to place</span>
+      <label class="inline-flex items-center gap-[7px] min-h-[28px] text-[12px] text-[var(--ink-2)] cursor-pointer select-none">
+        <input
+          class="accent-[var(--accent)]"
+          type="checkbox"
+          checked={app.previewInSheet}
+          onchange={(e) => app.setPreviewInSheet((e.currentTarget as HTMLInputElement).checked)}
+        />
+        <span>Show in sheet</span>
+      </label>
+    {/if}
+    {#if !collapsed}
+      <span class="text-[var(--ink-3)] text-[12px] max-[640px]:hidden">click key or staff to place</span>
     {/if}
   </div>
 
   {#if hoveredNote}
-    <span class="tag tag-accent last-note">
+    <span class="tag tag-accent ml-auto">
       {hoveredNote.name}{accText(hoveredNote.accidental)}<sub>{hoveredNote.octave}</sub>
     </span>
   {/if}
 </div>
 
 <style>
-  .preview-rail {
+  /* collapsed state changes layout of .preview-details */
+  .preview-details.collapsed {
     display: flex;
     align-items: center;
-    gap: 10px;
-    min-height: 116px;
-    padding: 8px 14px;
-    flex-shrink: 0;
-    border-top: 1px solid var(--line);
-    border-bottom: 1px solid var(--line);
-    background: color-mix(in oklch, var(--surface-2) 72%, transparent);
   }
 
-  .preview-rail.collapsed {
-    min-height: 42px;
-    padding-block: 5px;
+  /* collapsed changes min-height + padding of container */
+  .collapsed {
+    min-height: 42px !important;
+    padding-block: 5px !important;
   }
 
-  .preview-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 30px;
-    padding: 0 8px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface);
-    color: var(--ink-3);
-    cursor: pointer;
-  }
-
-  .preview-toggle:hover {
-    border-color: color-mix(in oklch, var(--muted) 55%, var(--line));
-    color: var(--ink-2);
-  }
-
-  .preview-toggle svg {
-    transition: transform 120ms ease;
-  }
-
-  .preview-toggle svg.closed {
-    transform: rotate(-90deg);
-  }
-
-  .section-label {
-    font-family: "JetBrains Mono", ui-monospace, monospace;
-    font-size: 10px;
-    line-height: 1;
-    color: var(--muted);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-
-  .preview-staff-panel {
-    display: grid;
-    gap: 5px;
-    width: 174px;
-    flex: 0 0 auto;
-    padding: 7px 9px 9px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface);
-    box-shadow: 0 1px 3px rgb(18 24 29 / 0.06);
-  }
-
-  .preview-staff {
-    display: block;
-    width: 100%;
-    height: auto;
-    overflow: visible;
-  }
-
+  /* SVG staff lines */
   .preview-staff line {
     stroke: var(--staff-line);
     stroke-width: 1.15;
@@ -220,15 +174,12 @@
     stroke-width: 1.45;
   }
 
+  /* SVG text/shape classes */
   .clef {
     fill: var(--ink);
-    font-family: "Times New Roman", Georgia, serif;
-    font-size: 40px;
+    font-family: Bravura, "Bravura Text", BravuraText, "Times New Roman", serif;
+    font-size: 28px;
     user-select: none;
-  }
-
-  .clef-dot {
-    fill: var(--ink);
   }
 
   .preview-note {
@@ -256,59 +207,8 @@
     text-anchor: middle;
   }
 
-  .preview-details {
-    display: grid;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  .collapsed .preview-details {
-    display: flex;
-    align-items: center;
-  }
-
-  .preview-card {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 30px;
-    padding: 4px 9px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface);
-    color: var(--ink-2);
-    font-family: "JetBrains Mono", ui-monospace, monospace;
-    font-size: 11px;
-  }
-
-  .glyph {
-    color: var(--ink);
-    font-family: Georgia, serif;
-    font-size: 18px;
-    line-height: 1;
-  }
-
-  .preview-help {
-    color: var(--ink-3);
-    font-size: 12px;
-  }
-
-  .last-note {
-    margin-left: auto;
-  }
-
-  @media (max-width: 640px) {
-    .preview-help {
-      display: none;
-    }
-
-    .preview-rail {
-      gap: 8px;
-      overflow-x: auto;
-    }
-
-    .preview-staff-panel {
-      width: 166px;
-    }
+  /* toggle svg rotation */
+  .closed {
+    transform: rotate(-90deg);
   }
 </style>

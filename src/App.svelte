@@ -10,12 +10,45 @@
   import StaffRenderer from '$lib/components/StaffRenderer.svelte';
   import NotePreview from '$lib/components/NotePreview.svelte';
   import PianoKeyboard from '$lib/components/PianoKeyboard.svelte';
+  import BottomTabBar from '$lib/components/BottomTabBar.svelte';
+  import ExportModal from '$lib/components/ExportModal.svelte';
+  import { midi } from '$lib/midi.svelte';
+  import { getShareUrl, loadSheetFromUrl } from '$lib/sheet-url';
+  import Menu from '@lucide/svelte/icons/menu';
+  import Undo from '@lucide/svelte/icons/undo';
+  import Redo from '@lucide/svelte/icons/redo';
+  import Save from '@lucide/svelte/icons/save';
+  import Share from '@lucide/svelte/icons/share';
+  import Music from '@lucide/svelte/icons/music';
+  import X from '@lucide/svelte/icons/x';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Trash from '@lucide/svelte/icons/trash';
+  import Link from '@lucide/svelte/icons/link';
+  import Link2Off from '@lucide/svelte/icons/link-2-off';
+  import Volume2 from '@lucide/svelte/icons/volume-2';
+  import VolumeX from '@lucide/svelte/icons/volume-x';
 
   const sheet = $derived(app.currentSheet);
   const staves = $derived(sheet?.staves ?? []);
 
   let titleEditing = $state(false);
   let titleInput = $state('');
+  let exportOpen = $state(false);
+  let urlSaveStatus = $state<'idle' | 'saved' | 'failed'>('idle');
+  let urlSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  let viewportW = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
+  const screenSize = $derived<'mobile' | 'tablet' | 'desktop'>(
+    viewportW < 700 ? 'mobile' : viewportW < 1024 ? 'tablet' : 'desktop'
+  );
+  const isMobile = $derived(screenSize === 'mobile');
+  let pianoRange = $state<'low' | 'mid' | 'full'>('full');
+
+  $effect(() => {
+    function onResize() { viewportW = window.innerWidth; }
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  });
 
   function startTitleEdit() { titleInput = sheet?.title ?? ''; titleEditing = true; }
   function commitTitle() {
@@ -27,7 +60,7 @@
     if (!app.recordMode) return;
     const target = staves.find(s => s.id === app.activeStaffId) ?? staves[0];
     if (!target) return;
-    app.addNoteByMidi(target.id, midi, { replaceSelection: false });
+    app.addNoteByMidi(target.id, midi, { replaceSelection: app.replaceMode });
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -58,7 +91,26 @@
     return !!a.groupId && a.groupId === b.groupId;
   }
 
+  async function saveSheetToUrl() {
+    if (!sheet) return;
+    const url = getShareUrl(sheet);
+    window.history.replaceState(null, '', url);
+    try {
+      await navigator.clipboard.writeText(url);
+      urlSaveStatus = 'saved';
+    } catch {
+      urlSaveStatus = 'failed';
+    }
+    if (urlSaveTimer) clearTimeout(urlSaveTimer);
+    urlSaveTimer = setTimeout(() => { urlSaveStatus = 'idle'; }, 1800);
+  }
+
   onMount(() => {
+    const sharedSheet = loadSheetFromUrl();
+    if (sharedSheet) {
+      app.replaceCurrentSheet(sharedSheet);
+      return;
+    }
     if (staves.length > 0 && !app.activeStaffId) {
       app.activeStaffId = staves[0].id;
     }
@@ -69,7 +121,7 @@
 
 {#if app.sidebarOpen}
   <div
-    class="sidebar-overlay"
+    class="fixed inset-0 z-40 bg-[rgb(10_14_17_/_0.38)]"
     role="button"
     tabindex="0"
     onclick={() => { app.sidebarOpen = false; }}
@@ -77,114 +129,115 @@
   ></div>
 {/if}
 
-<div class="app-shell">
-  <div class="sidebar-drawer" class:open={app.sidebarOpen}>
+<div class="flex h-dvh overflow-hidden bg-[var(--bg)] text-[var(--ink)] max-[699px]:[padding-bottom:calc(60px+env(safe-area-inset-bottom))]">
+  <!-- Sidebar drawer -->
+  <div
+    class="fixed inset-y-0 left-0 z-50 flex -translate-x-full transition-transform duration-[220ms] [cubic-bezier(0.4,0,0.2,1)]"
+    class:translate-x-0={app.sidebarOpen}
+    class:[-translate-x-full]={!app.sidebarOpen}
+  >
     <SheetSidebar />
-    <button
-      class="sidebar-close"
-      onclick={() => { app.sidebarOpen = false; }}
-      title="Close sidebar"
-      aria-label="Close sidebar"
-    >
-      <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-      </svg>
-    </button>
+    {#if app.sidebarOpen}
+      <button
+        class="absolute top-[10px] right-[-36px] grid w-8 h-8 place-items-center border border-[var(--line)] rounded-[0_6px_6px_0] bg-[var(--surface)] text-[var(--muted)] cursor-pointer"
+        onclick={() => { app.sidebarOpen = false; }}
+        title="Close sidebar"
+        aria-label="Close sidebar"
+      >
+        <X size={15} strokeWidth={1.8} />
+      </button>
+    {/if}
   </div>
 
-  <div class="main-column">
-    <header class="top-bar">
+  <div class="flex flex-1 min-w-0 flex-col overflow-hidden">
+    <header class="flex items-center gap-[10px] h-[52px] px-[14px] shrink-0 border-b border-[var(--line)] bg-[color-mix(in_oklch,_var(--surface)_88%,_transparent)] [backdrop-filter:blur(20px)] max-[720px]:gap-[7px] max-[720px]:px-[10px] max-[720px]:h-12">
       <button
         class="btn btn-icon"
         onclick={() => { app.sidebarOpen = !app.sidebarOpen; }}
         title="Toggle sheets sidebar"
         aria-label="Toggle sheets sidebar"
       >
-        <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-        </svg>
+        <Menu size={16} strokeWidth={1.8} />
       </button>
 
-      <div class="brand-lockup">
-        <div class="brand-mark" aria-hidden="true">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
-            <path d="M5 19V6l11-2v13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-            <circle cx="7.5" cy="19" r="2.5" fill="currentColor"/>
-            <circle cx="18.5" cy="17" r="2.5" fill="currentColor"/>
-          </svg>
+      <div class="flex items-center gap-2 min-w-0 max-[720px]:hidden">
+        <div class="grid w-[26px] h-[26px] place-items-center rounded-[7px] bg-[var(--accent)] text-white [box-shadow:0_4px_12px_color-mix(in_oklch,_var(--accent)_24%,_transparent)]" aria-hidden="true">
+          <Music size={14} strokeWidth={2} />
         </div>
-        <span class="brand-name">Hangvilla</span>
+        <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[14px] font-semibold text-[var(--ink)]">Hangvilla</span>
       </div>
 
-      <span class="crumb">/</span>
+      <span class="text-[var(--muted)] max-[720px]:hidden">/</span>
 
       {#if titleEditing}
         <input
-          class="title-input"
+          class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[14px] font-semibold min-w-[160px] max-w-[320px] border-0 border-b border-[var(--accent)] outline-none bg-transparent text-[var(--ink)]"
           bind:value={titleInput}
           onblur={commitTitle}
           onkeydown={(e) => { if (e.key === 'Enter') commitTitle(); if (e.key === 'Escape') titleEditing = false; }}
         />
       {:else}
         <button
-          class="title-button"
+          class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[14px] font-semibold max-w-[min(34vw,320px)] overflow-hidden border-0 bg-transparent text-[var(--ink)] cursor-text text-ellipsis whitespace-nowrap hover:text-[var(--accent)]"
           onclick={startTitleEdit}
           title="Rename sheet"
         >{sheet?.title ?? '-'}</button>
       {/if}
 
-      <span class="tag">Draft</span>
-      <div class="top-spacer"></div>
+      <span class="tag max-[720px]:hidden">Draft</span>
+      <div class="flex-1 min-w-0"></div>
 
       <button class="btn btn-ghost btn-icon" title="Undo" aria-label="Undo">
-        <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M9 14L4 9l5-5M4 9h11a5 5 0 010 10h-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
+        <Undo size={16} strokeWidth={1.8} />
       </button>
       <button class="btn btn-ghost btn-icon" title="Redo" aria-label="Redo">
-        <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M15 14l5-5-5-5M20 9H9a5 5 0 000 10h3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
+        <Redo size={16} strokeWidth={1.8} />
       </button>
-      <div class="toolbar-divider"></div>
-      <button class="btn btn-ghost" title="Saved locally">
-        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M5 3h11l3 3v14H5V3zM8 3v6h8V3M8 21v-6h8v6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-        </svg>
-        Save
+      <div class="w-px h-[18px] bg-[var(--line)] mx-1 max-[720px]:hidden"></div>
+      <button
+        class="btn btn-ghost max-[720px]:hidden"
+        title={urlSaveStatus === 'failed' ? 'URL saved in address bar' : 'Copy share URL'}
+        onclick={saveSheetToUrl}
+      >
+        <Save size={15} strokeWidth={1.8} />
+        {urlSaveStatus === 'saved' ? 'Copied' : urlSaveStatus === 'failed' ? 'URL saved' : 'Save URL'}
       </button>
-      <button class="btn" title="Export from sidebar">
-        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M4 12v7h16v-7M16 6l-4-4-4 4M12 2v14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-        Share
+      <button class="btn" title="Export" onclick={() => exportOpen = true}>
+        <Share size={15} strokeWidth={1.8} />
+        Export
       </button>
     </header>
 
     <NoteToolbar />
-    <PlaybackControls />
+    {#if !isMobile}
+      <PlaybackControls />
+    {/if}
 
-    <main class="staff-area">
+    <main
+      class="flex-1 min-h-0 overflow-y-auto px-4 py-[14px] [scrollbar-color:var(--line)_transparent] [scrollbar-width:thin] max-[720px]:px-1.5 max-[720px]:py-2"
+      style="background: linear-gradient(180deg, color-mix(in oklch, var(--bg) 88%, white), var(--bg)), radial-gradient(circle at 12% 0%, rgb(82 126 150 / 0.08), transparent 28%);"
+    >
       {#if sheet}
-        <div class="staff-stack">
+        <div class="flex flex-col max-w-[1200px] mx-auto max-[1023px]:max-w-[720px]">
           {#each staves as staff, si}
             {@const connToNext = isConnectedToNext(si)}
             {@const connToPrev = si > 0 && isConnectedToNext(si - 1)}
             {@const inGroup = !!staff.groupId}
             {@const nextStaff = si < staves.length - 1 ? staves[si + 1] : null}
             {@const canLink = !!nextStaff && (!staff.groupId || staff.groupId !== nextStaff.groupId)}
+            {@const playSelected = app.isPlaybackStaffSelected(staff.id)}
 
             <section
-              class="staff-card fade-in"
+              class="staff-card fade-in max-[720px]:rounded-md"
               class:active={app.activeStaffId === staff.id}
               class:grouped={inGroup}
               class:group-first={inGroup && !connToPrev}
               class:group-last={inGroup && !connToNext}
-              style="margin-bottom: {connToNext ? '0' : '12px'};"
+              style="margin-bottom: {nextStaff ? '0' : '8px'};"
             >
-              <div class="staff-head">
-                <div class="staff-meta">
-                  <span class="staff-title">{staff.clef === 'treble' ? 'Treble' : 'Bass'} clef</span>
+              <div class="flex items-center justify-between gap-3 mb-[2px]">
+                <div class="flex items-center gap-[7px]">
+                  <span class="font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] leading-none text-[var(--muted)] tracking-[0.08em] uppercase">{staff.clef === 'treble' ? 'Treble' : 'Bass'} clef</span>
                   {#if app.activeStaffId === staff.id}
                     <span class="tag tag-accent"><span class="tag-dot"></span>Active</span>
                   {/if}
@@ -196,22 +249,25 @@
                       Linked
                     </span>
                   {/if}
+                  {#if playSelected}
+                    <span class="tag tag-accent">Play</span>
+                  {/if}
                 </div>
-                <div class="staff-actions">
-                  {#if staff.groupId}
-                    <button
-                      class="btn btn-ghost btn-small"
-                      onclick={(e) => { e.stopPropagation(); app.disconnectStaff(staff.id); }}
-                      title="Disconnect from group"
-                    >Unlink</button>
-                  {/if}
-                  {#if canLink}
-                    <button
-                      class="btn btn-ghost btn-small"
-                      onclick={(e) => { e.stopPropagation(); app.connectStaves(staff.id, nextStaff!.id); }}
-                      title="Link to staff below"
-                    >Link</button>
-                  {/if}
+                <div class="flex items-center gap-[7px]">
+                  <button
+                    class="btn btn-ghost btn-icon staff-play-btn"
+                    class:active={playSelected}
+                    onclick={(e) => { e.stopPropagation(); app.togglePlaybackStaff(staff.id); }}
+                    title={playSelected ? 'Remove staff from selected playback' : 'Add staff to selected playback'}
+                    aria-label={playSelected ? 'Remove staff from selected playback' : 'Add staff to selected playback'}
+                    aria-pressed={playSelected}
+                  >
+                    {#if playSelected}
+                      <Volume2 size={14} strokeWidth={1.9} />
+                    {:else}
+                      <VolumeX size={14} strokeWidth={1.9} />
+                    {/if}
+                  </button>
                   <button
                     class="btn btn-ghost btn-icon"
                     onclick={(e) => { e.stopPropagation(); app.removeStaff(staff.id); }}
@@ -219,15 +275,13 @@
                     title="Remove staff"
                     aria-label="Remove staff"
                   >
-                    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
+                    <Trash size={14} strokeWidth={1.8} />
                   </button>
                 </div>
               </div>
 
               <div
-                class="staff-scroll"
+                class="overflow-x-auto overflow-y-visible px-1 py-0.5 cursor-pointer [scrollbar-color:var(--line)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar]:h-[5px] [&::-webkit-scrollbar]:w-[5px] [&::-webkit-scrollbar-thumb]:rounded-[3px] [&::-webkit-scrollbar-thumb]:bg-[var(--line)]"
                 role="button"
                 tabindex="0"
                 onclick={() => { app.activeStaffId = staff.id; app.selectedNoteId = null; }}
@@ -236,6 +290,7 @@
                 <StaffRenderer
                   {staff}
                   {sheet}
+                  {screenSize}
                   isFirst={true}
                   onNoteClick={(sid, mid, nid) => {
                     app.selectNote(sid, mid, nid);
@@ -248,43 +303,68 @@
             </section>
 
             {#if nextStaff}
-              <div class="conn-row" class:conn-linked={connToNext}>
+              <div
+                class="staff-connector"
+                class:conn-linked={connToNext}
+              >
                 {#if connToNext}
-                  <span class="conn-label">linked</span>
+                  <button
+                    class="staff-connector-btn linked"
+                    onclick={() => app.disconnectStaves(staff.id, nextStaff.id)}
+                    title="Unlink these two staves"
+                  >
+                    <Link2Off size={12} strokeWidth={1.8} />
+                    Linked staves
+                  </button>
+                {:else if canLink}
+                  <button
+                    class="staff-connector-btn"
+                    onclick={() => app.connectStaves(staff.id, nextStaff.id)}
+                    title="Link this staff with the next staff"
+                  >
+                    <Link size={12} strokeWidth={1.8} />
+                    Link staves
+                  </button>
                 {/if}
               </div>
             {/if}
           {/each}
 
-          <button class="add-staff-card" onclick={() => app.addStaff('treble')}>
-            <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-            </svg>
-            Add staff
-          </button>
         </div>
 
         {#if staves.length === 0}
-          <div class="empty-state">No staves. Add one from toolbar.</div>
+          <div class="grid h-24 place-items-center text-[var(--muted)] text-[13px]">No staves. Add one from toolbar.</div>
         {/if}
       {/if}
     </main>
 
     <NotePreview />
 
-    <section class="piano-dock">
-      <div class="piano-head">
-        <span class="section-label">Piano</span>
-        <span class="tag">C2 - C6</span>
+    <section class="shrink-0 border-t border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] [box-shadow:0_-6px_20px_rgb(18_24_29_/_0.05)]">
+      <div class="flex items-center gap-[7px] min-h-[42px] px-[14px] py-[7px] border-b border-[var(--line)] bg-[color-mix(in_oklch,_var(--surface)_82%,_var(--bg))] max-[699px]:px-[10px] max-[699px]:py-[6px] max-[699px]:min-h-[38px]">
+        <span class="font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] leading-none text-[var(--ink-3)] tracking-[0.08em] uppercase max-[699px]:hidden">Piano</span>
+        <span class="tag max-[699px]:hidden">C2 - C6</span>
         <div class="range-seg" aria-label="Keyboard range">
-          <button>Low</button>
-          <button>Mid</button>
-          <button class="active">Full</button>
+          <button class:active={pianoRange === 'low'} onclick={() => { pianoRange = 'low'; }}>Low</button>
+          <button class:active={pianoRange === 'mid'} onclick={() => { pianoRange = 'mid'; }}>Mid</button>
+          <button class:active={pianoRange === 'full'} onclick={() => { pianoRange = 'full'; }}>Full</button>
         </div>
-        <span class="piano-hint"><span class="kbd-mini">A</span>-<span class="kbd-mini">K</span> for one octave</span>
-        <div class="piano-spacer"></div>
+        <span class="text-[var(--ink-3)] text-[12px] max-[720px]:hidden max-[699px]:hidden">
+          <span class="kbd-mini">A</span>-<span class="kbd-mini">K</span> for one octave
+        </span>
+        {#if midi.supported}
+          <span
+            class="inline-flex items-center gap-[5px] h-6 px-[9px] border border-[var(--line)] rounded-full font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] tracking-[0.06em] uppercase text-[var(--ink-3)] bg-transparent shrink-0"
+            class:midi-connected={midi.connected}
+            title={midi.error ?? (midi.connected ? midi.deviceName ?? 'MIDI connected' : 'No MIDI device detected')}
+          >
+            <span class="midi-dot"></span>
+            {midi.connected ? (midi.deviceName ?? 'MIDI') : 'MIDI'}
+          </span>
+        {/if}
+        <div class="flex-1 min-w-0"></div>
         <button
-          class="btn record-toggle"
+          class="btn record-toggle max-[699px]:hidden"
           class:active={app.recordMode}
           onclick={() => { app.recordMode = !app.recordMode; }}
           title="{app.recordMode ? 'Click to switch to play-only mode' : 'Click to switch to record mode'}"
@@ -293,14 +373,17 @@
           {app.recordMode ? 'Record' : 'Play'}
         </button>
       </div>
-      <div class="key-well"></div>
-      <div class="keyboard-pad">
-        <PianoKeyboard onKeyPress={handleKeyPress} />
+      <div class="relative z-[3] h-0 pointer-events-none bg-transparent"></div>
+      <div class="pb-1">
+        <PianoKeyboard onKeyPress={handleKeyPress} range={pianoRange} />
       </div>
-      <div class="key-bed"></div>
+      <div class="h-1 border-t border-[var(--line)] bg-[var(--surface-2)]"></div>
     </section>
   </div>
 </div>
+
+<BottomTabBar />
+<ExportModal open={exportOpen} onClose={() => { exportOpen = false; }} />
 
 <style>
   .app-shell {
@@ -456,7 +539,7 @@
   }
 
   .staff-card {
-    padding: 12px 14px 14px;
+    padding: 9px 14px 10px;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--surface);
@@ -478,11 +561,17 @@
   }
 
   .staff-card.group-first {
-    padding-top: 14px;
+    padding-top: 10px;
   }
 
   .staff-card.group-last {
-    padding-bottom: 16px;
+    padding-bottom: 11px;
+  }
+
+  .staff-play-btn.active {
+    border-color: color-mix(in oklch, var(--accent) 45%, var(--line));
+    background: color-mix(in oklch, var(--accent) 10%, var(--surface));
+    color: var(--accent);
   }
 
   .staff-head {
@@ -576,6 +665,71 @@
     padding-left: 10px;
   }
 
+  .staff-connector {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 34px;
+    margin: 0;
+  }
+
+  .staff-connector::before {
+    content: "";
+    position: absolute;
+    left: 18px;
+    right: 18px;
+    top: 50%;
+    border-top: 1px dashed color-mix(in oklch, var(--line) 72%, transparent);
+  }
+
+  .staff-connector.conn-linked {
+    min-height: 20px;
+    justify-content: flex-start;
+    padding-left: 11px;
+    border-left: 3px solid color-mix(in oklch, var(--accent) 76%, transparent);
+  }
+
+  .staff-connector.conn-linked::before {
+    left: 0;
+    right: auto;
+    width: 0;
+    border-top: 0;
+  }
+
+  .staff-connector-btn {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--ink-3);
+    cursor: pointer;
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 10px;
+    line-height: 1;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .staff-connector-btn:hover {
+    border-color: color-mix(in oklch, var(--accent) 46%, var(--line));
+    color: var(--accent);
+  }
+
+  .staff-connector-btn.linked {
+    height: 20px;
+    border-color: color-mix(in oklch, var(--accent) 28%, var(--line));
+    background: color-mix(in oklch, var(--accent) 7%, var(--surface));
+    color: color-mix(in oklch, var(--accent) 72%, var(--ink-2));
+    font-size: 9px;
+  }
+
   .conn-label {
     font-size: 8px;
     font-family: "JetBrains Mono", ui-monospace, monospace;
@@ -606,6 +760,43 @@
   .piano-hint {
     color: var(--ink-3);
     font-size: 12px;
+  }
+
+  .midi-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+    background: transparent;
+    flex-shrink: 0;
+  }
+
+  .midi-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--muted);
+    opacity: 0.5;
+    flex-shrink: 0;
+  }
+
+  .midi-badge.midi-connected {
+    border-color: color-mix(in oklch, oklch(70% 0.18 145) 55%, var(--line));
+    color: oklch(65% 0.15 145);
+  }
+
+  .midi-badge.midi-connected .midi-dot {
+    background: oklch(65% 0.18 145);
+    opacity: 1;
+    box-shadow: 0 0 4px oklch(65% 0.18 145 / 0.5);
   }
 
   .record-toggle {
@@ -700,10 +891,17 @@
     box-shadow: none;
   }
 
+  @media (max-width: 1023px) {
+    .staff-stack {
+      max-width: 720px;
+    }
+  }
+
   @media (max-width: 720px) {
     .top-bar {
       gap: 7px;
       padding: 0 10px;
+      height: 48px;
     }
 
     .brand-name,
@@ -716,14 +914,45 @@
     }
 
     .staff-area {
-      padding: 10px;
+      padding: 8px 6px;
     }
 
     .staff-card {
-      padding: 10px;
+      padding: 8px;
+      border-radius: 6px;
+    }
+
+    .staff-connector {
+      min-height: 30px;
     }
 
     .staff-actions .btn-small {
+      display: none;
+    }
+  }
+
+  /* Mobile: lift piano dock above bottom tab-bar (60px + safe-area) */
+  @media (max-width: 699px) {
+    .app-shell {
+      padding-bottom: calc(60px + env(safe-area-inset-bottom));
+      height: 100dvh;
+    }
+
+    .piano-head {
+      padding: 6px 10px;
+      min-height: 38px;
+    }
+
+    .piano-head .section-label,
+    .piano-head .tag {
+      display: none;
+    }
+
+    .range-seg {
+      height: 28px;
+    }
+
+    .record-toggle {
       display: none;
     }
   }
