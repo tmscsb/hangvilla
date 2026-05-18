@@ -1,6 +1,14 @@
-import type { Sheet } from './music';
+import {
+  durationToBeats,
+  getMeasureCapacity,
+  noteToMidiInKey,
+  type Measure,
+  type Note,
+  type Sheet,
+  type Staff,
+} from './music';
 
-export type ExportFormat = 'pdf' | 'png' | 'svg';
+export type ExportFormat = 'pdf' | 'png' | 'svg' | 'midi';
 export type PaperSize = 'a4' | 'letter';
 
 const PAGE_DIMS_MM: Record<PaperSize, [number, number]> = {
@@ -10,6 +18,7 @@ const PAGE_DIMS_MM: Record<PaperSize, [number, number]> = {
 
 const EXPORT_BG = '#ffffff';
 const BRAVURA_FONT_URL = '/fonts/Bravura.woff2';
+const MIDI_TICKS_PER_QUARTER = 480;
 
 interface ExportOptions {
   format: ExportFormat;
@@ -245,8 +254,14 @@ function sanitizeFilename(s: string): string {
 }
 
 export async function exportSheet(sheet: Sheet, opts: ExportOptions): Promise<void> {
-  const svg = await buildCompositeSvg(opts);
   const base = sanitizeFilename(opts.title || sheet.title);
+
+  if (opts.format === 'midi') {
+    downloadBlob(buildMidiBlob(sheet, opts), `${base}.mid`);
+    return;
+  }
+
+  const svg = await buildCompositeSvg(opts);
 
   if (opts.format === 'svg') {
     const xml = serializeSvg(svg);
@@ -291,4 +306,222 @@ export async function exportSheet(sheet: Sheet, opts: ExportOptions): Promise<vo
   const y = margin;
   pdf.addImage(pngDataUrl, 'PNG', x, y, imgW, imgH);
   pdf.save(`${base}.pdf`);
+}
+
+type MidiNoteEvent = {
+  tick: number;
+  type: 'on' | 'off';
+  midi: number;
+  velocity: number;
+};
+
+function buildMidiBlob(sheet: Sheet, opts: ExportOptions): Blob {
+  const events = buildMidiEvents(sheet);
+  const bytes = [
+    ...asciiBytes('MThd'),
+    ...u32(6),
+    ...u16(0),
+    ...u16(1),
+    ...u16(MIDI_TICKS_PER_QUARTER),
+    ...asciiBytes('MTrk'),
+  ];
+  const track = buildMidiTrack(sheet, opts, events);
+  bytes.push(...u32(track.length), ...track);
+  return new Blob([new Uint8Array(bytes)], { type: 'audio/midi' });
+}
+
+function buildMidiTrack(sheet: Sheet, opts: ExportOptions, noteEvents: MidiNoteEvent[]): number[] {
+  const track: number[] = [];
+  let lastTick = 0;
+
+  const writeAt = (tick: number, data: number[]) => {
+    track.push(...varLen(tick - lastTick), ...data);
+    lastTick = tick;
+  };
+
+  writeAt(0, metaText(0x03, opts.title || sheet.title));
+  if (opts.composer) writeAt(0, metaText(0x01, `Composer: ${opts.composer}`));
+  writeAt(0, [0xff, 0x51, 0x03, ...u24(Math.round(60_000_000 / clampTempo(sheet.tempo)))]);
+  writeAt(0, [0xff, 0x58, 0x04, sheet.timeSignature[0], log2Denominator(sheet.timeSignature[1]), 24, 8]);
+  writeAt(0, [0xff, 0x59, 0x02, signedByte(sheet.keySignature), 0x00]);
+  writeAt(0, [0xc0, 0x00]);
+
+  const sorted = [...noteEvents].sort((a, b) => {
+    if (a.tick !== b.tick) return a.tick - b.tick;
+    if (a.type !== b.type) return a.type === 'off' ? -1 : 1;
+    return a.midi - b.midi;
+  });
+
+  for (const event of sorted) {
+    writeAt(event.tick, [
+      event.type === 'on' ? 0x90 : 0x80,
+      clampMidi(event.midi),
+      event.type === 'on' ? event.velocity : 0,
+    ]);
+  }
+
+  writeAt(lastTick, [0xff, 0x2f, 0x00]);
+  return track;
+}
+
+function buildMidiEvents(sheet: Sheet): MidiNoteEvent[] {
+  const events: MidiNoteEvent[] = [];
+  const measureCapacity = getMeasureCapacity(sheet.timeSignature);
+  let cursorBeat = 0;
+
+  for (const group of buildSequentialStaffGroups(sheet.staves)) {
+    if (!group.some(staffHasContent)) continue;
+    const durationBeat = appendStaffGroupMidiEvents(sheet, group, measureCapacity, cursorBeat, events);
+    cursorBeat += durationBeat;
+  }
+
+  return events;
+}
+
+function appendStaffGroupMidiEvents(
+  sheet: Sheet,
+  staves: Staff[],
+  measureCapacity: number,
+  startBeat: number,
+  events: MidiNoteEvent[]
+): number {
+  let durationBeat = 0;
+
+  for (const staff of staves) {
+    let beat = 0;
+    const measureOrder = buildMeasureOrder(staff.measures);
+    for (const measureIndex of measureOrder) {
+      const measure = staff.measures[measureIndex];
+      if (!measure) {
+        beat += measureCapacity;
+        continue;
+      }
+
+      const measureStartBeat = beat;
+      let measureBeats = 0;
+      let lastOnsetBeat = beat;
+      for (const note of measure.notes) {
+        const beats = durationToBeats(note.duration, note.dotted);
+        const noteBeat = note.chord ? lastOnsetBeat : beat;
+        if (!note.isRest) appendMidiNote(sheet, note, startBeat + noteBeat, beats, events);
+        if (!note.chord) {
+          lastOnsetBeat = beat;
+          measureBeats += beats;
+          beat += beats;
+        }
+      }
+      beat = measureStartBeat + Math.max(measureCapacity, measureBeats);
+    }
+    durationBeat = Math.max(durationBeat, beat);
+  }
+
+  return durationBeat;
+}
+
+function appendMidiNote(sheet: Sheet, note: Note, startBeat: number, beats: number, events: MidiNoteEvent[]): void {
+  const startTick = beatsToTicks(startBeat);
+  const durationTicks = Math.max(1, beatsToTicks(beats));
+  const midi = noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature);
+  events.push(
+    { tick: startTick, type: 'on', midi, velocity: 84 },
+    { tick: startTick + durationTicks, type: 'off', midi, velocity: 0 }
+  );
+}
+
+function buildSequentialStaffGroups(staves: Staff[]): Staff[][] {
+  const groups: Staff[][] = [];
+  const used = new Set<string>();
+
+  for (const staff of staves) {
+    if (used.has(staff.id)) continue;
+    const group = staff.groupId
+      ? staves.filter(candidate => candidate.groupId === staff.groupId)
+      : [staff];
+    group.forEach(candidate => used.add(candidate.id));
+    groups.push(group);
+  }
+
+  return groups;
+}
+
+function staffHasContent(staff: Staff): boolean {
+  return staff.measures.some(measure => measure.notes.length > 0);
+}
+
+function buildMeasureOrder(measures: Measure[]): number[] {
+  const order: number[] = [];
+  const repeatedEnds = new Set<number>();
+  let repeatStart = 0;
+
+  for (let i = 0; i < measures.length; i++) {
+    const measure = measures[i];
+    order.push(i);
+    if (measure.repeatStart) repeatStart = i;
+    if (measure.repeatEnd && !repeatedEnds.has(i)) {
+      repeatedEnds.add(i);
+      i = repeatStart - 1;
+    }
+  }
+
+  return order;
+}
+
+function beatsToTicks(beats: number): number {
+  return Math.round(beats * MIDI_TICKS_PER_QUARTER);
+}
+
+function clampTempo(tempo: number): number {
+  return Math.max(20, Math.min(300, Number.isFinite(tempo) ? tempo : 120));
+}
+
+function clampMidi(midi: number): number {
+  return Math.max(0, Math.min(127, Math.round(midi)));
+}
+
+function log2Denominator(denominator: number): number {
+  return Math.max(0, Math.round(Math.log2(denominator)));
+}
+
+function signedByte(value: number): number {
+  return value < 0 ? 0x100 + value : value;
+}
+
+function asciiBytes(value: string): number[] {
+  return [...value].map(char => char.charCodeAt(0) & 0xff);
+}
+
+function textBytes(value: string): number[] {
+  return [...new TextEncoder().encode(value)];
+}
+
+function metaText(type: number, value: string): number[] {
+  const bytes = textBytes(value);
+  return [0xff, type, ...varLen(bytes.length), ...bytes];
+}
+
+function u16(value: number): number[] {
+  return [(value >> 8) & 0xff, value & 0xff];
+}
+
+function u24(value: number): number[] {
+  return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+}
+
+function u32(value: number): number[] {
+  return [(value >> 24) & 0xff, (value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+}
+
+function varLen(value: number): number[] {
+  let buffer = value & 0x7f;
+  const bytes: number[] = [];
+  while ((value >>= 7) > 0) {
+    buffer <<= 8;
+    buffer |= ((value & 0x7f) | 0x80);
+  }
+  while (true) {
+    bytes.push(buffer & 0xff);
+    if (buffer & 0x80) buffer >>= 8;
+    else break;
+  }
+  return bytes;
 }

@@ -4,6 +4,7 @@ import {
   getMeasureCapacity, durationToBeats, measureUsedBeats, BEAT_EPS,
   getChordRange, noteToMidiInKey, midiToNoteInKey, normalizeChordFlags,
 } from '$lib/music';
+import type { ImageOmrDebug } from '$lib/image-omr';
 
 const STORAGE_KEY = 'hangvilla-v1';
 const SEGMENT_CLIPBOARD_KIND = 'hangvilla.segment';
@@ -71,6 +72,9 @@ class AppState {
   hoveredMidi = $state<number | null>(null);
   sidebarOpen = $state(false);
   recordMode = $state(false);
+  traceImageUrl = $state<string>('');
+  traceDebug = $state<ImageOmrDebug | null>(null);
+  traceOpen = $state(false);
   segmentClipboard = $state<Measure[] | null>(null);
   undoHistory = $state<HistorySnapshot[]>([]);
   redoHistory = $state<HistorySnapshot[]>([]);
@@ -111,6 +115,16 @@ class AppState {
   setRecordMode(enabled: boolean): void {
     this.recordMode = enabled;
     this.recordLast = null;
+  }
+
+  setTraceImage(url: string, debug: ImageOmrDebug | null): void {
+    this.traceImageUrl = url;
+    this.traceDebug = debug;
+    this.traceOpen = !!url && !!debug;
+  }
+
+  closeTraceImage(): void {
+    this.traceOpen = false;
   }
 
   private cloneSheets(sheets: Sheet[]): Sheet[] {
@@ -606,7 +620,7 @@ class AppState {
     name: NoteName,
     accidental: Accidental,
     octave: number,
-    options: { replaceSelection?: boolean; insertBeforeSelection?: boolean } = {}
+    options: { replaceSelection?: boolean; insertBeforeSelection?: boolean; isRest?: boolean } = {}
   ): AddedNoteResult {
     return this.withHistory(() => {
       const replaceSelection = options.replaceSelection ?? true;
@@ -621,7 +635,7 @@ class AppState {
         octave,
         duration: this.selectedDuration,
         dotted: this.isDotted,
-        isRest: this.isRest,
+        isRest: options.isRest ?? this.isRest,
       };
       const targetMeasureId = this.activeStaffId === staffId ? this.selectedMeasureId : null;
       const insertBeforeNoteId = options.insertBeforeSelection && this.activeStaffId === staffId && this.selectedNoteId
@@ -643,16 +657,29 @@ class AppState {
             const newMeasure = { id: genId(), notes: [note] };
             measures.push(newMeasure);
             addedMeasureId = newMeasure.id;
-          } else if (measureUsedBeats(target.notes) + need <= cap + BEAT_EPS) {
-            const insertIndex = insertBeforeNoteId ? target.notes.findIndex(n => n.id === insertBeforeNoteId) : -1;
-            const notes = [...target.notes];
-            notes.splice(insertIndex >= 0 ? insertIndex : notes.length, 0, note);
-            measures[measureIndex] = { ...target, notes };
-            addedMeasureId = target.id;
           } else {
-            const newMeasure = { id: genId(), notes: [note] };
-            measures.splice(measureIndex + 1, 0, newMeasure);
-            addedMeasureId = newMeasure.id;
+            const insertIndex = insertBeforeNoteId ? target.notes.findIndex(n => n.id === insertBeforeNoteId) : -1;
+            if (insertIndex >= 0) {
+              const notes = [...target.notes];
+              notes.splice(insertIndex, 0, note);
+              measures[measureIndex] = { ...target, notes: normalizeChordFlags(notes) };
+              const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap);
+              if (!reflow) return staff;
+              const addedMeasure = reflow.measures.find(measure => measure.notes.some(n => n.id === note.id));
+              addedMeasureId = addedMeasure?.id ?? null;
+              return { ...staff, measures: reflow.measures };
+            }
+
+            if (measureUsedBeats(target.notes) + need <= cap + BEAT_EPS) {
+              const notes = [...target.notes];
+              notes.push(note);
+              measures[measureIndex] = { ...target, notes };
+              addedMeasureId = target.id;
+            } else {
+              const newMeasure = { id: genId(), notes: [note] };
+              measures.splice(measureIndex + 1, 0, newMeasure);
+              addedMeasureId = newMeasure.id;
+            }
           }
           return { ...staff, measures };
         });
@@ -665,6 +692,23 @@ class AppState {
       this.selectedMeasureExplicit = false;
       return { noteId: note.id, measureId: addedMeasureId };
     });
+  }
+
+  addRest(staffId: string | null = this.activeStaffId, options: { insertBeforeSelection?: boolean } = {}): AddedNoteResult {
+    const targetStaffId = staffId ?? this.currentSheet.staves[0]?.id ?? null;
+    if (!targetStaffId) return null;
+    const added = this.addNote(targetStaffId, 'C', '', 4, {
+      replaceSelection: false,
+      insertBeforeSelection: options.insertBeforeSelection ?? !!this.selectedNoteId,
+      isRest: true,
+    });
+    this.isRest = true;
+    if (added) {
+      this.selectedNoteId = added.noteId;
+      this.selectedMeasureId = added.measureId;
+      this.selectedMeasureExplicit = false;
+    }
+    return added;
   }
 
   addNoteByMidi(staffId: string, midi: number, options: { replaceSelection?: boolean; insertBeforeSelection?: boolean } = {}): AddedNoteResult {
@@ -1065,6 +1109,37 @@ class AppState {
     });
   }
 
+  replaceStaffMeasures(staffId: string, measures: Measure[]): boolean {
+    const nextMeasures = measures.length
+      ? measures.map(measure => ({
+          ...measure,
+          id: measure.id || genId(),
+          notes: normalizeChordFlags(measure.notes.map(note => ({ ...note, id: note.id || genId() }))),
+        }))
+      : [createEmptyMeasure()];
+    let replaced = false;
+
+    this.mutCurrent(sheet => {
+      if (!sheet.staves.some(staff => staff.id === staffId)) return sheet;
+      replaced = true;
+      return {
+        ...sheet,
+        staves: sheet.staves.map(staff => staff.id === staffId
+          ? { ...staff, measures: nextMeasures }
+          : staff)
+      };
+    });
+
+    if (replaced) {
+      this.activeStaffId = staffId;
+      this.selectedMeasureId = nextMeasures[nextMeasures.length - 1]?.id ?? null;
+      this.selectedNoteId = null;
+      this.selectedMeasureExplicit = false;
+    }
+
+    return replaced;
+  }
+
   exportSheet(id: string): string {
     return JSON.stringify(this.sheets.find(s => s.id === id), null, 2);
   }
@@ -1076,6 +1151,17 @@ class AppState {
       this.mut(s => [...s, sheet]);
       this.currentSheetId = sheet.id;
     } catch { /* ignore */ }
+  }
+
+  importSheetObject(sheet: Sheet): void {
+    const imported: Sheet = JSON.parse(JSON.stringify(sheet));
+    imported.id = genId();
+    this.mut(s => [...s, imported]);
+    this.currentSheetId = imported.id;
+    this.activeStaffId = imported.staves[0]?.id ?? null;
+    this.selectedMeasureId = null;
+    this.selectedNoteId = null;
+    this.selectedMeasureExplicit = false;
   }
 
   replaceCurrentSheet(sheet: Sheet): void {

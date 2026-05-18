@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
   import { getShareUrl } from '$lib/sheet-url';
+  import { importImageFile } from '$lib/image-omr';
   import type { Sheet } from '$lib/music';
   import Copy from '@lucide/svelte/icons/copy';
   import Download from '@lucide/svelte/icons/download';
@@ -16,6 +17,10 @@
   let editTitle = $state('');
   let showImport = $state(false);
   let importText = $state('');
+  let imageImportStatus = $state('');
+  let imageImportBusy = $state(false);
+  let imageDebugUrl = $state('');
+  let imageDebugJsonUrl = $state('');
   let copiedSheetId = $state<string | null>(null);
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -79,6 +84,32 @@
     const r = new FileReader();
     r.onload = () => { if (typeof r.result === 'string') app.importSheet(r.result); };
     r.readAsText(file);
+  }
+
+  async function handleImageImport(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file || imageImportBusy) return;
+
+    imageImportBusy = true;
+    imageImportStatus = 'Reading scan...';
+    if (imageDebugUrl) URL.revokeObjectURL(imageDebugUrl);
+    if (imageDebugJsonUrl) URL.revokeObjectURL(imageDebugJsonUrl);
+    imageDebugUrl = '';
+    imageDebugJsonUrl = '';
+    try {
+      const result = await importImageFile(file);
+      const warnings = result.stats.warnings.length ? ` ${result.stats.warnings[0]}` : '';
+      imageImportStatus = `Trace ready. ${result.stats.stavesDetected} image staves detected.${warnings}`;
+      imageDebugUrl = result.debugOverlayUrl ?? '';
+      imageDebugJsonUrl = URL.createObjectURL(new Blob([JSON.stringify(result.debug, null, 2)], { type: 'application/json' }));
+      if (result.sourceImageUrl) app.setTraceImage(result.sourceImageUrl, result.debug);
+    } catch (error) {
+      imageImportStatus = error instanceof Error ? error.message : 'Image import failed.';
+    } finally {
+      imageImportBusy = false;
+      input.value = '';
+    }
   }
 </script>
 
@@ -207,6 +238,31 @@
           <input type="file" accept=".json" style="display: none;" onchange={handleFileImport}/>
         </label>
       </div>
+      <label
+        class="btn btn-small btn-ghost image-import"
+        class:disabled={imageImportBusy}
+        title="Import clean sheet image"
+        aria-label="Import clean sheet image"
+      >
+        <FileUp size={13} strokeWidth={1.8} />
+        {imageImportBusy ? 'Reading scan' : 'Open trace image'}
+        <input type="file" accept="image/png,image/jpeg,image/webp,image/bmp" style="display: none;" onchange={handleImageImport} disabled={imageImportBusy}/>
+      </label>
+      {#if imageImportStatus}
+        <p class="import-status">{imageImportStatus}</p>
+      {/if}
+      {#if imageDebugUrl || (app.traceImageUrl && app.traceDebug)}
+        <div class="debug-links">
+          {#if imageDebugUrl}
+            <a href={imageDebugUrl} target="_blank" rel="noreferrer">Open overlay</a>
+            <a href={imageDebugUrl} download="omr-detection-overlay.png">Download overlay</a>
+          {/if}
+          <button type="button" onclick={() => { app.traceOpen = true; }}>Reopen trace</button>
+          {#if imageDebugJsonUrl}
+            <a href={imageDebugJsonUrl} download="omr-detection-data.json">Download data</a>
+          {/if}
+        </div>
+      {/if}
     {/if}
   </div>
 </aside>
@@ -444,6 +500,54 @@
   .sheet-import-btn,
   .sheet-import-toggle {
     flex: 1;
+  }
+
+  .image-import {
+    display: flex;
+    width: 100%;
+    margin-top: 7px;
+  }
+
+  .image-import.disabled {
+    opacity: 0.6;
+    pointer-events: none;
+  }
+
+  .import-status {
+    margin: 7px 0 0;
+    color: var(--ink-3);
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    font-size: 11px;
+    line-height: 1.35;
+  }
+
+  .debug-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    margin-top: 6px;
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    font-size: 11px;
+    line-height: 1.25;
+  }
+
+  .debug-links a {
+    color: var(--accent);
+    text-decoration: none;
+  }
+
+  .debug-links button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    cursor: pointer;
+    font: inherit;
+  }
+
+  .debug-links a:hover,
+  .debug-links button:hover {
+    text-decoration: underline;
   }
 
   .sheet-file input {

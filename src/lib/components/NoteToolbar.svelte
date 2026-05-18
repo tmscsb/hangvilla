@@ -272,9 +272,9 @@
       <button
         class="icon-btn flex-row gap-1.25 px-3.5 py-1 min-w-[unset]"
         class:active={app.isRest}
-        onclick={() => { app.isRest = !app.isRest; }}
-        title="Rest mode"
-        aria-label="Toggle rest"
+        onclick={() => app.addRest()}
+        title="Add rest"
+        aria-label="Add rest"
         aria-pressed={app.isRest}
       >
         <svg width="11" height="18" viewBox="0 0 14 22" fill="none" aria-hidden="true" style="display:block">

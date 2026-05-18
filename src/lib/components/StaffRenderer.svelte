@@ -485,6 +485,7 @@
       {@const nx = noteX(measure, ni, mLeft, firstM)}
       {@const step = noteToStaffStep(note.noteName, note.octave, staff.clef)}
       {@const noteYv = nY(step)}
+      {@const hitY = note.isRest ? nY(4) : noteYv}
       {@const beamStem = beamLayout.stems.get(note.id)}
       {@const stemUp = beamStem?.stemUp ?? up(step)}
       {@const sel = app.selectedNoteId === note.id}
@@ -497,7 +498,7 @@
         onclick={(e) => { e.stopPropagation(); onNoteClick?.(staff.id, measure.id, note.id); }}
         onkeydown={(e) => handleNoteKeydown(e, measure.id, note.id)}
         style="cursor: pointer;"
-        aria-label="{note.noteName}{note.accidental}{note.octave}"
+        aria-label={note.isRest ? 'Rest' : `${note.noteName}${note.accidental}${note.octave}`}
         class:playing={playing && !sel}
       >
         {#if note.isRest}
@@ -580,7 +581,7 @@
         {/if}
 
         <!-- Invisible hit area (larger for better touch) -->
-        <rect x={nx-16} y={noteYv-19} width={32} height={38} fill="transparent" class="note-hit"/>
+        <rect x={nx-16} y={hitY-19} width={32} height={38} fill="transparent" class="note-hit"/>
       </g>
     {/each}
 

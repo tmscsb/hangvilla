@@ -177,9 +177,9 @@
       <button
         class="btb-wide-btn"
         class:btb-wide-btn--active={app.isRest}
-        onclick={() => { app.isRest = !app.isRest; }}
+        onclick={() => app.addRest()}
         aria-pressed={app.isRest}
-        aria-label="Toggle rest"
+        aria-label="Add rest"
       >
         <span class="leading-none shrink-0" style="font-family:Georgia,serif;font-size:20px;">𝄺</span>
         <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[13px] font-bold">Rest</span>

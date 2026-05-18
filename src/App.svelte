@@ -10,6 +10,7 @@
   import PianoKeyboard from '$lib/components/PianoKeyboard.svelte';
   import BottomTabBar from '$lib/components/BottomTabBar.svelte';
   import ExportModal from '$lib/components/ExportModal.svelte';
+  import TraceImageOverlay from '$lib/components/TraceImageOverlay.svelte';
   import { midi } from '$lib/midi.svelte';
   import { getShareUrl, loadSheetFromUrl, saveSheetToLocalStorage } from '$lib/sheet-url';
   import Menu from '@lucide/svelte/icons/menu';
@@ -118,7 +119,7 @@
       case '4': app.setSelectedDuration('8'); break;
       case '5': app.setSelectedDuration('16'); break;
       case '.': case 'd': case 'D': app.toggleDotted(); break;
-      case 'r': case 'R': app.isRest = !app.isRest; break;
+      case 'r': case 'R': app.addRest(); break;
       case 'c': case 'C': app.chordMode = !app.chordMode; break;
       case 'x': case 'X': app.replaceMode = !app.replaceMode; break;
       case '?': shortcutsOpen = true; break;
@@ -469,6 +470,7 @@
 
 <BottomTabBar />
 <ExportModal open={exportOpen} onClose={() => { exportOpen = false; }} />
+<TraceImageOverlay />
 
 {#if shortcutsOpen}
   <button
@@ -504,7 +506,7 @@
           <div><span><kbd>4</kbd></span><span>Eighth note</span></div>
           <div><span><kbd>5</kbd></span><span>Sixteenth note</span></div>
           <div><span><kbd>.</kbd><kbd>D</kbd></span><span>Toggle dotted</span></div>
-          <div><span><kbd>R</kbd></span><span>Toggle rest</span></div>
+          <div><span><kbd>R</kbd></span><span>Add rest</span></div>
         </div>
       </section>
 
