@@ -82,7 +82,9 @@ function toBase64Url(buf: Uint8Array): string {
 
 function fromBase64Url(s: string): Uint8Array {
   const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
-  const pad = '==='.slice((b64.length % 4) || 4);
+  const remainder = b64.length % 4;
+  if (remainder === 1) throw new Error('Invalid base64url length');
+  const pad = remainder === 0 ? '' : '='.repeat(4 - remainder);
   const bin = atob(b64 + pad);
   return Uint8Array.from(bin, c => c.charCodeAt(0));
 }
