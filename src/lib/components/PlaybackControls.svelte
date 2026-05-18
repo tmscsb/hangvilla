@@ -1,6 +1,6 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
-  import { playMidi } from '$lib/audio';
+  import { audioNow, ensureAudioReady, playMidiAt, stopAllMidi } from '$lib/audio';
   import { noteToMidi, durationToBeats, getMeasureCapacity } from '$lib/music';
   import type { Measure, Note, Staff } from '$lib/music';
 
@@ -27,6 +27,9 @@
     const staffIds = new Set(app.resolvePlaybackStaffIds());
     const events = buildPlaybackEvents(sheet.staves.filter(staff => staffIds.has(staff.id)), secPerBeat);
     if (!events.length) return;
+    const ready = await ensureAudioReady();
+    if (!ready) return;
+
     const playbackEndSec = events.reduce(
       (end, event) => Math.max(end, event.offsetSec + Math.max(...event.notes.map(note => note.durationSec))),
       0
@@ -34,40 +37,49 @@
 
     app.isPlaying = true;
     let stopped = false;
-    stopRef = () => { stopped = true; };
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    stopRef = () => {
+      stopped = true;
+      timers.forEach(clearTimeout);
+      stopAllMidi();
+      app.playingNoteId = null;
+      app.playingNoteIds = [];
+    };
 
-    let lastOffset = 0;
+    const startAt = audioNow() + 0.06;
     for (const event of events) {
-      if (stopped) break;
-      await new Promise<void>(res => {
-        const t = setTimeout(res, Math.max(0, event.offsetSec - lastOffset) * 1000);
-        const prev = stopRef;
-        stopRef = () => { clearTimeout(t); res(); prev?.(); };
-      });
-      if (stopped) break;
-      app.playingNoteIds = event.notes.map(({ note }) => note.id);
-      app.playingNoteId = app.playingNoteIds[0] ?? null;
-      for (const { note, durationSec } of event.notes) {
-        playMidi(noteToMidi(note.noteName, note.accidental, note.octave), durationSec * 0.9);
+      const highlightTimer = setTimeout(() => {
+        if (stopped) return;
+        app.playingNoteIds = event.notes.map(({ note }) => note.id);
+        app.playingNoteId = app.playingNoteIds[0] ?? null;
+      }, event.offsetSec * 1000);
+      timers.push(highlightTimer);
+
+      for (let i = 0; i < event.notes.length; i++) {
+        const { note, durationSec } = event.notes[i];
+        const gate = playbackGate(durationSec);
+        const velocity = eventVelocity(event.offsetBeat, i, getMeasureCapacity(sheet.timeSignature));
+        playMidiAt(
+          noteToMidi(note.noteName, note.accidental, note.octave),
+          gate,
+          startAt + event.offsetSec,
+          velocity
+        );
       }
-      lastOffset = event.offsetSec;
     }
 
-    if (!stopped) {
-      await new Promise<void>(res => {
-        const t = setTimeout(res, Math.max(0, playbackEndSec - lastOffset) * 1000);
-        const prev = stopRef;
-        stopRef = () => { clearTimeout(t); res(); prev?.(); };
-      });
-    }
-
-    app.isPlaying = false;
-    app.playingNoteId = null;
-    app.playingNoteIds = [];
-    stopRef = null;
+    const endTimer = setTimeout(() => {
+      if (stopped) return;
+      app.isPlaying = false;
+      app.playingNoteId = null;
+      app.playingNoteIds = [];
+      stopRef = null;
+    }, (playbackEndSec + 0.08) * 1000);
+    timers.push(endTimer);
   }
 
   function buildPlaybackEvents(staves: Staff[], secPerBeat: number): Array<{
+    offsetBeat: number;
     offsetSec: number;
     notes: Array<{ note: Note; durationSec: number }>;
   }> {
@@ -84,23 +96,43 @@
           continue;
         }
         let measureBeats = 0;
+        const measureStartBeat = beat;
+        let lastOnsetBeat = beat;
         for (const note of measure.notes) {
           const beats = durationToBeats(note.duration, note.dotted);
+          const noteBeat = note.chord ? lastOnsetBeat : beat;
           if (!note.isRest) {
-            const offset = Math.round(beat * 1000) / 1000;
+            const offset = Math.round(noteBeat * 1000) / 1000;
             const notes = byOffset.get(offset) ?? [];
             notes.push({ note, durationSec: beats * secPerBeat });
             byOffset.set(offset, notes);
           }
-          measureBeats += beats;
+          if (!note.chord) {
+            lastOnsetBeat = beat;
+            measureBeats += beats;
+            beat += beats;
+          }
         }
-        beat += Math.max(measureCapacity, measureBeats);
+        beat = measureStartBeat + Math.max(measureCapacity, measureBeats);
       }
     }
 
     return [...byOffset.entries()]
       .sort(([a], [b]) => a - b)
-      .map(([offsetBeat, notes]) => ({ offsetSec: offsetBeat * secPerBeat, notes }));
+      .map(([offsetBeat, notes]) => ({ offsetBeat, offsetSec: offsetBeat * secPerBeat, notes }));
+  }
+
+  function playbackGate(durationSec: number): number {
+    if (durationSec <= 0.08) return durationSec * 0.9;
+    return Math.max(0.03, durationSec - Math.min(0.035, durationSec * 0.08));
+  }
+
+  function eventVelocity(offsetBeat: number, chordIndex: number, measureCapacity: number): number {
+    const inMeasure = ((offsetBeat % measureCapacity) + measureCapacity) % measureCapacity;
+    const onBeat = Math.abs(inMeasure - Math.round(inMeasure)) < 0.001;
+    const downbeat = inMeasure < 0.001;
+    const base = downbeat ? 0.84 : onBeat ? 0.76 : 0.68;
+    return Math.max(0.52, base - chordIndex * 0.03);
   }
 
   function buildMeasureOrder(measures: Measure[]): number[] {

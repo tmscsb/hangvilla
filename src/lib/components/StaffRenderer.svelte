@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { Staff, Sheet, Measure } from '$lib/music';
-  import { noteToStaffStep, durationToBeats, getMeasureCapacity, midiToNote } from '$lib/music';
+  import type { Staff, Sheet, Measure, Note } from '$lib/music';
+  import { noteToStaffStep, durationToBeats, getMeasureCapacity, midiToNote, getBeamGroupBeats, BEAT_EPS, getNoteOnsetBeats, getChordRange, measureUsedBeats } from '$lib/music';
   import { app } from '$lib/state.svelte';
 
   interface Props {
@@ -87,9 +87,7 @@
   });
 
   function noteX(measure: Measure, ni: number, mLeft: number, firstM: boolean): number {
-    let beats = 0;
-    for (let i = 0; i < ni; i++) beats += durationToBeats(measure.notes[i].duration, measure.notes[i].dotted);
-    return mLeft + noteOffset(measure, firstM) + beats * BW + BW * 0.15;
+    return mLeft + noteOffset(measure, firstM) + getNoteOnsetBeats(measure.notes, ni) * BW + BW * 0.15;
   }
 
   function repeatStartX(mLeft: number, firstM: boolean): number {
@@ -149,9 +147,142 @@
     const measure = staff.measures[staff.measures.length - 1];
     if (!measure) return false;
     const cap = getMeasureCapacity(sheet.timeSignature);
-    const used = measure.notes.reduce((a, n) => a + durationToBeats(n.duration, n.dotted), 0);
+    const used = measureUsedBeats(measure.notes);
     const need = durationToBeats(app.selectedDuration, app.isDotted);
     return used > 0 && used + need > cap + 0.001;
+  }
+
+  type BeamStem = {
+    stemUp: boolean;
+    stemX: number;
+    stemEndY: number;
+    beamed: boolean;
+  };
+
+  type BeamGroup = {
+    noteIds: string[];
+    x1: number;
+    x2: number;
+    y: number;
+    secondary: Array<{ x1: number; x2: number; y: number }>;
+    hooks: Array<{ x1: number; x2: number; y: number }>;
+  };
+
+  function beamable(note: Note): note is Note & { duration: '8' | '16' } {
+    return !note.chord && !note.isRest && !note.dotted && (note.duration === '8' || note.duration === '16');
+  }
+
+  function beamSlot(startBeat: number): number {
+    const groupBeats = getBeamGroupBeats(sheet.timeSignature);
+    return Math.floor((startBeat + BEAT_EPS) / groupBeats);
+  }
+
+  function staysInBeamSlot(startBeat: number, beats: number): boolean {
+    const groupBeats = getBeamGroupBeats(sheet.timeSignature);
+    const slotStart = beamSlot(startBeat) * groupBeats;
+    return startBeat + beats <= slotStart + groupBeats + BEAT_EPS;
+  }
+
+  function buildBeamLayout(measure: Measure, mLeft: number, firstM: boolean): { groups: BeamGroup[]; stems: Map<string, BeamStem> } {
+    const groups: BeamGroup[] = [];
+    const stems = new Map<string, BeamStem>();
+    let current: Array<{ note: Note & { duration: '8' | '16' }; index: number }> = [];
+    let currentSlot: number | null = null;
+    let beat = 0;
+
+    function flush() {
+      if (current.length < 2) {
+        current = [];
+        currentSlot = null;
+        return;
+      }
+
+      const avgStep = current.reduce((sum, item) => sum + noteToStaffStep(item.note.noteName, item.note.octave, staff.clef), 0) / current.length;
+      const stemUp = avgStep < 4;
+      const prepared = current.map((item) => {
+        const x = noteX(measure, item.index, mLeft, firstM);
+        const step = noteToStaffStep(item.note.noteName, item.note.octave, staff.clef);
+        const y = nY(step);
+        return {
+          item,
+          x,
+          y,
+          stemX: stemUp ? x + NRX - 1 : x - NRX + 1,
+        };
+      });
+      const beamY = stemUp
+        ? Math.min(...prepared.map(n => n.y - SL))
+        : Math.max(...prepared.map(n => n.y + SL));
+      const secondY = beamY + (stemUp ? 6 : -6);
+
+      const noteIds = prepared.map(n => n.item.note.id);
+      for (const n of prepared) {
+        const range = getChordRange(measure.notes, n.item.index);
+        for (let i = range.start; i <= range.end; i++) {
+          const chordNote = measure.notes[i];
+          const x = noteX(measure, i, mLeft, firstM);
+          stems.set(chordNote.id, {
+            stemUp,
+            stemX: stemUp ? x + NRX - 1 : x - NRX + 1,
+            stemEndY: beamY,
+            beamed: true,
+          });
+        }
+      }
+
+      const secondary: BeamGroup['secondary'] = [];
+      const hooks: BeamGroup['hooks'] = [];
+      let runStart = -1;
+      for (let i = 0; i <= prepared.length; i++) {
+        const is16 = i < prepared.length && prepared[i].item.note.duration === '16';
+        if (is16 && runStart < 0) runStart = i;
+        if ((!is16 || i === prepared.length) && runStart >= 0) {
+          const runEnd = i - 1;
+          if (runEnd > runStart) {
+            secondary.push({ x1: prepared[runStart].stemX, x2: prepared[runEnd].stemX, y: secondY });
+          } else {
+            const hook = compact ? 7 : 9;
+            const only = prepared[runStart];
+            if (runStart === 0 && prepared[runStart + 1]) {
+              hooks.push({ x1: only.stemX, x2: only.stemX + hook, y: secondY });
+            } else {
+              hooks.push({ x1: only.stemX - hook, x2: only.stemX, y: secondY });
+            }
+          }
+          runStart = -1;
+        }
+      }
+
+      groups.push({
+        noteIds,
+        x1: prepared[0].stemX,
+        x2: prepared[prepared.length - 1].stemX,
+        y: beamY,
+        secondary,
+        hooks,
+      });
+      current = [];
+      currentSlot = null;
+    }
+
+    measure.notes.forEach((note, index) => {
+      if (note.chord) return;
+      const beats = durationToBeats(note.duration, note.dotted);
+      if (!beamable(note) || !staysInBeamSlot(beat, beats)) {
+        flush();
+        beat += beats;
+        return;
+      }
+
+      const slot = beamSlot(beat);
+      if (currentSlot !== null && currentSlot !== slot) flush();
+      currentSlot = slot;
+      current.push({ note, index });
+      beat += beats;
+    });
+    flush();
+
+    return { groups, stems };
   }
 </script>
 
@@ -273,11 +404,13 @@
     />
 
     <!-- Notes -->
+    {@const beamLayout = buildBeamLayout(measure, mLeft, firstM)}
     {#each measure.notes as note, ni}
       {@const nx = noteX(measure, ni, mLeft, firstM)}
       {@const step = noteToStaffStep(note.noteName, note.octave, staff.clef)}
       {@const noteYv = nY(step)}
-      {@const stemUp = up(step)}
+      {@const beamStem = beamLayout.stems.get(note.id)}
+      {@const stemUp = beamStem?.stemUp ?? up(step)}
       {@const sel = app.selectedNoteId === note.id}
       {@const playing = app.playingNoteId === note.id || app.playingNoteIds.includes(note.id)}
       {@const col = (sel || playing) ? 'var(--accent)' : 'var(--ink)'}
@@ -336,12 +469,12 @@
 
           <!-- Stem -->
           {#if note.duration !== '1'}
-            {@const sx = stemUp ? nx + NRX - 1 : nx - NRX + 1}
-            {@const sy2 = stemUp ? noteYv - SL : noteYv + SL}
+            {@const sx = beamStem?.stemX ?? (stemUp ? nx + NRX - 1 : nx - NRX + 1)}
+            {@const sy2 = beamStem?.stemEndY ?? (stemUp ? noteYv - SL : noteYv + SL)}
             <line x1={sx} y1={noteYv} x2={sx} y2={sy2} stroke={col} stroke-width={STEM_W}/>
 
             <!-- Flag(s) -->
-            {#if note.duration === '8' || note.duration === '16'}
+            {#if (note.duration === '8' || note.duration === '16') && !beamStem?.beamed}
               {#if stemUp}
                 <path d={`M ${sx} ${sy2} C ${sx+13} ${sy2+9} ${sx+11} ${sy2+20} ${sx} ${sy2+24}`}
                   fill="none" stroke={col} stroke-width="1.4" stroke-linecap="round"/>
@@ -369,6 +502,22 @@
         <!-- Invisible hit area (larger for better touch) -->
         <rect x={nx-16} y={noteYv-19} width={32} height={38} fill="transparent" class="note-hit"/>
       </g>
+    {/each}
+
+    <!-- Beams: eighth notes get one beam, sixteenth-note runs get second beam/hooks inside each beat group. -->
+    {#each beamLayout.groups as beam}
+      {@const beamActive = beam.noteIds.some(id => app.selectedNoteId === id || app.playingNoteId === id || app.playingNoteIds.includes(id))}
+      {@const beamCol = beamActive ? 'var(--accent)' : 'var(--ink)'}
+      <line x1={beam.x1} y1={beam.y} x2={beam.x2} y2={beam.y}
+        stroke={beamCol} stroke-width={compact ? 3.2 : 4.2} stroke-linecap="butt"/>
+      {#each beam.secondary as seg}
+        <line x1={seg.x1} y1={seg.y} x2={seg.x2} y2={seg.y}
+          stroke={beamCol} stroke-width={compact ? 2.6 : 3.4} stroke-linecap="butt"/>
+      {/each}
+      {#each beam.hooks as hook}
+        <line x1={hook.x1} y1={hook.y} x2={hook.x2} y2={hook.y}
+          stroke={beamCol} stroke-width={compact ? 2.6 : 3.4} stroke-linecap="butt"/>
+      {/each}
     {/each}
 
     {#if measure.repeatEnd}

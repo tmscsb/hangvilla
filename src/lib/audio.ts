@@ -37,7 +37,26 @@ function midiToNote(midi: number): string {
 export function playMidi(midi: number, duration = 1.0): void {
   Tone.start();
   if (!sampler?.loaded) return;
-  sampler.triggerAttackRelease(midiToNote(midi), duration);
+  sampler.triggerAttackRelease(midiToNote(midi), Math.max(0.03, duration), undefined, 0.76);
+}
+
+export async function ensureAudioReady(): Promise<boolean> {
+  await initSampler();
+  await Tone.start();
+  return !!sampler?.loaded;
+}
+
+export function audioNow(): number {
+  return Tone.now();
+}
+
+export function playMidiAt(midi: number, durationSec: number, timeSec: number, velocity = 0.74): void {
+  if (!sampler?.loaded) return;
+  sampler.triggerAttackRelease(midiToNote(midi), Math.max(0.03, durationSec), timeSec, velocity);
+}
+
+export function stopAllMidi(): void {
+  sampler?.releaseAll();
 }
 
 export async function playSequence(

@@ -8,6 +8,7 @@
   import Circle from '@lucide/svelte/icons/circle';
   import Play from '@lucide/svelte/icons/play';
   import Replace from '@lucide/svelte/icons/replace';
+  import Combine from '@lucide/svelte/icons/combine';
 
   // Which bottom-sheet is currently open: null | 'notes' | 'settings'
   let openSheet = $state<null | 'notes' | 'settings'>(null);
@@ -144,6 +145,18 @@
       >
         <span class="leading-none shrink-0" style="font-family:Georgia,serif;font-size:20px;">𝄺</span>
         <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[13px] font-bold">Rest</span>
+      </button>
+
+      <button
+        class="btb-wide-btn"
+        class:btb-wide-btn--active={app.chordMode}
+        onclick={() => { app.chordMode = !app.chordMode; }}
+        aria-pressed={app.chordMode}
+        aria-label="Toggle chord mode"
+        aria-keyshortcuts="C"
+      >
+        <Combine size={16} strokeWidth={2} />
+        <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[13px] font-bold">Chord</span>
       </button>
     </div>
 

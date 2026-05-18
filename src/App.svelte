@@ -60,6 +60,10 @@
     if (!app.recordMode) return;
     const target = staves.find(s => s.id === app.activeStaffId) ?? staves[0];
     if (!target) return;
+    if (app.chordMode && app.selectedNoteId && !app.replaceMode) {
+      app.addChordNoteByMidi(target.id, midi);
+      return;
+    }
     app.addNoteByMidi(target.id, midi, { replaceSelection: app.replaceMode });
   }
 
@@ -81,6 +85,7 @@
       case '5': app.selectedDuration = '16'; break;
       case 'd': case 'D': app.isDotted = !app.isDotted; break;
       case 'r': case 'R': app.isRest = !app.isRest; break;
+      case 'c': case 'C': app.chordMode = !app.chordMode; break;
       case 'x': case 'X': app.replaceMode = !app.replaceMode; break;
     }
   }

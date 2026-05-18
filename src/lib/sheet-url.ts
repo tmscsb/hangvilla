@@ -2,7 +2,7 @@ import type { Sheet, Staff, Note, Measure, Clef, Duration } from './music';
 import { genId, midiToNote, noteToMidi, getMeasureCapacity, durationToBeats } from './music';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
-const VERSION = 3;
+const VERSION = 4;
 
 // 12 bits per note:
 //   bit11    : isRest
@@ -56,6 +56,21 @@ function unpackNotes(buf: Uint8Array, count: number): Note[] {
     }
   }
   return notes;
+}
+
+function packChordFlags(notes: Note[]): Uint8Array {
+  const buf = new Uint8Array(Math.ceil(notes.length / 8));
+  for (let i = 0; i < notes.length; i++) {
+    if (notes[i].chord) buf[i >> 3] |= 1 << (i & 7);
+  }
+  return buf;
+}
+
+function applyChordFlags(notes: Note[], flags: Uint8Array): Note[] {
+  return notes.map((note, i) => {
+    if (i === 0 || note.isRest || notes[i - 1]?.isRest) return note;
+    return (flags[i >> 3] & (1 << (i & 7))) ? { ...note, chord: true } : note;
+  });
 }
 
 function toBase64Url(buf: Uint8Array): string {
@@ -114,6 +129,7 @@ export function encodeSheet(sheet: Sheet): string {
     sheet.staves.map(s => s.groupId).filter((g): g is string => !!g)
   )];
   const noteChunks = sheet.staves.map(st => st.measures.map(m => packNotes(m.notes)));
+  const chordChunks = sheet.staves.map(st => st.measures.map(m => packChordFlags(m.notes)));
 
   const totalSize =
     4 + titleBytes.length +
@@ -122,7 +138,7 @@ export function encodeSheet(sheet: Sheet): string {
     varSize(sheet.staves.length) +
     sheet.staves.reduce((staffTotal, st, si) => {
       return staffTotal + 1 + varSize(st.measures.length) + st.measures.reduce((measureTotal, m, mi) => {
-        return measureTotal + 1 + varSize(m.notes.length) + noteChunks[si][mi].length;
+        return measureTotal + 1 + varSize(m.notes.length) + noteChunks[si][mi].length + chordChunks[si][mi].length;
       }, 0);
     }, 0);
 
@@ -147,10 +163,13 @@ export function encodeSheet(sheet: Sheet): string {
       const measure = st.measures[mi];
       const notes = measure.notes;
       const chunk = noteChunks[si][mi];
+      const chordChunk = chordChunks[si][mi];
       buf[p++] = encodeMeasureFlags(measure);
       p = writeVar(buf, p, notes.length);
       buf.set(chunk, p);
       p += chunk.length;
+      buf.set(chordChunk, p);
+      p += chordChunk.length;
     }
   }
 
@@ -161,7 +180,7 @@ export function decodeSheet(encoded: string): Sheet | null {
   try {
     const buf = fromBase64Url(encoded);
     if (buf[0] === 1) return decodeSheetV1(buf);
-    if (buf[0] !== 2 && buf[0] !== VERSION) return null;
+    if (buf[0] !== 2 && buf[0] !== 3 && buf[0] !== VERSION) return null;
     const version = buf[0];
     let p = 1;
 
@@ -197,9 +216,15 @@ export function decodeSheet(encoded: string): Sheet | null {
         const noteBytes = Math.ceil(noteCount / 2) * 3;
         const notesBuf = buf.slice(p, p + noteBytes);
         p += noteBytes;
+        let notes = unpackNotes(notesBuf, noteCount);
+        if (version >= 4) {
+          const chordBytes = Math.ceil(noteCount / 8);
+          notes = applyChordFlags(notes, buf.slice(p, p + chordBytes));
+          p += chordBytes;
+        }
         measures.push({
           id: genId(),
-          notes: unpackNotes(notesBuf, noteCount),
+          notes,
           repeatStart: (flags & 1) ? true : undefined,
           repeatEnd: (flags & 2) ? true : undefined,
         });

@@ -11,6 +11,7 @@ export interface Note {
   duration: Duration;
   dotted: boolean;
   isRest: boolean;
+  chord?: boolean;
 }
 
 export interface Measure {
@@ -35,6 +36,8 @@ export interface Sheet {
   tempo: number;
   staves: Staff[];
 }
+
+export const BEAT_EPS = 1e-6;
 
 const NOTE_ORDER: NoteName[] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
 
@@ -82,8 +85,78 @@ export function durationToBeats(duration: Duration, dotted: boolean): number {
   return dotted ? beats[duration] * 1.5 : beats[duration];
 }
 
+export function noteDurationBeats(note: Pick<Note, 'duration' | 'dotted'>): number {
+  return durationToBeats(note.duration, note.dotted);
+}
+
 export function getMeasureCapacity(ts: [number, number]): number {
   return (ts[0] / ts[1]) * 4;
+}
+
+export function measureUsedBeats(notes: Array<Pick<Note, 'duration' | 'dotted'> & { chord?: boolean }>): number {
+  return notes.reduce((sum, note) => {
+    if (note.chord) return sum;
+    return sum + noteDurationBeats(note);
+  }, 0);
+}
+
+export function getBeatUnit(ts: [number, number]): number {
+  return 4 / ts[1];
+}
+
+export function getBeamGroupBeats(ts: [number, number]): number {
+  const [num, den] = ts;
+  const beat = getBeatUnit(ts);
+  if (den === 8 && num > 3 && num % 3 === 0) return beat * 3;
+  return beat;
+}
+
+export function fitsInMeasure(
+  notes: Note[],
+  ts: [number, number],
+  note: Pick<Note, 'duration' | 'dotted'>,
+  replaceNoteId?: string
+): boolean {
+  const cap = getMeasureCapacity(ts);
+  const need = noteDurationBeats(note);
+  if (need > cap + BEAT_EPS) return false;
+  const used = notes.reduce((sum, n) => {
+    if (n.id === replaceNoteId) return sum;
+    if (n.chord) return sum;
+    return sum + noteDurationBeats(n);
+  }, 0);
+  return used + need <= cap + BEAT_EPS;
+}
+
+export function getNoteOnsetBeats(notes: Note[], index: number): number {
+  const targetIndex = notes[index]?.chord ? getChordRootIndex(notes, index) : index;
+  let beats = 0;
+  for (let i = 0; i < targetIndex; i++) {
+    if (!notes[i].chord) beats += noteDurationBeats(notes[i]);
+  }
+  return beats;
+}
+
+export function getChordRootIndex(notes: Note[], index: number): number {
+  let i = Math.max(0, Math.min(index, notes.length - 1));
+  while (i > 0 && notes[i].chord) i--;
+  return i;
+}
+
+export function getChordRange(notes: Note[], index: number): { start: number; end: number } {
+  const start = getChordRootIndex(notes, index);
+  let end = start;
+  while (end + 1 < notes.length && notes[end + 1].chord) end++;
+  return { start, end };
+}
+
+export function normalizeChordFlags(notes: Note[]): Note[] {
+  return notes.map((note, index) => {
+    if (index === 0 || !note.chord) return { ...note, chord: undefined };
+    const prev = notes[index - 1];
+    if (prev.isRest || note.isRest) return { ...note, chord: undefined };
+    return note;
+  });
 }
 
 export function durationLabel(d: Duration): string {

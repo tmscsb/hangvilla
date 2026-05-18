@@ -6,6 +6,7 @@
   import Plus from '@lucide/svelte/icons/plus';
   import Replace from '@lucide/svelte/icons/replace';
   import Repeat2 from '@lucide/svelte/icons/repeat-2';
+  import Combine from '@lucide/svelte/icons/combine';
 
   const durations: Array<{ d: Duration; title: string }> = [
     { d: '1', title: 'Whole' },
@@ -238,6 +239,21 @@
           <path d="M3 3 L8 9 L4 12 L9 18 L5 21" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[12px] font-bold tracking-[0] opacity-90">Rest</span>
+      </button>
+    </div>
+
+    <div class="toolbar-group toolbar-group--button">
+      <button
+        class="icon-btn flex-row gap-1.25 px-3.5 py-1 min-w-[unset]"
+        class:active={app.chordMode}
+        onclick={() => { app.chordMode = !app.chordMode; }}
+        title="Chord mode: add piano input to selected note"
+        aria-label="Toggle chord mode"
+        aria-pressed={app.chordMode}
+        aria-keyshortcuts="C"
+      >
+        <Combine size={13} strokeWidth={2} />
+        <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[12px] font-bold tracking-[0] opacity-90">Chord</span>
       </button>
     </div>
 
