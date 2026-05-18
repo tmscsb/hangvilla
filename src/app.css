@@ -46,28 +46,134 @@
 
 /* Raw CSS variables for direct use */
 :root {
-  --paper: oklch(95.8% 0.014 83);
-  --paper-dark: oklch(92.6% 0.017 83);
-  --paper-darker: oklch(88.8% 0.020 83);
-  --ink: oklch(21.5% 0.012 50);
-  --accent: oklch(44.2% 0.158 29.4);
-  --staff-line: oklch(28.4% 0.015 50);
-  --border-col: oklch(80% 0.018 83);
-  --muted: oklch(60% 0.025 70);
-  --key-white: oklch(97.5% 0.008 83);
-  --key-black: oklch(18% 0.012 50);
+  --bg: oklch(95.5% 0.009 105);
+  --surface: oklch(98% 0.005 105);
+  --surface-2: oklch(93.5% 0.008 105);
+  --paper: var(--surface);
+  --paper-dark: var(--surface-2);
+  --paper-darker: oklch(90% 0.010 105);
+  --ink: oklch(21.5% 0.012 72);
+  --ink-2: oklch(35% 0.014 72);
+  --ink-3: oklch(56% 0.020 80);
+  --accent: oklch(55% 0.166 31);
+  --staff-line: oklch(28.4% 0.015 65);
+  --line: oklch(82% 0.014 102);
+  --border-col: var(--line);
+  --muted: var(--ink-3);
+  --key-white: oklch(98% 0.005 105);
+  --key-black: oklch(18% 0.012 65);
 }
 
 html, body {
   height: 100%;
   overflow: hidden;
-  font-family: 'Crimson Pro', Georgia, serif;
-  background: var(--paper);
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  background: var(--bg);
   color: var(--ink);
 }
 
 * {
   box-sizing: border-box;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink-2);
+  cursor: pointer;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+  transition: background 120ms, border-color 120ms, color 120ms, box-shadow 120ms, transform 80ms;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: color-mix(in oklch, var(--muted) 55%, var(--line));
+  background: color-mix(in oklch, var(--surface-2) 54%, white);
+  color: var(--ink);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.35;
+}
+
+.btn-ghost {
+  background: transparent;
+}
+
+.btn-icon {
+  width: 32px;
+  padding: 0;
+}
+
+.btn-small {
+  height: 27px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+
+.toolbar-divider {
+  width: 1px;
+  height: 22px;
+  margin: 0 2px;
+  background: var(--line);
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 20px;
+  padding: 2px 7px;
+  border: 1px solid color-mix(in oklch, var(--line) 76%, transparent);
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--surface-2) 72%, transparent);
+  color: var(--ink-3);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.tag-accent {
+  border-color: color-mix(in oklch, var(--accent) 28%, var(--line));
+  background: color-mix(in oklch, var(--accent) 9%, var(--surface));
+  color: var(--accent);
+}
+
+.tag.dark {
+  border-color: rgb(255 255 255 / 0.12);
+  background: rgb(255 255 255 / 0.06);
+  color: rgb(255 255 255 / 0.45);
+}
+
+.tag-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
 }
 
 /* Piano keys */

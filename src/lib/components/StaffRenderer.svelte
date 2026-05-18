@@ -8,25 +8,24 @@
     sheet: Sheet;
     isFirst?: boolean;
     onNoteClick?: (staffId: string, measureId: string, noteId: string) => void;
-    onStaffClick?: (staffId: string) => void;
     compact?: boolean;
   }
 
-  let { staff, sheet, isFirst = false, onNoteClick, onStaffClick, compact = false }: Props = $props();
+  let { staff, sheet, isFirst = false, onNoteClick, compact = false }: Props = $props();
 
-  const LS = compact ? 9 : 12;       // line spacing
-  const ST = compact ? 30 : 40;      // staff top
-  const HS = LS / 2;                 // half step
-  const BW = compact ? 28 : 38;      // beat width (quarter note)
-  const NRX = compact ? 4.5 : 5.5;  // notehead rx
-  const NRY = compact ? 3.2 : 4;    // notehead ry
-  const SL = compact ? 26 : 32;     // stem length
+  const LS = $derived(compact ? 9 : 12);       // line spacing
+  const ST = $derived(compact ? 30 : 40);      // staff top
+  const HS = $derived(LS / 2);                 // half step
+  const BW = $derived(compact ? 28 : 38);      // beat width (quarter note)
+  const NRX = $derived(compact ? 4.5 : 5.5);  // notehead rx
+  const NRY = $derived(compact ? 3.2 : 4);    // notehead ry
+  const SL = $derived(compact ? 26 : 32);     // stem length
   const BLW = 2;                     // barline width
 
   // Key signature layout
-  const CLEF_END_X = compact ? 42 : 50;
-  const KS_W = compact ? 9 : 14;    // px per accidental
-  const TS_W = compact ? 22 : 32;   // time sig zone width
+  const CLEF_END_X = $derived(compact ? 42 : 50);
+  const KS_W = $derived(compact ? 9 : 14);    // px per accidental
+  const TS_W = $derived(compact ? 22 : 32);   // time sig zone width
   const HW = $derived(CLEF_END_X + Math.abs(sheet.keySignature) * KS_W + TS_W);
 
   // Step positions for key signature accidentals (steps from bottom staff line)
@@ -35,8 +34,8 @@
   const SHARP_STEPS_BASS   = [6, 3, 7, 4, 1, 5, 2];
   const FLAT_STEPS_BASS    = [2, 5, 1, 4, 0, 3, -1];
 
-  const STAFF_H = ST + 4 * LS + (compact ? 28 : 38);
-  const LW = NRX * 2 + 4;           // ledger line width
+  const STAFF_H = $derived(ST + 4 * LS + (compact ? 28 : 38));
+  const LW = $derived(NRX * 2 + 4);           // ledger line width
 
   function lY(i: number) { return ST + i * LS; }
   function botLine() { return lY(4); }
@@ -85,13 +84,19 @@
       default: return null;
     }
   }
+
+  function handleNoteKeydown(e: KeyboardEvent, measureId: string, noteId: string) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    e.stopPropagation();
+    onNoteClick?.(staff.id, measureId, noteId);
+  }
 </script>
 
 <svg
   width={totalW}
   height={STAFF_H}
   style="display: block; cursor: pointer; overflow: visible;"
-  onclick={() => onStaffClick?.(staff.id)}
   role="img"
   aria-label="{staff.clef} clef staff"
 >
@@ -168,10 +173,11 @@
       {@const playing = app.playingNoteId === note.id}
       {@const col = (sel || playing) ? 'var(--accent)' : 'var(--ink)'}
 
-      <!-- svelte-ignore a11y_interactive_supports_focus -->
       <g
         role="button"
+        tabindex="0"
         onclick={(e) => { e.stopPropagation(); onNoteClick?.(staff.id, measure.id, note.id); }}
+        onkeydown={(e) => handleNoteKeydown(e, measure.id, note.id)}
         style="cursor: pointer;"
         aria-label="{note.noteName}{note.accidental}{note.octave}"
       >

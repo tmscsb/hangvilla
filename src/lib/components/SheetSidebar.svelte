@@ -94,7 +94,16 @@
           <div style="display: flex; align-items: center; justify-content: space-between;">
             <span
               style="font-size: 13px; color: var(--ink); font-family: 'Crimson Pro', serif; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+              role="button"
+              tabindex="0"
+              aria-label={`Rename ${sheet.title}`}
               ondblclick={(e) => { e.stopPropagation(); startEdit(sheet.id, sheet.title); }}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' || e.key === 'F2') {
+                  e.stopPropagation();
+                  startEdit(sheet.id, sheet.title);
+                }
+              }}
             >{sheet.title}</span>
             <div style="display: flex; gap: 2px; flex-shrink: 0; margin-left: 4px; opacity: 0;" class="sheet-actions">
               <button

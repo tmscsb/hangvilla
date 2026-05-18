@@ -84,7 +84,7 @@
         aria-label="Toggle dotted"
         aria-pressed={app.isDotted}
       >
-        <span style="font-size: 15px; font-weight: 700; line-height: 1;">·</span>
+        <span class="dot-mark">·</span>
       </button>
     </div>
   </div>
@@ -101,8 +101,8 @@
       aria-label="Toggle rest"
       aria-pressed={app.isRest}
     >
-      <span style="font-size: 17px; line-height: 1;">𝄺</span>
-      <span class="btn-sublabel">rest</span>
+      <span class="rest-mark">𝄺</span>
+      <span class="btn-sublabel">Rest</span>
     </button>
   </div>
 
@@ -147,7 +147,7 @@
 
     <!-- Tempo -->
     <div class="tool-group">
-      <span class="group-label">♩= bpm</span>
+      <span class="group-label">Tempo</span>
       <input
         class="tool-input"
         type="number" min="20" max="300"
@@ -165,21 +165,25 @@
 
     <!-- Add staff -->
     <div class="tool-group">
-      <span class="group-label">Add</span>
+      <span class="group-label">Add staff</span>
+      <div class="flex items-center gap-1">
       <button
-        class="icon-btn clef-btn"
+        class="icon-btn clef-btn wide"
         onclick={() => app.addStaff('treble')}
         title="Add treble staff"
       >
-        <span style="font-size: 20px; line-height: 1; font-family: serif;">𝄞</span>
+        <span class="clef-mark">𝄞</span>
+        <span class="clef-label">Treble</span>
       </button>
       <button
-        class="icon-btn clef-btn"
+        class="icon-btn clef-btn wide"
         onclick={() => app.addStaff('bass')}
         title="Add bass staff"
       >
-        <span style="font-size: 17px; line-height: 1; font-family: serif;">𝄢</span>
+        <span class="clef-mark bass">𝄢</span>
+        <span class="clef-label">Bass</span>
       </button>
+      </div>
     </div>
   {/if}
 
@@ -199,8 +203,12 @@
     title="{settingsOpen ? 'Hide' : 'Show'} settings"
     aria-expanded={settingsOpen}
   >
-    <span style="font-size: 11px; font-family: 'JetBrains Mono', monospace; letter-spacing: 0.04em; opacity: 0.65;">
-      {settingsOpen ? '▴' : '▾'} settings
+    <span class="settings-label">
+      <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M19.4 15a7.7 7.7 0 00.1-1l2-1.5-2-3.5-2.4 1a7.4 7.4 0 00-1.8-1L15 6.4h-4L10.7 9a7.4 7.4 0 00-1.8 1l-2.4-1-2 3.5 2 1.5a7.7 7.7 0 00.1 2l-2 1.5 2 3.5 2.4-1a7.4 7.4 0 001.8 1l.3 2.6h4l.3-2.6a7.4 7.4 0 001.8-1l2.4 1 2-3.5-2.2-1.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+      </svg>
+      Settings
     </span>
   </button>
 </div>
@@ -209,28 +217,30 @@
   .toolbar-row {
     display: flex;
     align-items: center;
-    gap: 4px;
-    padding: 6px 14px;
+    gap: 12px;
+    padding: 9px 14px;
     flex-wrap: wrap;
-    min-height: 46px;
+    min-height: 56px;
     flex-shrink: 0;
-    background: oklch(95.8% 0.014 83 / 0.78);
+    background: var(--bg);
     backdrop-filter: blur(20px);
     -webkit-backdrop-filter: blur(20px);
-    border-bottom: 1px solid oklch(80% 0.018 83 / 0.55);
+    border-bottom: 1px solid var(--line);
   }
 
   .tool-group {
     display: flex;
-    align-items: center;
-    gap: 6px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
   }
 
   .group-label {
-    font-size: 10px;
-    color: var(--muted);
+    font-size: 9.5px;
+    line-height: 1;
+    color: var(--ink-3);
     font-family: 'JetBrains Mono', monospace;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     text-transform: uppercase;
     white-space: nowrap;
     flex-shrink: 0;
@@ -238,10 +248,11 @@
 
   .divider {
     width: 1px;
-    height: 30px;
-    background: oklch(70% 0.020 70 / 0.35);
+    height: 34px;
+    align-self: flex-end;
+    background: var(--line);
     flex-shrink: 0;
-    margin: 0 3px;
+    margin: 0 1px;
   }
 
   .icon-btn {
@@ -249,24 +260,24 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    min-width: 34px;
-    min-height: 34px;
+    min-width: 32px;
+    min-height: 32px;
     padding: 3px 5px;
-    background: oklch(97% 0.010 83 / 0.55);
-    border: 1px solid oklch(78% 0.018 83 / 0.65);
-    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
     cursor: pointer;
-    color: var(--ink);
+    color: var(--ink-2);
     transition: background 130ms, border-color 130ms, color 130ms, box-shadow 130ms, transform 80ms;
     flex-shrink: 0;
     gap: 2px;
   }
 
   .icon-btn:hover {
-    background: oklch(93% 0.018 83 / 0.85);
-    border-color: oklch(65% 0.030 70 / 0.6);
+    background: color-mix(in oklch, var(--surface-2) 54%, white);
+    border-color: color-mix(in oklch, var(--muted) 55%, var(--line));
     transform: translateY(-1px);
-    box-shadow: 0 2px 8px oklch(50% 0.020 70 / 0.12);
+    box-shadow: 0 2px 8px rgb(18 24 29 / 0.08);
   }
 
   .icon-btn:active {
@@ -276,14 +287,14 @@
 
   .icon-btn.active {
     background: var(--accent);
-    border-color: oklch(38% 0.160 29 / 0.9);
+    border-color: color-mix(in oklch, var(--accent) 76%, black);
     color: var(--key-white);
-    box-shadow: 0 3px 12px oklch(44.2% 0.158 29.4 / 0.4);
+    box-shadow: 0 3px 12px color-mix(in oklch, var(--accent) 30%, transparent);
   }
 
   .icon-btn.active:hover {
-    background: oklch(40% 0.160 29);
-    border-color: oklch(34% 0.160 29);
+    background: color-mix(in oklch, var(--accent) 88%, black);
+    border-color: color-mix(in oklch, var(--accent) 70%, black);
     transform: translateY(-1px);
   }
 
@@ -294,28 +305,63 @@
   .rest-btn {
     flex-direction: row;
     gap: 5px;
-    padding: 4px 12px;
+    padding: 4px 14px;
     min-width: unset;
   }
 
+  .dot-mark {
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .rest-mark,
+  .clef-mark {
+    font-family: Georgia, serif;
+    font-size: 18px;
+    line-height: 1;
+  }
+
+  .clef-mark {
+    font-size: 21px;
+  }
+
+  .clef-mark.bass {
+    font-size: 18px;
+  }
+
   .btn-sublabel {
-    font-size: 10px;
-    font-family: 'JetBrains Mono', monospace;
-    letter-spacing: 0.04em;
-    opacity: 0.75;
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0;
+    opacity: 0.9;
   }
 
   .clef-btn {
     min-width: 34px;
   }
 
+  .clef-btn.wide {
+    flex-direction: row;
+    min-width: 0;
+    padding: 4px 14px;
+  }
+
+  .clef-label {
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+  }
+
   .tool-select {
-    background: oklch(97% 0.010 83 / 0.55);
-    border: 1px solid oklch(78% 0.018 83 / 0.65);
+    background: var(--surface);
+    border: 1px solid var(--line);
     border-radius: 8px;
-    color: var(--ink);
-    font-family: 'Crimson Pro', serif;
-    font-size: 13px;
+    color: var(--ink-2);
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
     height: 32px;
     padding: 0 8px;
     outline: none;
@@ -324,16 +370,16 @@
   }
 
   .tool-select:focus {
-    border-color: oklch(44.2% 0.158 29.4 / 0.7);
-    background: oklch(97% 0.010 83 / 0.9);
-    box-shadow: 0 0 0 2px oklch(44.2% 0.158 29.4 / 0.15);
+    border-color: color-mix(in oklch, var(--accent) 70%, var(--line));
+    background: var(--surface);
+    box-shadow: 0 0 0 2px color-mix(in oklch, var(--accent) 16%, transparent);
   }
 
   .tool-input {
-    background: oklch(97% 0.010 83 / 0.55);
-    border: 1px solid oklch(78% 0.018 83 / 0.65);
+    background: var(--surface);
+    border: 1px solid var(--line);
     border-radius: 8px;
-    color: var(--ink);
+    color: var(--ink-2);
     font-family: 'JetBrains Mono', monospace;
     font-size: 12px;
     height: 32px;
@@ -344,23 +390,33 @@
   }
 
   .tool-input:focus {
-    border-color: oklch(44.2% 0.158 29.4 / 0.7);
-    background: oklch(97% 0.010 83 / 0.9);
-    box-shadow: 0 0 0 2px oklch(44.2% 0.158 29.4 / 0.15);
+    border-color: color-mix(in oklch, var(--accent) 70%, var(--line));
+    background: var(--surface);
+    box-shadow: 0 0 0 2px color-mix(in oklch, var(--accent) 16%, transparent);
   }
 
   .settings-toggle {
     background: none;
     border: none;
     cursor: pointer;
-    color: var(--muted);
-    padding: 4px 8px;
+    color: var(--ink-2);
+    padding: 6px 10px;
     border-radius: 6px;
     flex-shrink: 0;
     transition: background 120ms, opacity 120ms;
   }
+
+  .settings-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0;
+  }
   .settings-toggle:hover {
-    background: oklch(90% 0.015 83 / 0.5);
+    background: color-mix(in oklch, var(--surface-2) 55%, transparent);
     opacity: 1;
   }
 
@@ -373,8 +429,8 @@
   .kbd {
     font-size: 11px;
     font-family: 'JetBrains Mono', monospace;
-    background: oklch(90% 0.018 83 / 0.7);
-    border: 1px solid oklch(75% 0.020 70 / 0.6);
+    background: var(--surface-2);
+    border: 1px solid var(--line);
     border-bottom-width: 2px;
     padding: 2px 8px;
     border-radius: 5px;
@@ -393,6 +449,15 @@
     }
     .group-label {
       display: none;
+    }
+    .clef-label,
+    .settings-label {
+      font-size: 0;
+      gap: 0;
+    }
+    .settings-label svg {
+      width: 16px;
+      height: 16px;
     }
     .divider {
       margin: 0 1px;

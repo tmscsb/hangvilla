@@ -188,8 +188,15 @@ class AppState {
     }));
   }
 
-  addNote(staffId: string, name: NoteName, accidental: Accidental, octave: number): void {
-    if (this.selectedNoteId && this.selectedMeasureId && this.activeStaffId === staffId) {
+  addNote(
+    staffId: string,
+    name: NoteName,
+    accidental: Accidental,
+    octave: number,
+    options: { replaceSelection?: boolean } = {}
+  ): void {
+    const replaceSelection = options.replaceSelection ?? true;
+    if (replaceSelection && this.selectedNoteId && this.selectedMeasureId && this.activeStaffId === staffId) {
       this.replaceSelectedNote(name, accidental, octave);
       return;
     }
@@ -243,14 +250,14 @@ class AppState {
     this.selectedMeasureId = addedMeasureId;
   }
 
-  addNoteByMidi(staffId: string, midi: number): void {
+  addNoteByMidi(staffId: string, midi: number, options: { replaceSelection?: boolean } = {}): void {
     const noteMap: [NoteName, Accidental][] = [
       ['C', ''], ['C', '#'], ['D', ''], ['D', '#'], ['E', ''],
       ['F', ''], ['F', '#'], ['G', ''], ['G', '#'], ['A', ''], ['A', '#'], ['B', '']
     ];
     const octave = Math.floor(midi / 12) - 1;
     const [name, acc] = noteMap[((midi % 12) + 12) % 12];
-    this.addNote(staffId, name, acc, octave);
+    this.addNote(staffId, name, acc, octave, options);
   }
 
   deleteNote(staffId: string, measureId: string, noteId: string): void {

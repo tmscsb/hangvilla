@@ -49,6 +49,8 @@
   }
 
   const sheet = $derived(app.currentSheet);
+  const totalNotes = $derived(sheet?.staves.reduce((a, s) => a + s.measures.reduce((b, m) => b + m.notes.length, 0), 0) ?? 0);
+  const totalBars = $derived(Math.max(1, sheet?.staves[0]?.measures.length ?? 1));
 
   function keyLabel(ks: number): string {
     if (ks === 0) return 'C';
@@ -74,103 +76,173 @@
     {/if}
   </button>
 
+  <button
+    class="record-btn"
+    class:recording={app.recordMode}
+    onclick={() => { app.recordMode = !app.recordMode; }}
+    title={app.recordMode ? 'Record mode' : 'Play-only mode'}
+  >
+    <span class="record-dot"></span>
+    <span>{app.recordMode ? 'Record' : 'Play only'}</span>
+  </button>
+
   <div class="info-pill">
-    <span class="mono">{sheet?.tempo} bpm</span>
+    <span class="mono">{sheet?.tempo} BPM</span>
   </div>
 
   <div class="info-pill serif-pill">
     {sheet?.timeSignature[0]}/{sheet?.timeSignature[1]}
-    <span class="dot-sep">·</span>
-    {keyLabel(sheet?.keySignature ?? 0)} maj
+  </div>
+
+  <div class="info-pill serif-pill">
+    {keyLabel(sheet?.keySignature ?? 0)}
   </div>
 
   <div style="flex: 1; min-width: 0;"></div>
 
-  <div class="info-pill mono" style="opacity: 0.65;">
-    {sheet?.staves.reduce((a, s) => a + s.measures.reduce((b, m) => b + m.notes.length, 0), 0) ?? 0}n
-    <span class="dot-sep">·</span>
-    {sheet?.staves[0]?.measures.length ?? 0}m
+  <div class="bar-readout">
+    <span>BAR</span>
+    <strong>{String(Math.max(1, Math.ceil(totalNotes / 4))).padStart(2, '0')}</strong>
+    <em>/ {String(Math.max(4, totalBars)).padStart(2, '0')}</em>
   </div>
+  <div class="play-divider"></div>
+  <button class="stop-btn" title="Stop" aria-label="Stop" onclick={() => { stopRef?.(); app.isPlaying = false; app.playingNoteId = null; }}>
+    <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
+    </svg>
+  </button>
 </div>
 
 <style>
   .playbar {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     padding: 0 14px;
-    height: 42px;
+    height: 44px;
     flex-shrink: 0;
-    background: oklch(95.8% 0.014 83 / 0.70);
+    background: var(--bg);
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
-    border-bottom: 1px solid oklch(80% 0.018 83 / 0.45);
+    border-bottom: 1px solid var(--line);
   }
 
-  .play-btn {
+  .play-btn,
+  .record-btn,
+  .stop-btn {
     display: flex;
     align-items: center;
     gap: 6px;
     padding: 5px 14px;
     height: 32px;
-    background: oklch(97% 0.010 83 / 0.6);
-    border: 1px solid oklch(78% 0.018 83 / 0.7);
-    border-radius: 20px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
     cursor: pointer;
-    color: var(--ink);
+    color: var(--ink-2);
     font-size: 12px;
     font-family: 'JetBrains Mono', monospace;
     transition: background 130ms, border-color 130ms, color 130ms, box-shadow 130ms;
     flex-shrink: 0;
   }
 
-  .play-btn:hover {
-    background: oklch(93% 0.018 83 / 0.9);
-    border-color: oklch(60% 0.030 70 / 0.6);
-    box-shadow: 0 2px 8px oklch(50% 0.020 70 / 0.12);
+  .play-btn:hover,
+  .record-btn:hover,
+  .stop-btn:hover {
+    background: color-mix(in oklch, var(--surface-2) 54%, white);
+    border-color: color-mix(in oklch, var(--muted) 55%, var(--line));
+    box-shadow: 0 2px 8px rgb(18 24 29 / 0.08);
   }
 
   .play-btn.playing {
     background: var(--accent);
-    border-color: oklch(38% 0.160 29);
+    border-color: color-mix(in oklch, var(--accent) 76%, black);
     color: var(--key-white);
-    box-shadow: 0 2px 10px oklch(44.2% 0.158 29.4 / 0.35);
+    box-shadow: 0 2px 10px color-mix(in oklch, var(--accent) 28%, transparent);
   }
 
   .play-btn.playing:hover {
-    background: oklch(40% 0.160 29);
+    background: color-mix(in oklch, var(--accent) 88%, black);
+  }
+
+  .record-btn.recording {
+    border-color: var(--line);
+  }
+
+  .record-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--ink-3);
+  }
+
+  .record-btn.recording .record-dot {
+    background: var(--accent);
   }
 
   .info-pill {
     font-size: 11px;
-    color: var(--muted);
+    color: var(--ink-3);
     font-family: 'JetBrains Mono', monospace;
-    background: oklch(90% 0.016 83 / 0.45);
-    border: 1px solid oklch(78% 0.018 83 / 0.4);
-    border-radius: 10px;
+    background: color-mix(in oklch, var(--surface-2) 72%, transparent);
+    border: 1px solid color-mix(in oklch, var(--line) 76%, transparent);
+    border-radius: 999px;
     padding: 3px 10px;
     white-space: nowrap;
   }
 
   .serif-pill {
-    font-family: 'Crimson Pro', serif;
-    font-size: 13px;
-    font-style: italic;
-  }
-
-  .dot-sep {
-    opacity: 0.5;
-    margin: 0 3px;
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 11px;
+    font-style: normal;
   }
 
   .mono {
     font-family: 'JetBrains Mono', monospace;
   }
 
+  .bar-readout {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--ink-3);
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 12px;
+  }
+
+  .bar-readout strong {
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+
+  .bar-readout em {
+    color: var(--ink-3);
+    font-style: normal;
+  }
+
+  .play-divider {
+    width: 1px;
+    height: 24px;
+    background: var(--line);
+  }
+
+  .stop-btn {
+    width: 32px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+  }
+
   @media (max-width: 500px) {
     .playbar {
       gap: 7px;
       padding: 0 10px;
+    }
+
+    .bar-readout,
+    .play-divider,
+    .stop-btn {
+      display: none;
     }
   }
 </style>

@@ -25,6 +25,10 @@
   let scrollEl: HTMLDivElement | null = $state(null);
 
   const totalW = whiteKeys.length * KEY_W;
+  const keyboardMap: Record<string, number> = {
+    a: 60, w: 61, s: 62, e: 63, d: 64, f: 65, t: 66,
+    g: 67, y: 68, h: 69, u: 70, j: 71, k: 72,
+  };
 
   function whiteX(wi: number) { return wi * KEY_W; }
   function blackX(k: PianoKey) { return whiteX(k.whiteIndex) + KEY_W - BLACK_W / 2; }
@@ -32,7 +36,7 @@
   function press(k: PianoKey) {
     pressed = k.midi;
     app.hoveredMidi = k.midi;
-    playMidi(k.midi, 1.8);
+    playMidi(k.midi, 0.65);
 
     // Brief flash then clear
     flashSet = new Set([...flashSet, k.midi]);
@@ -44,6 +48,35 @@
   }
 
   function release() { pressed = null; }
+
+  function keyForMidi(midi: number): PianoKey | undefined {
+    return keys.find(k => k.midi === midi);
+  }
+
+  function isTypingTarget(target: EventTarget | null): boolean {
+    const el = target as HTMLElement | null;
+    return !!el && (
+      el.tagName === 'INPUT' ||
+      el.tagName === 'TEXTAREA' ||
+      el.tagName === 'SELECT' ||
+      el.isContentEditable
+    );
+  }
+
+  function handleGlobalKeyDown(e: KeyboardEvent) {
+    if (e.repeat || isTypingTarget(e.target)) return;
+    const midi = keyboardMap[e.key.toLowerCase()];
+    if (midi === undefined) return;
+    const key = keyForMidi(midi);
+    if (!key) return;
+    e.preventDefault();
+    press(key);
+  }
+
+  function handleGlobalKeyUp(e: KeyboardEvent) {
+    if (keyboardMap[e.key.toLowerCase()] === undefined) return;
+    release();
+  }
 
   // Center on C4 after layout settles
   onMount(() => {
@@ -61,7 +94,11 @@
   function handleGlobalMouseUp() { release(); }
 </script>
 
-<svelte:window onmouseup={handleGlobalMouseUp}/>
+<svelte:window
+  onkeydown={handleGlobalKeyDown}
+  onkeyup={handleGlobalKeyUp}
+  onmouseup={handleGlobalMouseUp}
+/>
 
 <div
   bind:this={scrollEl}
@@ -109,7 +146,6 @@
 
     <!-- Black keys -->
     {#each blackKeys as k}
-      {@const isFlash = flashSet.has(k.midi)}
       {@const isPress = pressed === k.midi}
       <div
         class="key-black {isPress ? 'pressed' : ''}"
@@ -117,7 +153,6 @@
           position: absolute; top: 0;
           left: {blackX(k)}px;
           width: {BLACK_W}px; height: {BLACK_H}px;
-          {isFlash ? 'background: linear-gradient(to bottom, oklch(52% 0.16 30) 0%, oklch(38% 0.14 30) 40%, oklch(28% 0.10 30) 100%) !important; box-shadow: 0 0 16px oklch(52% 0.20 30 / 0.65), 0 4px 8px rgba(0,0,0,0.8), inset 0 2px 0 rgba(255,255,255,0.18) !important;' : ''}
         "
         role="button"
         tabindex="0"
