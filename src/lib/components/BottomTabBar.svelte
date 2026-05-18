@@ -36,8 +36,7 @@
   }
 
   function setDuration(d: Duration) {
-    app.selectedDuration = d;
-    app.isRest = false;
+    app.setSelectedDuration(d);
   }
 
   $effect(() => {
@@ -87,35 +86,35 @@
 {#snippet noteIcon(d: Duration)}
   {#if d === '1'}
     <svg width="14" height="9" viewBox="0 0 24 15" style="display:block">
-      <ellipse cx="12" cy="9" rx="10" ry="6" transform="rotate(-12 12 9)"
+      <ellipse cx="12" cy="9" rx="10.5" ry="4.8" transform="rotate(-20 12 9)"
         fill="none" stroke="currentColor" stroke-width="2.2"/>
     </svg>
   {:else if d === '2'}
     <svg width="10" height="18" viewBox="0 0 18 30" style="display:block">
-      <ellipse cx="7" cy="24" rx="7" ry="5" transform="rotate(-15 7 24)"
+      <ellipse cx="7" cy="24" rx="7.2" ry="3.9" transform="rotate(-20 7 24)"
         fill="none" stroke="currentColor" stroke-width="2.2"/>
-      <line x1="13.5" y1="23" x2="13.5" y2="3" stroke="currentColor" stroke-width="2.2"/>
+      <line x1="13.4" y1="24" x2="13.4" y2="3" stroke="currentColor" stroke-width="2.2"/>
     </svg>
   {:else if d === '4'}
     <svg width="10" height="18" viewBox="0 0 18 30" style="display:block">
-      <ellipse cx="7" cy="24" rx="7" ry="5" transform="rotate(-15 7 24)"
+      <ellipse cx="7" cy="24" rx="7.2" ry="3.9" transform="rotate(-20 7 24)"
         fill="currentColor"/>
-      <line x1="13.5" y1="23" x2="13.5" y2="3" stroke="currentColor" stroke-width="2.2"/>
+      <line x1="13.4" y1="24" x2="13.4" y2="3" stroke="currentColor" stroke-width="2.2"/>
     </svg>
   {:else if d === '8'}
     <svg width="14" height="18" viewBox="0 0 24 30" style="display:block">
-      <ellipse cx="7" cy="24" rx="7" ry="5" transform="rotate(-15 7 24)"
+      <ellipse cx="7" cy="24" rx="7.2" ry="3.9" transform="rotate(-20 7 24)"
         fill="currentColor"/>
-      <line x1="13.5" y1="23" x2="13.5" y2="3" stroke="currentColor" stroke-width="2.2"/>
-      <path d="M13.5 3 C18 6 23 11 18 19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+      <line x1="13.4" y1="24" x2="13.4" y2="3" stroke="currentColor" stroke-width="2.2"/>
+      <path d="M13.4 3 C18 6 23 11 18 19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
     </svg>
   {:else}
     <svg width="14" height="18" viewBox="0 0 24 30" style="display:block">
-      <ellipse cx="7" cy="24" rx="7" ry="5" transform="rotate(-15 7 24)"
+      <ellipse cx="7" cy="24" rx="7.2" ry="3.9" transform="rotate(-20 7 24)"
         fill="currentColor"/>
-      <line x1="13.5" y1="23" x2="13.5" y2="3" stroke="currentColor" stroke-width="2.2"/>
-      <path d="M13.5 3 C18 6 23 11 18 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-      <path d="M13.5 9 C18 12 23 17 18 22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+      <line x1="13.4" y1="24" x2="13.4" y2="3" stroke="currentColor" stroke-width="2.2"/>
+      <path d="M13.4 3 C18 6 23 11 18 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M13.4 9 C18 12 23 17 18 22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
     </svg>
   {/if}
 {/snippet}
@@ -164,7 +163,7 @@
       <button
         class="btb-wide-btn"
         class:btb-wide-btn--active={app.isDotted}
-        onclick={() => { app.isDotted = !app.isDotted; }}
+        onclick={() => app.toggleDotted()}
         aria-pressed={app.isDotted}
         aria-label="Toggle dotted"
       >

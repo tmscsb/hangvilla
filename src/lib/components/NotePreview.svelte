@@ -12,8 +12,8 @@
   const SVG_W = 136;
   const SVG_H = BASS_TOP + 4 * LS + 8;
   const NOTE_X = 98;
-  const NOTE_RX = 4;
-  const NOTE_RY = 2.9;
+  const NOTE_RX = 4.7;
+  const NOTE_RY = 2.55;
   const STEM_LEN = 19;
   const LEDGER_W = NOTE_RX * 2 + 7;
 
@@ -65,6 +65,18 @@
     for (let s = -2; s >= step; s -= 2) lines.push(s);
     return lines;
   }
+
+  function noteHeadRx(): number {
+    return app.selectedDuration === '1' ? NOTE_RX * 1.14 : NOTE_RX;
+  }
+
+  function noteHeadRy(): number {
+    return app.selectedDuration === '1' ? NOTE_RY * 1.08 : NOTE_RY;
+  }
+
+  function isOpenNote(): boolean {
+    return app.selectedDuration === '1' || app.selectedDuration === '2';
+  }
 </script>
 
 <div
@@ -107,9 +119,11 @@
           {#if hoveredAcc}
             <text class="accidental" x={NOTE_X - 14} y={trebleY + 3.5}>{accText(hoveredAcc)}</text>
           {/if}
-          <ellipse class="notehead" cx={NOTE_X} cy={trebleY} rx={NOTE_RX} ry={NOTE_RY} transform={`rotate(-15,${NOTE_X},${trebleY})`} />
-          {@const trebleStemX = trebleUp ? NOTE_X + NOTE_RX - 1 : NOTE_X - NOTE_RX + 1}
-          <line class="preview-note" x1={trebleStemX} y1={trebleY} x2={trebleStemX} y2={trebleUp ? trebleY - STEM_LEN : trebleY + STEM_LEN} />
+          <ellipse class="notehead" class:open={isOpenNote()} cx={NOTE_X} cy={trebleY} rx={noteHeadRx()} ry={noteHeadRy()} transform={`rotate(-20,${NOTE_X},${trebleY})`} />
+          {#if app.selectedDuration !== '1'}
+            {@const trebleStemX = trebleUp ? NOTE_X + NOTE_RX - 0.7 : NOTE_X - NOTE_RX + 0.7}
+            <line class="preview-note" x1={trebleStemX} y1={trebleY} x2={trebleStemX} y2={trebleUp ? trebleY - STEM_LEN : trebleY + STEM_LEN} />
+          {/if}
 
           {@const bassY = noteY(BASS_TOP, bassStep)}
           {@const bassUp = bassStep < 4}
@@ -119,9 +133,11 @@
           {#if hoveredAcc}
             <text class="accidental" x={NOTE_X - 14} y={bassY + 3.5}>{accText(hoveredAcc)}</text>
           {/if}
-          <ellipse class="notehead" cx={NOTE_X} cy={bassY} rx={NOTE_RX} ry={NOTE_RY} transform={`rotate(-15,${NOTE_X},${bassY})`} />
-          {@const bassStemX = bassUp ? NOTE_X + NOTE_RX - 1 : NOTE_X - NOTE_RX + 1}
-          <line class="preview-note" x1={bassStemX} y1={bassY} x2={bassStemX} y2={bassUp ? bassY - STEM_LEN : bassY + STEM_LEN} />
+          <ellipse class="notehead" class:open={isOpenNote()} cx={NOTE_X} cy={bassY} rx={noteHeadRx()} ry={noteHeadRy()} transform={`rotate(-20,${NOTE_X},${bassY})`} />
+          {#if app.selectedDuration !== '1'}
+            {@const bassStemX = bassUp ? NOTE_X + NOTE_RX - 0.7 : NOTE_X - NOTE_RX + 0.7}
+            <line class="preview-note" x1={bassStemX} y1={bassY} x2={bassStemX} y2={bassUp ? bassY - STEM_LEN : bassY + STEM_LEN} />
+          {/if}
         {:else}
           <text class="staff-placeholder" x={NOTE_X} y={SVG_H / 2 + 3}>hover key</text>
         {/if}
@@ -190,6 +206,11 @@
     fill: var(--accent);
     stroke: var(--accent);
     stroke-width: 1;
+  }
+
+  .notehead.open {
+    fill: var(--surface);
+    stroke-width: 1.15;
   }
 
   .accidental {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Staff, Sheet, Measure, Note, Accidental } from '$lib/music';
+  import type { Staff, Sheet, Measure, Note, Accidental, Duration } from '$lib/music';
   import { noteToStaffStep, durationToBeats, getMeasureCapacity, midiToNoteInKey, noteToMidiInKey, getBeamGroupBeats, BEAT_EPS, getNoteOnsetBeats, getChordRange, measureUsedBeats } from '$lib/music';
   import { app } from '$lib/state.svelte';
 
@@ -23,19 +23,21 @@
   const ST = $derived(compact ? 22 : 30);                       // staff top
   const HS = $derived(LS / 2);                                  // half step
   const BW = $derived(isMobile ? 22 : compact ? 24 : beatWidthByDensity[app.staffDensity]); // beat width (quarter note)
-  const NRX = $derived(compact ? 4.5 : 5.5);                   // notehead rx
-  const NRY = $derived(compact ? 3.2 : 4);                     // notehead ry
+  const NRX = $derived(compact ? 5.1 : 6.3);                   // notehead rx
+  const NRY = $derived(compact ? 2.8 : 3.45);                  // notehead ry
   const SL = $derived(compact ? 26 : 32);                      // stem length
   const BLW = 2;                                                // barline width
   const STEM_W = $derived(compact ? 1.0 : 1.4);                // stem thickness
   const REPEAT_W = $derived(compact ? 10 : 12);
 
-  // Tight engraving (Elaine Gould "Behind Bars" defaults): clef ~2.4 spaces, sharp ~0.85 spaces, time sig ~1.7 spaces, gap-to-first-note ~1.2 spaces.
-  const CLEF_END_X = $derived(Math.round(2.6 * LS));
-  const KS_W = $derived(Math.round(LS * 0.85));
+  // Header geometry: clef, key signature, time signature, then playable measure space.
+  const CLEF_END_X = $derived(Math.round(4.4 * LS));
+  const KS_W = $derived(Math.round(LS * 0.95));
   const TS_W = $derived(Math.round(LS * 1.7));
-  const POST_TS_GAP = $derived(Math.round(LS * 2.2));
-  const HW = $derived(CLEF_END_X + Math.abs(sheet.keySignature) * KS_W + TS_W + POST_TS_GAP);
+  const KEY_TS_GAP = $derived(Math.round(LS * 0.8));
+  const POST_TS_GAP = $derived(Math.round(LS * 2.0));
+  const TIME_X = $derived(CLEF_END_X + Math.abs(sheet.keySignature) * KS_W + KEY_TS_GAP + TS_W / 2);
+  const HW = $derived(TIME_X + TS_W / 2 + POST_TS_GAP);
 
   // Step positions for key signature accidentals (steps from bottom staff line)
   const SHARP_STEPS_TREBLE = [8, 5, 9, 6, 3, 7, 4];
@@ -50,6 +52,11 @@
   function botLine() { return lY(4); }
   function nY(step: number) { return botLine() - step * HS; }
   function up(step: number) { return step < 4; }
+  function noteHeadRx(duration: Duration): number { return duration === '1' ? NRX * 1.14 : NRX; }
+  function noteHeadRy(duration: Duration): number { return duration === '1' ? NRY * 1.08 : NRY; }
+  function isOpenNote(duration: Duration): boolean { return duration === '1' || duration === '2'; }
+  function openNoteFill(duration: Duration, color: string): string { return isOpenNote(duration) ? 'var(--surface)' : color; }
+  function stemXFor(x: number, stemUp: boolean): number { return stemUp ? x + NRX - 0.7 : x - NRX + 0.7; }
 
   function noteOffset(m: Measure, first: boolean): number {
     return (first ? HW : BLW + 6) + (m.repeatStart ? REPEAT_W : 0);
@@ -227,7 +234,7 @@
           item,
           x,
           y,
-          stemX: stemUp ? x + NRX - 1 : x - NRX + 1,
+          stemX: stemXFor(x, stemUp),
         };
       });
       const beamY = stemUp
@@ -243,7 +250,7 @@
           const x = noteX(measure, i, mLeft, firstM);
           stems.set(chordNote.id, {
             stemUp,
-            stemX: stemUp ? x + NRX - 1 : x - NRX + 1,
+            stemX: stemXFor(x, stemUp),
             stemEndY: beamY,
             beamed: true,
           });
@@ -343,14 +350,14 @@
           >{accText(previewAcc)}</text>
         {/if}
         <ellipse
-          cx={px} cy={py} rx={NRX} ry={NRY}
-          transform={`rotate(-18,${px},${py})`}
-          fill={app.selectedDuration === '1' || app.selectedDuration === '2' ? 'none' : 'var(--accent)'}
+          cx={px} cy={py} rx={noteHeadRx(app.selectedDuration)} ry={noteHeadRy(app.selectedDuration)}
+          transform={`rotate(-20,${px},${py})`}
+          fill={openNoteFill(app.selectedDuration, 'var(--accent)')}
           stroke="var(--accent)"
           stroke-width={app.selectedDuration === '1' ? 1.7 : 1.4}
         />
         {#if app.selectedDuration !== '1'}
-          {@const psx = pUp ? px + NRX - 1 : px - NRX + 1}
+          {@const psx = stemXFor(px, pUp)}
           {@const psy2 = pUp ? py - SL : py + SL}
           <line x1={psx} y1={py} x2={psx} y2={psy2} stroke="var(--accent)" stroke-width={STEM_W}/>
         {/if}
@@ -413,11 +420,11 @@
     <!-- Time signature: SMuFL U+E080..U+E089. Top digit on B4 (lY(2) - LS), bottom on D4 (lY(2) + LS). -->
     {@const tsNum = sheet.timeSignature[0]}
     {@const tsDen = sheet.timeSignature[1]}
-    <text x={HW - TS_W / 2} y={lY(1)}
+    <text x={TIME_X} y={lY(1)}
       font-size={4 * LS} fill="var(--ink)"
       font-family="Bravura, 'Bravura Text', BravuraText, serif" text-anchor="middle"
       style="user-select:none;">{String.fromCodePoint(0xE080 + tsNum)}</text>
-    <text x={HW - TS_W / 2} y={lY(3)}
+    <text x={TIME_X} y={lY(3)}
       font-size={4 * LS} fill="var(--ink)"
       font-family="Bravura, 'Bravura Text', BravuraText, serif" text-anchor="middle"
       style="user-select:none;">{String.fromCodePoint(0xE080 + tsDen)}</text>
@@ -522,26 +529,26 @@
 
           <!-- Selected halo -->
           {#if sel}
-            <ellipse
-              class="selection-halo"
-              cx={nx} cy={noteYv}
-              rx={NRX + 5} ry={NRY + 5}
-              fill="color-mix(in oklch, var(--accent) 22%, transparent)"
-            />
+          <ellipse
+            class="selection-halo"
+            cx={nx} cy={noteYv}
+            rx={noteHeadRx(note.duration) + 5} ry={noteHeadRy(note.duration) + 5}
+            fill="color-mix(in oklch, var(--accent) 22%, transparent)"
+          />
           {/if}
 
           <!-- Notehead -->
           <ellipse
-            cx={nx} cy={noteYv} rx={NRX} ry={NRY}
-            transform={`rotate(-18,${nx},${noteYv})`}
-            fill={note.duration === '1' || note.duration === '2' ? 'none' : col}
+            cx={nx} cy={noteYv} rx={noteHeadRx(note.duration)} ry={noteHeadRy(note.duration)}
+            transform={`rotate(-20,${nx},${noteYv})`}
+            fill={openNoteFill(note.duration, col)}
             stroke={col}
             stroke-width={note.duration === '1' ? 1.7 : 1.4}
           />
 
           <!-- Stem -->
           {#if note.duration !== '1'}
-            {@const sx = beamStem?.stemX ?? (stemUp ? nx + NRX - 1 : nx - NRX + 1)}
+            {@const sx = beamStem?.stemX ?? stemXFor(nx, stemUp)}
             {@const sy2 = beamStem?.stemEndY ?? (stemUp ? noteYv - SL : noteYv + SL)}
             <line x1={sx} y1={noteYv} x2={sx} y2={sy2} stroke={col} stroke-width={STEM_W}/>
 

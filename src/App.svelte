@@ -13,13 +13,14 @@
   import BottomTabBar from '$lib/components/BottomTabBar.svelte';
   import ExportModal from '$lib/components/ExportModal.svelte';
   import { midi } from '$lib/midi.svelte';
-  import { getShareUrl, loadSheetFromUrl } from '$lib/sheet-url';
+  import { getShareUrl, loadSheetFromUrl, saveSheetToLocalStorage } from '$lib/sheet-url';
   import Menu from '@lucide/svelte/icons/menu';
   import Undo from '@lucide/svelte/icons/undo';
   import Redo from '@lucide/svelte/icons/redo';
   import Save from '@lucide/svelte/icons/save';
   import Share from '@lucide/svelte/icons/share';
   import Music from '@lucide/svelte/icons/music';
+  import CircleHelp from '@lucide/svelte/icons/circle-help';
   import X from '@lucide/svelte/icons/x';
   import Plus from '@lucide/svelte/icons/plus';
   import Trash from '@lucide/svelte/icons/trash';
@@ -34,8 +35,9 @@
   let titleEditing = $state(false);
   let titleInput = $state('');
   let exportOpen = $state(false);
-  let urlSaveStatus = $state<'idle' | 'saved' | 'failed'>('idle');
-  let urlSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let shortcutsOpen = $state(false);
+  let sheetSaveStatus = $state<'idle' | 'saved' | 'failed'>('idle');
+  let sheetSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let syncingStaffScroll = false;
   const staffScrollEls = new Map<string, HTMLDivElement>();
 
@@ -70,6 +72,10 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
+    if (shortcutsOpen) {
+      if (e.key === 'Escape') shortcutsOpen = false;
+      return;
+    }
     const el = e.target as HTMLElement;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return;
     const pianoKeys = new Set(['a','w','s','e','d','f','t','g','y','h','u','j','k']);
@@ -80,15 +86,16 @@
         e.preventDefault();
         app.deleteSelectedNote();
         break;
-      case '1': app.selectedDuration = '1'; break;
-      case '2': app.selectedDuration = '2'; break;
-      case '3': app.selectedDuration = '4'; break;
-      case '4': app.selectedDuration = '8'; break;
-      case '5': app.selectedDuration = '16'; break;
-      case 'd': case 'D': app.isDotted = !app.isDotted; break;
+      case '1': app.setSelectedDuration('1'); break;
+      case '2': app.setSelectedDuration('2'); break;
+      case '3': app.setSelectedDuration('4'); break;
+      case '4': app.setSelectedDuration('8'); break;
+      case '5': app.setSelectedDuration('16'); break;
+      case '.': case 'd': case 'D': app.toggleDotted(); break;
       case 'r': case 'R': app.isRest = !app.isRest; break;
       case 'c': case 'C': app.chordMode = !app.chordMode; break;
       case 'x': case 'X': app.replaceMode = !app.replaceMode; break;
+      case '?': shortcutsOpen = true; break;
     }
   }
 
@@ -175,18 +182,18 @@
     return () => window.removeEventListener('hangvilla-playback-start', handlePlaybackStart);
   });
 
-  async function saveSheetToUrl() {
+  function saveSheet() {
     if (!sheet) return;
     const url = getShareUrl(sheet);
     window.history.replaceState(null, '', url);
     try {
-      await navigator.clipboard.writeText(url);
-      urlSaveStatus = 'saved';
+      saveSheetToLocalStorage(sheet);
+      sheetSaveStatus = 'saved';
     } catch {
-      urlSaveStatus = 'failed';
+      sheetSaveStatus = 'failed';
     }
-    if (urlSaveTimer) clearTimeout(urlSaveTimer);
-    urlSaveTimer = setTimeout(() => { urlSaveStatus = 'idle'; }, 1800);
+    if (sheetSaveTimer) clearTimeout(sheetSaveTimer);
+    sheetSaveTimer = setTimeout(() => { sheetSaveStatus = 'idle'; }, 1800);
   }
 
   onMount(() => {
@@ -279,12 +286,21 @@
       </button>
       <div class="w-px h-[18px] bg-[var(--line)] mx-1 max-[720px]:hidden"></div>
       <button
+        class="btn btn-ghost btn-icon"
+        title="Keyboard shortcuts (?)"
+        aria-label="Keyboard shortcuts"
+        aria-haspopup="dialog"
+        onclick={() => { shortcutsOpen = true; }}
+      >
+        <CircleHelp size={16} strokeWidth={1.8} />
+      </button>
+      <button
         class="btn btn-ghost phone-hide"
-        title={urlSaveStatus === 'failed' ? 'URL saved in address bar' : 'Copy share URL'}
-        onclick={saveSheetToUrl}
+        title={sheetSaveStatus === 'failed' ? 'URL saved, but local save failed' : 'Save sheet to this browser and URL'}
+        onclick={saveSheet}
       >
         <Save size={15} strokeWidth={1.8} />
-        {urlSaveStatus === 'saved' ? 'Copied' : urlSaveStatus === 'failed' ? 'URL saved' : 'Save URL'}
+        {sheetSaveStatus === 'saved' ? 'Saved' : sheetSaveStatus === 'failed' ? 'Save failed' : 'Save'}
       </button>
       <button class="btn phone-icon-only" title="Export" aria-label="Export" onclick={() => exportOpen = true}>
         <Share size={15} strokeWidth={1.8} />
@@ -471,6 +487,65 @@
 
 <BottomTabBar />
 <ExportModal open={exportOpen} onClose={() => { exportOpen = false; }} />
+
+{#if shortcutsOpen}
+  <button
+    class="fixed inset-0 z-[60] bg-black/35 [backdrop-filter:blur(2px)]"
+    aria-label="Close shortcuts dialog"
+    onclick={() => { shortcutsOpen = false; }}
+  ></button>
+
+  <div
+    class="fixed left-1/2 top-1/2 z-[61] w-[min(92vw,520px)] max-h-[min(86vh,620px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5 shadow-[0_24px_60px_rgb(18_24_29/0.18)]"
+    role="dialog"
+    aria-labelledby="shortcuts-title"
+    aria-modal="true"
+  >
+    <div class="mb-4 flex items-center justify-between gap-3">
+      <h2 id="shortcuts-title" class="font-serif text-[18px] font-semibold text-[var(--ink)]">Keyboard shortcuts</h2>
+      <button
+        class="grid h-8 w-8 place-items-center rounded-md text-[var(--ink-3)] hover:bg-[var(--surface-2)] hover:text-[var(--ink-2)] focus-visible:outline-2 focus-visible:outline-[color:color-mix(in_oklch,_var(--accent)_60%,_transparent)]"
+        onclick={() => { shortcutsOpen = false; }}
+        aria-label="Close"
+      >
+        <X size={16} strokeWidth={1.8} />
+      </button>
+    </div>
+
+    <div class="grid gap-5 sm:grid-cols-2">
+      <section>
+        <h3 class="mb-2 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Note input</h3>
+        <div class="shortcut-list">
+          <div><span><kbd>1</kbd></span><span>Whole note</span></div>
+          <div><span><kbd>2</kbd></span><span>Half note</span></div>
+          <div><span><kbd>3</kbd></span><span>Quarter note</span></div>
+          <div><span><kbd>4</kbd></span><span>Eighth note</span></div>
+          <div><span><kbd>5</kbd></span><span>Sixteenth note</span></div>
+          <div><span><kbd>.</kbd><kbd>D</kbd></span><span>Toggle dotted</span></div>
+          <div><span><kbd>R</kbd></span><span>Toggle rest</span></div>
+        </div>
+      </section>
+
+      <section>
+        <h3 class="mb-2 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Editing</h3>
+        <div class="shortcut-list">
+          <div><span><kbd>C</kbd></span><span>Chord mode</span></div>
+          <div><span><kbd>X</kbd></span><span>Replace selected</span></div>
+          <div><span><kbd>Del</kbd><kbd>Backspace</kbd></span><span>Delete selected</span></div>
+          <div><span><kbd>?</kbd></span><span>Show shortcuts</span></div>
+          <div><span><kbd>Esc</kbd></span><span>Close dialog</span></div>
+        </div>
+      </section>
+
+      <section class="sm:col-span-2">
+        <h3 class="mb-2 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Piano keyboard</h3>
+        <div class="shortcut-list">
+          <div><span><kbd>A</kbd><kbd>W</kbd><kbd>S</kbd><kbd>E</kbd><kbd>D</kbd><kbd>F</kbd><kbd>T</kbd><kbd>G</kbd><kbd>Y</kbd><kbd>H</kbd><kbd>U</kbd><kbd>J</kbd><kbd>K</kbd></span><span>Play one octave</span></div>
+        </div>
+      </section>
+    </div>
+  </div>
+{/if}
 
 <style>
   .staff-card {
@@ -684,6 +759,45 @@
     font-size: 11px;
   }
 
+  .shortcut-list {
+    display: grid;
+    gap: 8px;
+  }
+
+  .shortcut-list > div {
+    display: grid;
+    grid-template-columns: minmax(92px, max-content) 1fr;
+    align-items: center;
+    gap: 12px;
+    min-height: 28px;
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+
+  .shortcut-list > div > span:first-child {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .shortcut-list kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    height: 24px;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-bottom-width: 2px;
+    border-radius: 6px;
+    background: color-mix(in oklch, var(--surface-2) 58%, var(--surface));
+    color: var(--ink);
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+  }
+
   @media (max-width: 720px) {
     .staff-card {
       padding: 8px;
@@ -696,6 +810,11 @@
   }
 
   @media (max-width: 699px) {
+    .shortcut-list > div {
+      grid-template-columns: 1fr;
+      gap: 5px;
+    }
+
     .range-seg {
       height: 28px;
     }

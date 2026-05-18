@@ -82,6 +82,44 @@ class AppState {
     this.mut(sheets => sheets.map(s => s.id === this.currentSheetId ? fn(s) : s));
   }
 
+  private getSelectedNote(): Note | null {
+    if (!this.activeStaffId || !this.selectedMeasureId || !this.selectedNoteId) return null;
+    return this.currentSheet.staves
+      .find(staff => staff.id === this.activeStaffId)
+      ?.measures.find(measure => measure.id === this.selectedMeasureId)
+      ?.notes.find(note => note.id === this.selectedNoteId) ?? null;
+  }
+
+  private syncInputFromNote(note: Note): void {
+    this.selectedDuration = note.duration;
+    this.isDotted = note.dotted;
+    this.isRest = note.isRest;
+  }
+
+  setSelectedDuration(duration: Duration): void {
+    this.selectedDuration = duration;
+    if (this.getSelectedNote()) {
+      this.updateSelectedNoteDuration(duration, this.isDotted);
+      const note = this.getSelectedNote();
+      if (note) this.syncInputFromNote(note);
+      return;
+    }
+    this.isRest = false;
+  }
+
+  setDotted(dotted: boolean): void {
+    this.isDotted = dotted;
+    if (this.getSelectedNote()) {
+      this.updateSelectedNoteDuration(this.selectedDuration, dotted);
+      const note = this.getSelectedNote();
+      if (note) this.syncInputFromNote(note);
+    }
+  }
+
+  toggleDotted(): void {
+    this.setDotted(!this.isDotted);
+  }
+
   addSheet(title: string): void {
     const sheet = createNewSheet(title || 'Untitled');
     this.mut(s => [...s, sheet]);
@@ -259,18 +297,29 @@ class AppState {
 
   replaceSelectedNote(name: NoteName, accidental: Accidental, octave: number): void {
     if (!this.selectedNoteId || !this.selectedMeasureId || !this.activeStaffId) return;
-    const sid = this.activeStaffId;
-    const mid = this.selectedMeasureId;
-    const nid = this.selectedNoteId;
-    const replacement: Note = {
-      id: nid,
+    this.replaceSelectedNoteWith({
+      id: this.selectedNoteId,
       noteName: name,
       accidental,
       octave,
       duration: this.selectedDuration,
       dotted: this.isDotted,
       isRest: this.isRest,
-    };
+    });
+  }
+
+  updateSelectedNoteDuration(duration = this.selectedDuration, dotted = this.isDotted): void {
+    const note = this.getSelectedNote();
+    if (!note) return;
+    this.replaceSelectedNoteWith({ ...note, duration, dotted });
+  }
+
+  private replaceSelectedNoteWith(replacement: Note): void {
+    if (!this.selectedNoteId || !this.selectedMeasureId || !this.activeStaffId) return;
+    const sid = this.activeStaffId;
+    const mid = this.selectedMeasureId;
+    const nid = this.selectedNoteId;
+    replacement = { ...replacement, id: nid };
     this.mutCurrent(sheet => {
       let insertedMeasureIndex: number | null = null;
       let activeMeasureCount = 0;
@@ -596,6 +645,8 @@ class AppState {
       this.activeStaffId = staffId;
       this.selectedMeasureId = measureId;
       this.selectedNoteId = noteId;
+      const note = this.getSelectedNote();
+      if (note) this.syncInputFromNote(note);
     }
   }
 

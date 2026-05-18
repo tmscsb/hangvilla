@@ -3,6 +3,7 @@ import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, durationTo
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
 const VERSION = 5;
+export const SAVED_SHEET_STORAGE_KEY = 'hangvilla-saved-sheet-v1';
 
 // 12 bits per note:
 //   bit11    : isRest
@@ -308,4 +309,16 @@ export function loadSheetFromUrl(): Sheet | null {
   if (typeof window === 'undefined') return null;
   const s = new URLSearchParams(window.location.search).get('s');
   return s ? decodeSheet(s) : null;
+}
+
+export function saveSheetToLocalStorage(sheet: Sheet): string {
+  const encoded = encodeSheet(sheet);
+  localStorage.setItem(SAVED_SHEET_STORAGE_KEY, encoded);
+  return encoded;
+}
+
+export function loadSheetFromLocalStorage(): Sheet | null {
+  if (typeof localStorage === 'undefined') return null;
+  const encoded = localStorage.getItem(SAVED_SHEET_STORAGE_KEY);
+  return encoded ? decodeSheet(encoded) : null;
 }

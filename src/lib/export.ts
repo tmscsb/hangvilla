@@ -1,4 +1,3 @@
-import { jsPDF } from 'jspdf';
 import type { Sheet } from './music';
 
 export type ExportFormat = 'pdf' | 'png' | 'svg';
@@ -10,6 +9,7 @@ const PAGE_DIMS_MM: Record<PaperSize, [number, number]> = {
 };
 
 const EXPORT_BG = '#ffffff';
+const BRAVURA_FONT_URL = '/fonts/Bravura.woff2';
 
 interface ExportOptions {
   format: ExportFormat;
@@ -19,11 +19,13 @@ interface ExportOptions {
   scale?: number;
 }
 
+let bravuraFontCssPromise: Promise<string> | null = null;
+
 /**
  * Build composite SVG from rendered staff SVGs in the DOM.
  * Clones every rendered staff <svg> from the current page, stacks them vertically.
  */
-function buildCompositeSvg(opts: ExportOptions): SVGSVGElement {
+async function buildCompositeSvg(opts: ExportOptions): Promise<SVGSVGElement> {
   const staffSvgs = Array.from(document.querySelectorAll<SVGSVGElement>('.staff-card svg[role="img"]'));
   if (staffSvgs.length === 0) throw new Error('No staves to export');
 
@@ -58,6 +60,15 @@ function buildCompositeSvg(opts: ExportOptions): SVGSVGElement {
   out.setAttribute('width', String(docW));
   out.setAttribute('height', String(docH));
   out.setAttribute('viewBox', `0 0 ${docW} ${docH}`);
+
+  const fontCss = await getBravuraFontCss();
+  if (fontCss) {
+    const defs = document.createElementNS(NS, 'defs');
+    const style = document.createElementNS(NS, 'style');
+    style.textContent = fontCss;
+    defs.appendChild(style);
+    out.appendChild(defs);
+  }
 
   // Cream paper background
   const bg = document.createElementNS(NS, 'rect');
@@ -111,11 +122,44 @@ function buildCompositeSvg(opts: ExportOptions): SVGSVGElement {
   return out;
 }
 
+function getBravuraFontCss(): Promise<string> {
+  bravuraFontCssPromise ??= fetch(BRAVURA_FONT_URL)
+    .then((res) => {
+      if (!res.ok) throw new Error(`Could not load Bravura font (${res.status})`);
+      return res.blob();
+    })
+    .then(blobToDataUrl)
+    .then((dataUrl) => `
+      @font-face {
+        font-family: 'Bravura';
+        src: url('${dataUrl}') format('woff2');
+        font-weight: normal;
+        font-style: normal;
+        font-display: block;
+      }
+    `)
+    .catch((err) => {
+      console.warn('Export will continue without embedded Bravura font:', err);
+      return '';
+    });
+  return bravuraFontCssPromise;
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read font data'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 function inlineColors(el: Element, ink: string): void {
   const replaceVar = (v: string | null) => {
     if (!v) return v;
     if (v.includes('var(--accent)')) return ink;
     if (v.includes('var(--ink)') || v.includes('var(--staff-line)') || v === 'currentColor') return ink;
+    if (v.includes('var(--surface)') || v.includes('var(--paper)')) return EXPORT_BG;
     return v;
   };
   for (const attr of ['fill', 'stroke']) {
@@ -201,7 +245,7 @@ function sanitizeFilename(s: string): string {
 }
 
 export async function exportSheet(sheet: Sheet, opts: ExportOptions): Promise<void> {
-  const svg = buildCompositeSvg(opts);
+  const svg = await buildCompositeSvg(opts);
   const base = sanitizeFilename(opts.title || sheet.title);
 
   if (opts.format === 'svg') {
@@ -217,6 +261,7 @@ export async function exportSheet(sheet: Sheet, opts: ExportOptions): Promise<vo
   }
 
   // PDF
+  const { jsPDF } = await import('jspdf');
   const { blob: pngBlob, width: svgW, height: svgH } = await svgToPngBlob(svg, 2);
   const pngDataUrl: string = await new Promise(res => {
     const r = new FileReader();
