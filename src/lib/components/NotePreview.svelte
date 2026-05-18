@@ -3,7 +3,7 @@
   import { midiToNoteInKey, noteToMidiInKey, noteToStaffStep } from '$lib/music';
   import type { Accidental, NoteName } from '$lib/music';
 
-  let collapsed = $state(false);
+  let collapsed = $state(true);
 
   const LS = 7;
   const HS = LS / 2;

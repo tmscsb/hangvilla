@@ -1,9 +1,12 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
+  import { getShareUrl } from '$lib/sheet-url';
+  import type { Sheet } from '$lib/music';
   import Copy from '@lucide/svelte/icons/copy';
   import Download from '@lucide/svelte/icons/download';
   import FileUp from '@lucide/svelte/icons/file-up';
   import Plus from '@lucide/svelte/icons/plus';
+  import Share2 from '@lucide/svelte/icons/share-2';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Upload from '@lucide/svelte/icons/upload';
   import X from '@lucide/svelte/icons/x';
@@ -13,6 +16,8 @@
   let editTitle = $state('');
   let showImport = $state(false);
   let importText = $state('');
+  let copiedSheetId = $state<string | null>(null);
+  let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
   function createSheet() {
     app.addSheet(newTitle.trim() || 'Untitled');
@@ -35,6 +40,37 @@
     const s = app.sheets.find(x => x.id === id);
     a.download = `${s?.title ?? 'sheet'}.json`;
     a.click();
+  }
+
+  function copyWithFallback(text: string): void {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    document.body.appendChild(textarea);
+    textarea.select();
+    document.execCommand('copy');
+    document.body.removeChild(textarea);
+  }
+
+  async function handleCopyLink(sheet: Sheet) {
+    const url = getShareUrl(sheet);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        copyWithFallback(url);
+      }
+      copiedSheetId = sheet.id;
+      if (copiedTimer) clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => { copiedSheetId = null; }, 1600);
+    } catch {
+      copyWithFallback(url);
+      copiedSheetId = sheet.id;
+      if (copiedTimer) clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => { copiedSheetId = null; }, 1600);
+    }
   }
 
   function handleFileImport(e: Event) {
@@ -99,6 +135,12 @@
               aria-label="Duplicate sheet"
               onclick={(e) => { e.stopPropagation(); app.duplicateSheet(sheet.id); }}
             ><Copy size={13} strokeWidth={1.8} /></button>
+            <button
+              class="sheet-action"
+              title={copiedSheetId === sheet.id ? 'Copied link' : 'Copy link'}
+              aria-label={`Copy ${sheet.title} link`}
+              onclick={(e) => { e.stopPropagation(); handleCopyLink(sheet); }}
+            ><Share2 size={13} strokeWidth={1.8} /></button>
             <button
               class="sheet-action"
               title="Export"
