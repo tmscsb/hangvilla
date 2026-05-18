@@ -347,11 +347,40 @@ class AppState {
   moveStaff(staffId: string, direction: -1 | 1): void {
     this.mutCurrent(sheet => {
       const index = sheet.staves.findIndex(staff => staff.id === staffId);
-      const targetIndex = index + direction;
-      if (index < 0 || targetIndex < 0 || targetIndex >= sheet.staves.length) return sheet;
+      if (index < 0) return sheet;
       const staves = [...sheet.staves];
-      const [staff] = staves.splice(index, 1);
-      staves.splice(targetIndex, 0, staff);
+
+      const groupRangeAt = (at: number): { start: number; end: number } => {
+        const groupId = staves[at]?.groupId;
+        if (!groupId) return { start: at, end: at };
+
+        let start = at;
+        while (start > 0 && staves[start - 1].groupId === groupId) start--;
+
+        let end = at;
+        while (end < staves.length - 1 && staves[end + 1].groupId === groupId) end++;
+
+        return { start, end };
+      };
+
+      const current = staves[index];
+      const targetIndex = index + direction;
+      if (!current || targetIndex < 0 || targetIndex >= staves.length) return sheet;
+
+      if (current.groupId && staves[targetIndex]?.groupId === current.groupId) {
+        const [staff] = staves.splice(index, 1);
+        staves.splice(targetIndex, 0, staff);
+        return { ...sheet, staves };
+      }
+
+      const movingRange = groupRangeAt(index);
+      const moving = staves.splice(movingRange.start, movingRange.end - movingRange.start + 1);
+      const neighborIndex = direction < 0 ? movingRange.start - 1 : movingRange.start;
+      if (neighborIndex < 0 || neighborIndex >= staves.length) return sheet;
+
+      const neighborRange = groupRangeAt(neighborIndex);
+      const insertIndex = direction < 0 ? neighborRange.start : neighborRange.end + 1;
+      staves.splice(insertIndex, 0, ...moving);
       return { ...sheet, staves };
     });
     this.activeStaffId = staffId;

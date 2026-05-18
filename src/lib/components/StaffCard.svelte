@@ -114,7 +114,7 @@
     </div>
 
     <div
-      class="staff-scroll-row overflow-x-auto overflow-y-visible px-1 py-0 cursor-pointer [scrollbar-color:var(--line)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar]:h-[5px] [&::-webkit-scrollbar]:w-[5px] [&::-webkit-scrollbar-thumb]:rounded-[3px] [&::-webkit-scrollbar-thumb]:bg-[var(--line)]"
+      class="staff-scroll-row overflow-x-auto overflow-y-visible cursor-pointer [scrollbar-color:var(--line)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar]:h-[5px] [&::-webkit-scrollbar]:w-[5px] [&::-webkit-scrollbar-thumb]:rounded-[3px] [&::-webkit-scrollbar-thumb]:bg-[var(--line)]"
       use:registerStaffScroll={staff.id}
       role="button"
       tabindex="0"
@@ -137,6 +137,7 @@
 
 <style>
   .staff-card {
+    position: relative;
     padding: 8px 10px;
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -200,6 +201,7 @@
 
   .staff-scroll-row {
     min-width: 0;
+    padding: 0 4px;
   }
 
   .staff-card.grouped {
@@ -219,6 +221,50 @@
     color: var(--accent);
   }
 
+  @media (min-width: 721px) {
+    .staff-card {
+      padding: 0;
+      overflow: hidden;
+    }
+
+    .staff-row {
+      display: block;
+    }
+
+    .staff-action-strip {
+      position: absolute;
+      top: 2px;
+      left: 7px;
+      z-index: 2;
+      flex-direction: row;
+      width: auto;
+      height: 28px;
+      padding: 2px;
+      gap: 2px;
+      background: color-mix(in oklch, var(--surface) 88%, transparent);
+      box-shadow: 0 1px 3px rgb(18 24 29 / 0.08);
+    }
+
+    .staff-icon-button {
+      width: 24px;
+      height: 24px;
+    }
+
+    .staff-scroll-row {
+      width: 100%;
+      padding: 0;
+    }
+
+    .staff-card.grouped {
+      border-left-width: 3px;
+    }
+
+    .staff-card.group-first,
+    .staff-card.group-last {
+      padding-block: 0;
+    }
+  }
+
   @media (max-width: 720px) {
     .staff-card {
       padding: 7px 6px;
@@ -234,6 +280,10 @@
       gap: 2px;
       width: 30px;
       padding: 3px 0;
+    }
+
+    .staff-scroll-row {
+      padding: 0 4px;
     }
   }
 </style>
