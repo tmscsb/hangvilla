@@ -1,13 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from '$lib/state.svelte';
-  import { noteToMidiInKey } from '$lib/music';
-  import { playMidi } from '$lib/audio';
 
   import SheetSidebar from '$lib/components/SheetSidebar.svelte';
   import NoteToolbar from '$lib/components/NoteToolbar.svelte';
   import PlaybackControls from '$lib/components/PlaybackControls.svelte';
-  import StaffRenderer from '$lib/components/StaffRenderer.svelte';
+  import StaffCard from '$lib/components/StaffCard.svelte';
   import NotePreview from '$lib/components/NotePreview.svelte';
   import PianoKeyboard from '$lib/components/PianoKeyboard.svelte';
   import BottomTabBar from '$lib/components/BottomTabBar.svelte';
@@ -23,11 +21,8 @@
   import CircleHelp from '@lucide/svelte/icons/circle-help';
   import X from '@lucide/svelte/icons/x';
   import Plus from '@lucide/svelte/icons/plus';
-  import Trash from '@lucide/svelte/icons/trash';
   import Link from '@lucide/svelte/icons/link';
   import Link2Off from '@lucide/svelte/icons/link-2-off';
-  import Volume2 from '@lucide/svelte/icons/volume-2';
-  import VolumeX from '@lucide/svelte/icons/volume-x';
 
   const sheet = $derived(app.currentSheet);
   const staves = $derived(sheet?.staves ?? []);
@@ -365,88 +360,20 @@
           {#each staves as staff, si}
             {@const connToNext = isConnectedToNext(si)}
             {@const connToPrev = si > 0 && isConnectedToNext(si - 1)}
-            {@const inGroup = !!staff.groupId}
             {@const nextStaff = si < staves.length - 1 ? staves[si + 1] : null}
             {@const canLink = !!nextStaff && (!staff.groupId || staff.groupId !== nextStaff.groupId)}
-            {@const playSelected = app.isPlaybackStaffSelected(staff.id)}
 
-            <section
-              class="staff-card fade-in max-[720px]:rounded-md"
-              class:active={app.activeStaffId === staff.id}
-              class:grouped={inGroup}
-              class:group-first={inGroup && !connToPrev}
-              class:group-last={inGroup && !connToNext}
-              style="margin-bottom: {nextStaff ? '0' : '8px'};"
-            >
-              <div class="flex items-center justify-between gap-3 mb-0">
-                <div class="flex items-center gap-[7px]">
-                  <span class="font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] leading-none text-[var(--muted)] tracking-[0.08em] uppercase">{staff.clef === 'treble' ? 'Treble' : 'Bass'} clef</span>
-                  {#if app.activeStaffId === staff.id}
-                    <span class="tag tag-accent"><span class="tag-dot"></span>Active</span>
-                  {/if}
-                  {#if staff.groupId}
-                    <span class="tag">
-                      <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M10 13a5 5 0 007 0l3-3a5 5 0 00-7-7l-1 1M14 11a5 5 0 00-7 0l-3 3a5 5 0 007 7l1-1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-                      </svg>
-                      Linked
-                    </span>
-                  {/if}
-                  {#if playSelected}
-                    <span class="tag tag-accent">Play</span>
-                  {/if}
-                </div>
-                <div class="flex items-center gap-[7px]">
-                  <button
-                    class="btn btn-ghost btn-icon staff-play-btn"
-                    class:active={playSelected}
-                    onclick={(e) => { e.stopPropagation(); app.togglePlaybackStaff(staff.id); }}
-                    title={playSelected ? 'Remove staff from selected playback' : 'Add staff to selected playback'}
-                    aria-label={playSelected ? 'Remove staff from selected playback' : 'Add staff to selected playback'}
-                    aria-pressed={playSelected}
-                  >
-                    {#if playSelected}
-                      <Volume2 size={14} strokeWidth={1.9} />
-                    {:else}
-                      <VolumeX size={14} strokeWidth={1.9} />
-                    {/if}
-                  </button>
-                  <button
-                    class="btn btn-ghost btn-icon"
-                    onclick={(e) => { e.stopPropagation(); app.removeStaff(staff.id); }}
-                    disabled={staves.length <= 1}
-                    title="Remove staff"
-                    aria-label="Remove staff"
-                  >
-                    <Trash size={14} strokeWidth={1.8} />
-                  </button>
-                </div>
-              </div>
-
-              <div
-                class="overflow-x-auto overflow-y-visible px-1 py-0 cursor-pointer [scrollbar-color:var(--line)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar]:h-[5px] [&::-webkit-scrollbar]:w-[5px] [&::-webkit-scrollbar-thumb]:rounded-[3px] [&::-webkit-scrollbar-thumb]:bg-[var(--line)]"
-                use:registerStaffScroll={staff.id}
-                role="button"
-                tabindex="0"
-                onscroll={() => syncLinkedStaffScroll(staff.id)}
-                onclick={() => { app.activeStaffId = staff.id; app.selectedNoteId = null; app.selectedMeasureId = null; }}
-                onkeydown={(e) => { if (e.key === 'Enter') app.activeStaffId = staff.id; }}
-              >
-                <StaffRenderer
-                  {staff}
-                  {sheet}
-                  {screenSize}
-                  isFirst={true}
-                  onNoteClick={(sid, mid, nid) => {
-                    app.selectNote(sid, mid, nid);
-                    const st = staves.find(s => s.id === sid);
-                    const note = st?.measures.find(m => m.id === mid)?.notes.find(n => n.id === nid);
-                    if (note && !note.isRest) playMidi(noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature));
-                  }}
-                  onMeasureClick={(sid, mid) => app.selectMeasure(sid, mid)}
-                />
-              </div>
-            </section>
+            <StaffCard
+              {staff}
+              {sheet}
+              {screenSize}
+              staffCount={staves.length}
+              hasNextStaff={!!nextStaff}
+              {connToPrev}
+              {connToNext}
+              {registerStaffScroll}
+              onStaffScroll={syncLinkedStaffScroll}
+            />
 
             {#if nextStaff}
               <div
@@ -607,42 +534,6 @@
 {/if}
 
 <style>
-  .staff-card {
-    padding: 6px 14px 9px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--surface);
-    box-shadow: 0 1px 2px rgb(18 24 29 / 0.04);
-    transition: border-color 150ms, box-shadow 150ms, padding 150ms;
-  }
-
-  .staff-card:hover {
-    border-color: color-mix(in oklch, var(--muted) 50%, var(--line));
-  }
-
-  .staff-card.active {
-    border-color: color-mix(in oklch, var(--accent) 64%, var(--line));
-    box-shadow: 0 0 0 1px color-mix(in oklch, var(--accent) 44%, transparent), 0 8px 24px rgb(18 24 29 / 0.07);
-  }
-
-  .staff-card.grouped {
-    border-left: 3px solid color-mix(in oklch, var(--accent) 76%, transparent);
-  }
-
-  .staff-card.group-first {
-    padding-top: 7px;
-  }
-
-  .staff-card.group-last {
-    padding-bottom: 11px;
-  }
-
-  .staff-play-btn.active {
-    border-color: color-mix(in oklch, var(--accent) 45%, var(--line));
-    background: color-mix(in oklch, var(--accent) 10%, var(--surface));
-    color: var(--accent);
-  }
-
   .staff-connector {
     position: relative;
     display: flex;
@@ -880,11 +771,6 @@
   }
 
   @media (max-width: 720px) {
-    .staff-card {
-      padding: 8px;
-      border-radius: 6px;
-    }
-
     .staff-connector {
       min-height: 30px;
     }

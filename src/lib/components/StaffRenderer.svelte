@@ -20,7 +20,7 @@
   const lineSpacingByDensity = { tight: 8, normal: 10, loose: 12 } as const;
   const beatWidthByDensity = { tight: 26, normal: 30, loose: 34 } as const;
   const LS = $derived(compact ? 9 : lineSpacingByDensity[app.staffDensity]);
-  const ST = $derived(compact ? 18 : 22);                       // staff top
+  const ST = $derived(compact ? 38 : Math.round(4.2 * LS));     // staff top
   const HS = $derived(LS / 2);                                  // half step
   const BW = $derived(isMobile ? 22 : compact ? 24 : beatWidthByDensity[app.staffDensity]); // beat width (quarter note)
   const NRX = $derived(compact ? 5.1 : 6.3);                   // notehead rx
@@ -45,7 +45,7 @@
   const SHARP_STEPS_BASS   = [6, 3, 7, 4, 1, 5, 2];
   const FLAT_STEPS_BASS    = [2, 5, 1, 4, 0, 3, -1];
 
-  const STAFF_H = $derived(ST + 4 * LS + (compact ? 18 : 24));
+  const STAFF_H = $derived(ST + 4 * LS + (compact ? 24 : Math.round(3 * LS)));
   const LW = $derived(NRX * 2 + 4);           // ledger line width
 
   function lY(i: number) { return ST + i * LS; }
@@ -170,6 +170,7 @@
 
   function previewAddsMeasure(): boolean {
     if (app.activeStaffId !== staff.id) return false;
+    if (app.selectedNoteId || app.selectedMeasureId) return false;
     if (cursorMeasureId !== lastMeasureId) return false;
     const measure = staff.measures.find(m => m.id === cursorMeasureId);
     if (!measure) return false;

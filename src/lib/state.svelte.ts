@@ -332,6 +332,19 @@ class AppState {
     this.selectedPlaybackStaffIds = this.selectedPlaybackStaffIds.filter(id => id !== staffId);
   }
 
+  moveStaff(staffId: string, direction: -1 | 1): void {
+    this.mutCurrent(sheet => {
+      const index = sheet.staves.findIndex(staff => staff.id === staffId);
+      const targetIndex = index + direction;
+      if (index < 0 || targetIndex < 0 || targetIndex >= sheet.staves.length) return sheet;
+      const staves = [...sheet.staves];
+      const [staff] = staves.splice(index, 1);
+      staves.splice(targetIndex, 0, staff);
+      return { ...sheet, staves };
+    });
+    this.activeStaffId = staffId;
+  }
+
   togglePlaybackStaff(staffId: string): void {
     const selected = new Set(this.selectedPlaybackStaffIds);
     if (selected.has(staffId)) selected.delete(staffId);
@@ -372,19 +385,13 @@ class AppState {
       if (s1.groupId && s1.groupId === s2.groupId) return sheet;
       const gid = s1.groupId || s2.groupId || genId();
       const oldGid2 = s2.groupId !== gid ? s2.groupId : undefined;
-      const maxMeasures = Math.max(...sheet.staves
-        .filter(s => s.id === id1 || (s1.groupId && s.groupId === s1.groupId)
-                  || s.id === id2 || (oldGid2 && s.groupId === oldGid2))
-        .map(s => s.measures.length));
       return {
         ...sheet,
         staves: sheet.staves.map(s => {
           const join = s.id === id1 || (s1.groupId ? s.groupId === s1.groupId : false)
                     || s.id === id2 || (oldGid2 ? s.groupId === oldGid2 : false);
           if (!join) return s;
-          const measures = [...s.measures];
-          while (measures.length < maxMeasures) measures.push(createEmptyMeasure());
-          return { ...s, groupId: gid, measures };
+          return { ...s, groupId: gid };
         })
       };
     });
@@ -460,9 +467,6 @@ class AppState {
     const nid = this.selectedNoteId;
     replacement = { ...replacement, id: nid };
     this.mutCurrent(sheet => {
-      let insertedMeasureIndex: number | null = null;
-      let removedMeasureIndexes: number[] = [];
-      let activeMeasureCount = 0;
       const staves = sheet.staves.map(staff => {
         if (staff.id !== sid) return staff;
         const cap = getMeasureCapacity(sheet.timeSignature);
@@ -489,27 +493,8 @@ class AppState {
 
         const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap, nid);
         if (!reflow) return staff;
-        insertedMeasureIndex = reflow.insertedMeasureIndex;
-        removedMeasureIndexes = reflow.removedMeasureIndexes;
-        activeMeasureCount = reflow.measures.length;
         return { ...staff, measures: reflow.measures };
       });
-      const activeStaff = staves.find(staff => staff.id === sid);
-      if (activeStaff && activeStaff.groupId && (insertedMeasureIndex !== null || removedMeasureIndexes.length > 0)) {
-        return {
-          ...sheet,
-          staves: staves.map(staff => {
-            if (staff.id === sid || staff.groupId !== activeStaff.groupId) return staff;
-            const measures = [...staff.measures];
-            if (insertedMeasureIndex !== null) measures.splice(insertedMeasureIndex, 0, createEmptyMeasure());
-            for (const index of [...removedMeasureIndexes].sort((a, b) => b - a)) {
-              if (measures[index]?.notes.length === 0 && measures.length > 1) measures.splice(index, 1);
-            }
-            while (measures.length < activeMeasureCount) measures.push(createEmptyMeasure());
-            return { ...staff, measures };
-          })
-        };
-      }
       return { ...sheet, staves };
     });
   }
@@ -603,12 +588,10 @@ class AppState {
         : null;
       this.activeStaffId = staffId;
       let addedMeasureId: string | null = null;
-      let insertedMeasureIndex: number | null = null;
       this.mutCurrent(sheet => {
         const cap = getMeasureCapacity(sheet.timeSignature);
         const need = durationToBeats(note.duration, note.dotted);
         if (need > cap + BEAT_EPS) return sheet;
-        let activeMeasureCount = 0;
         const staves = sheet.staves.map(staff => {
           if (staff.id !== staffId) return staff;
           const measures = [...staff.measures];
@@ -618,7 +601,6 @@ class AppState {
           if (!target) {
             const newMeasure = { id: genId(), notes: [note] };
             measures.push(newMeasure);
-            insertedMeasureIndex = measures.length - 1;
             addedMeasureId = newMeasure.id;
           } else if (measureUsedBeats(target.notes) + need <= cap + BEAT_EPS) {
             const insertIndex = insertBeforeNoteId ? target.notes.findIndex(n => n.id === insertBeforeNoteId) : -1;
@@ -628,29 +610,11 @@ class AppState {
             addedMeasureId = target.id;
           } else {
             const newMeasure = { id: genId(), notes: [note] };
-            insertedMeasureIndex = measureIndex + 1;
-            measures.splice(insertedMeasureIndex, 0, newMeasure);
+            measures.splice(measureIndex + 1, 0, newMeasure);
             addedMeasureId = newMeasure.id;
           }
-          activeMeasureCount = measures.length;
           return { ...staff, measures };
         });
-        const activeStaff = staves.find(s => s.id === staffId);
-        const groupId = activeStaff?.groupId;
-        if (groupId && activeMeasureCount > 0) {
-          return {
-            ...sheet,
-            staves: staves.map(s => {
-              if (s.groupId !== groupId || s.id === staffId) return s;
-              const measures = [...s.measures];
-              if (insertedMeasureIndex !== null) {
-                measures.splice(insertedMeasureIndex, 0, createEmptyMeasure());
-              }
-              while (measures.length < activeMeasureCount) measures.push(createEmptyMeasure());
-              return { ...s, measures };
-            })
-          };
-        }
         return { ...sheet, staves };
       });
       this.selectedNoteId = note.id;
@@ -808,8 +772,6 @@ class AppState {
     this.withHistory(() => {
       if (this.selectedNoteId === noteId) { this.selectedNoteId = null; this.selectedMeasureId = null; }
       this.mutCurrent(sheet => {
-        let removedMeasureIndexes: number[] = [];
-        let activeMeasureCount = 0;
         const staves = sheet.staves.map(staff => {
           if (staff.id !== staffId) return staff;
           const cap = getMeasureCapacity(sheet.timeSignature);
@@ -824,27 +786,8 @@ class AppState {
           };
           const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap);
           if (!reflow) return staff;
-          removedMeasureIndexes = reflow.removedMeasureIndexes;
-          activeMeasureCount = reflow.measures.length;
           return { ...staff, measures: reflow.measures };
         });
-
-        const activeStaff = staves.find(staff => staff.id === staffId);
-        if (activeStaff && activeStaff.groupId && removedMeasureIndexes.length > 0) {
-          return {
-            ...sheet,
-            staves: staves.map(staff => {
-              if (staff.id === staffId || staff.groupId !== activeStaff.groupId) return staff;
-              const measures = [...staff.measures];
-              for (const index of [...removedMeasureIndexes].sort((a, b) => b - a)) {
-                if (measures[index]?.notes.length === 0 && measures.length > 1) measures.splice(index, 1);
-              }
-              while (measures.length < activeMeasureCount) measures.push(createEmptyMeasure());
-              return { ...staff, measures };
-            })
-          };
-        }
-
         return { ...sheet, staves };
       });
     });
@@ -888,22 +831,6 @@ class AppState {
       const measureIndex = staff.measures.findIndex(m => m.id === mid);
       if (measureIndex < 0) return sheet;
 
-      const groupId = staff.groupId;
-      if (groupId) {
-        const grouped = sheet.staves.filter(s => s.groupId === groupId);
-        const canDeleteGroup = grouped.every(s =>
-          s.measures.length > 1 && !!s.measures[measureIndex]
-        );
-        if (!canDeleteGroup) return sheet;
-        deleted = true;
-        return {
-          ...sheet,
-          staves: sheet.staves.map(s => s.groupId === groupId
-            ? { ...s, measures: s.measures.filter((_, i) => i !== measureIndex) }
-            : s)
-        };
-      }
-
       deleted = true;
       return {
         ...sheet,
@@ -925,17 +852,11 @@ class AppState {
     const measureIndex = staff.measures.findIndex(m => m.id === mid);
     if (measureIndex < 0) return null;
 
-    const sourceStaves = staff.groupId
-      ? sheet.staves.filter(s => s.groupId === staff.groupId)
-      : [staff];
-    const measures = sourceStaves
-      .map(s => s.measures[measureIndex])
-      .filter((measure): measure is Measure => !!measure)
-      .map(measure => this.cloneMeasureTemplate(measure));
-    if (!measures.length) return null;
+    const measure = staff.measures[measureIndex];
+    if (!measure) return null;
 
-    this.segmentClipboard = measures;
-    return JSON.stringify({ kind: SEGMENT_CLIPBOARD_KIND, version: 1, measures });
+    this.segmentClipboard = [this.cloneMeasureTemplate(measure)];
+    return JSON.stringify({ kind: SEGMENT_CLIPBOARD_KIND, version: 1, measures: this.segmentClipboard });
   }
 
   async copySelectedMeasureToClipboard(): Promise<boolean> {
@@ -985,21 +906,17 @@ class AppState {
       if (!staff) return sheet;
       const measureIndex = staff.measures.findIndex(m => m.id === mid);
       if (measureIndex < 0) return sheet;
+      const source = this.segmentClipboard![0];
+      if (!source) return sheet;
 
-      const groupId = staff.groupId;
-      let targetIndex = 0;
       return {
         ...sheet,
         staves: sheet.staves.map(s => {
-          const applies = groupId ? s.groupId === groupId : s.id === sid;
-          if (!applies) return s;
-          const source = this.segmentClipboard![targetIndex] ?? this.segmentClipboard![0];
-          targetIndex++;
-          if (!s.measures[measureIndex]) return s;
+          if (s.id !== sid || !s.measures[measureIndex]) return s;
           const measures = s.measures.map((measure, index) => {
             if (index !== measureIndex) return measure;
             const copy = this.copyMeasureIntoTarget(source, measure.id);
-            if (s.id === sid) pasted = true;
+            pasted = true;
             return copy;
           });
           return { ...s, measures };
@@ -1054,13 +971,11 @@ class AppState {
       if (measureIndex < 0) return sheet;
       const current = staff.measures[measureIndex];
       const nextValue = kind === 'start' ? !current.repeatStart : !current.repeatEnd;
-      const targetGroup = staff.groupId;
 
       return {
         ...sheet,
         staves: sheet.staves.map(s => {
-          const applies = targetGroup ? s.groupId === targetGroup : s.id === sid;
-          if (!applies || !s.measures[measureIndex]) return s;
+          if (s.id !== sid || !s.measures[measureIndex]) return s;
           return {
             ...s,
             measures: s.measures.map((m, i) => {
