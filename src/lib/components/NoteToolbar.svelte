@@ -5,6 +5,7 @@
   import Settings from '@lucide/svelte/icons/settings';
   import Plus from '@lucide/svelte/icons/plus';
   import Replace from '@lucide/svelte/icons/replace';
+  import Repeat2 from '@lucide/svelte/icons/repeat-2';
 
   const durations: Array<{ d: Duration; title: string }> = [
     { d: '1', title: 'Whole' },
@@ -15,6 +16,12 @@
   ];
 
   const sheet = $derived(app.currentSheet);
+  const selectedMeasure = $derived.by(() => {
+    if (!sheet || !app.activeStaffId || !app.selectedMeasureId) return null;
+    return sheet.staves
+      .find(staff => staff.id === app.activeStaffId)
+      ?.measures.find(measure => measure.id === app.selectedMeasureId) ?? null;
+  });
 
   // Width-based layout breakpoints
   let toolbarEl = $state<HTMLDivElement | null>(null);
@@ -234,7 +241,7 @@
       </button>
     </div>
 
-    {#if isDesktop || settingsOpen}
+    {#if isDesktop}
       <div class="divider"></div>
       {@render settingsPanel()}
     {/if}
@@ -248,12 +255,41 @@
           title={app.replaceMode ? 'Piano input replaces selected note' : 'Piano input appends notes'}
           aria-label="Toggle replace selected note"
           aria-pressed={app.replaceMode}
+          aria-keyshortcuts="X"
         >
           <Replace size={13} strokeWidth={2} />
           <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[12px] font-bold tracking-[0] opacity-90">Replace</span>
         </button>
+        <span class="kbd">X</span>
         <span class="kbd">Del</span>
         <span class="group-label">delete note</span>
+      </div>
+    {:else if app.selectedMeasureId}
+      <div class="toolbar-group toolbar-group--inline gap-[8px]">
+        <span class="tag tag-accent">Segment selected</span>
+        <button
+          class="icon-btn flex-row gap-1.25 px-3.5 py-1 min-w-[unset]"
+          class:active={!!selectedMeasure?.repeatStart}
+          onclick={() => app.toggleSelectedRepeat('start')}
+          title="Toggle start repeat"
+          aria-label="Toggle start repeat"
+          aria-pressed={!!selectedMeasure?.repeatStart}
+        >
+          <Repeat2 size={13} strokeWidth={2} />
+          <span class="repeat-glyph">|:</span>
+        </button>
+        <button
+          class="icon-btn flex-row gap-1.25 px-3.5 py-1 min-w-[unset]"
+          class:active={!!selectedMeasure?.repeatEnd}
+          onclick={() => app.toggleSelectedRepeat('end')}
+          title="Toggle end repeat"
+          aria-label="Toggle end repeat"
+          aria-pressed={!!selectedMeasure?.repeatEnd}
+        >
+          <span class="repeat-glyph">:|</span>
+        </button>
+        <span class="kbd">Del</span>
+        <span class="group-label">delete segment</span>
       </div>
     {:else}
       <div style="flex: 1;"></div>
@@ -298,6 +334,7 @@
   /* toolbar-row: complex backdrop + position:relative for popover */
   .toolbar-row {
     position: relative;
+    z-index: 20;
     display: flex;
     align-items: flex-end;
     gap: 12px;
@@ -535,6 +572,13 @@
     padding: 2px 8px;
     border-radius: 5px;
     color: var(--ink);
+  }
+
+  .repeat-glyph {
+    font-family: 'Bravura', 'Times New Roman', serif;
+    font-size: 16px;
+    line-height: 1;
+    font-weight: 700;
   }
 
   /* settings-popover: animation + absolute positioning */

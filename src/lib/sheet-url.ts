@@ -2,7 +2,7 @@ import type { Sheet, Staff, Note, Measure, Clef, Duration } from './music';
 import { genId, midiToNote, noteToMidi, getMeasureCapacity, durationToBeats } from './music';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
-const VERSION = 2;
+const VERSION = 3;
 
 // 12 bits per note:
 //   bit11    : isRest
@@ -101,9 +101,13 @@ function readVar(buf: Uint8Array, p: number): [number, number] {
   throw new Error('Truncated varint');
 }
 
-// v2 binary layout:
+function encodeMeasureFlags(measure: Measure): number {
+  return (measure.repeatStart ? 1 : 0) | (measure.repeatEnd ? 2 : 0);
+}
+
+// v3 binary layout:
 //   byte version, var title byte len, title, ts num, ts den, key+7, var tempo, var staff count
-//   per staff: byte clef/group, var measure count, per measure: var note count, packed 12-bit notes
+//   per staff: byte clef/group, var measure count, per measure: byte flags, var note count, packed 12-bit notes
 export function encodeSheet(sheet: Sheet): string {
   const titleBytes = new TextEncoder().encode(sheet.title);
   const groupIds = [...new Set(
@@ -118,7 +122,7 @@ export function encodeSheet(sheet: Sheet): string {
     varSize(sheet.staves.length) +
     sheet.staves.reduce((staffTotal, st, si) => {
       return staffTotal + 1 + varSize(st.measures.length) + st.measures.reduce((measureTotal, m, mi) => {
-        return measureTotal + varSize(m.notes.length) + noteChunks[si][mi].length;
+        return measureTotal + 1 + varSize(m.notes.length) + noteChunks[si][mi].length;
       }, 0);
     }, 0);
 
@@ -140,8 +144,10 @@ export function encodeSheet(sheet: Sheet): string {
     buf[p++] = (st.clef === 'bass' ? 0x80 : 0) | (groupIdx & 0x7f);
     p = writeVar(buf, p, st.measures.length);
     for (let mi = 0; mi < st.measures.length; mi++) {
-      const notes = st.measures[mi].notes;
+      const measure = st.measures[mi];
+      const notes = measure.notes;
       const chunk = noteChunks[si][mi];
+      buf[p++] = encodeMeasureFlags(measure);
       p = writeVar(buf, p, notes.length);
       buf.set(chunk, p);
       p += chunk.length;
@@ -155,7 +161,8 @@ export function decodeSheet(encoded: string): Sheet | null {
   try {
     const buf = fromBase64Url(encoded);
     if (buf[0] === 1) return decodeSheetV1(buf);
-    if (buf[0] !== VERSION) return null;
+    if (buf[0] !== 2 && buf[0] !== VERSION) return null;
+    const version = buf[0];
     let p = 1;
 
     let titleLen: number;
@@ -184,12 +191,18 @@ export function decodeSheet(encoded: string): Sheet | null {
       [measureCount, p] = readVar(buf, p);
 
       for (let mi = 0; mi < measureCount; mi++) {
+        const flags = version >= 3 ? buf[p++] : 0;
         let noteCount: number;
         [noteCount, p] = readVar(buf, p);
         const noteBytes = Math.ceil(noteCount / 2) * 3;
         const notesBuf = buf.slice(p, p + noteBytes);
         p += noteBytes;
-        measures.push({ id: genId(), notes: unpackNotes(notesBuf, noteCount) });
+        measures.push({
+          id: genId(),
+          notes: unpackNotes(notesBuf, noteCount),
+          repeatStart: (flags & 1) ? true : undefined,
+          repeatEnd: (flags & 2) ? true : undefined,
+        });
       }
 
       let groupId: string | undefined;

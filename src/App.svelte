@@ -81,6 +81,7 @@
       case '5': app.selectedDuration = '16'; break;
       case 'd': case 'D': app.isDotted = !app.isDotted; break;
       case 'r': case 'R': app.isRest = !app.isRest; break;
+      case 'x': case 'X': app.replaceMode = !app.replaceMode; break;
     }
   }
 
@@ -284,7 +285,7 @@
                 class="overflow-x-auto overflow-y-visible px-1 py-0.5 cursor-pointer [scrollbar-color:var(--line)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar]:h-[5px] [&::-webkit-scrollbar]:w-[5px] [&::-webkit-scrollbar-thumb]:rounded-[3px] [&::-webkit-scrollbar-thumb]:bg-[var(--line)]"
                 role="button"
                 tabindex="0"
-                onclick={() => { app.activeStaffId = staff.id; app.selectedNoteId = null; }}
+                onclick={() => { app.activeStaffId = staff.id; app.selectedNoteId = null; app.selectedMeasureId = null; }}
                 onkeydown={(e) => { if (e.key === 'Enter') app.activeStaffId = staff.id; }}
               >
                 <StaffRenderer
@@ -298,6 +299,7 @@
                     const note = st?.measures.find(m => m.id === mid)?.notes.find(n => n.id === nid);
                     if (note && !note.isRest) playMidi(noteToMidi(note.noteName, note.accidental, note.octave));
                   }}
+                  onMeasureClick={(sid, mid) => app.selectMeasure(sid, mid)}
                 />
               </div>
             </section>

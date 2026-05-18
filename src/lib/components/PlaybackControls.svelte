@@ -1,8 +1,8 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
   import { playMidi } from '$lib/audio';
-  import { noteToMidi, durationToBeats } from '$lib/music';
-  import type { Note, Staff } from '$lib/music';
+  import { noteToMidi, durationToBeats, getMeasureCapacity } from '$lib/music';
+  import type { Measure, Note, Staff } from '$lib/music';
 
   let stopRef = $state<(() => void) | null>(null);
 
@@ -72,10 +72,18 @@
     notes: Array<{ note: Note; durationSec: number }>;
   }> {
     const byOffset = new Map<number, Array<{ note: Note; durationSec: number }>>();
+    const measureOrder = buildMeasureOrder(staves[0]?.measures ?? []);
+    const measureCapacity = getMeasureCapacity(app.currentSheet.timeSignature);
 
     for (const staff of staves) {
       let beat = 0;
-      for (const measure of staff.measures) {
+      for (const measureIndex of measureOrder) {
+        const measure = staff.measures[measureIndex];
+        if (!measure) {
+          beat += measureCapacity;
+          continue;
+        }
+        let measureBeats = 0;
         for (const note of measure.notes) {
           const beats = durationToBeats(note.duration, note.dotted);
           if (!note.isRest) {
@@ -84,14 +92,33 @@
             notes.push({ note, durationSec: beats * secPerBeat });
             byOffset.set(offset, notes);
           }
-          beat += beats;
+          measureBeats += beats;
         }
+        beat += Math.max(measureCapacity, measureBeats);
       }
     }
 
     return [...byOffset.entries()]
       .sort(([a], [b]) => a - b)
       .map(([offsetBeat, notes]) => ({ offsetSec: offsetBeat * secPerBeat, notes }));
+  }
+
+  function buildMeasureOrder(measures: Measure[]): number[] {
+    const order: number[] = [];
+    const repeatedEnds = new Set<number>();
+    let repeatStart = 0;
+
+    for (let i = 0; i < measures.length; i++) {
+      const measure = measures[i];
+      order.push(i);
+      if (measure.repeatStart) repeatStart = i;
+      if (measure.repeatEnd && !repeatedEnds.has(i)) {
+        repeatedEnds.add(i);
+        i = repeatStart - 1;
+      }
+    }
+
+    return order;
   }
 
   const sheet = $derived(app.currentSheet);

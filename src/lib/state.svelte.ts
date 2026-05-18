@@ -33,7 +33,7 @@ class AppState {
   activeStaffId = $state<string | null>(null);
   selectedNoteId = $state<string | null>(null);
   selectedMeasureId = $state<string | null>(null);
-  replaceMode = $state(true);
+  replaceMode = $state(false);
 
   isPlaying = $state(false);
   playingNoteId = $state<string | null>(null);
@@ -123,12 +123,19 @@ class AppState {
   }
 
   addStaff(clef: Clef): void {
+    let addedStaffId: string | null = null;
+    let firstMeasureId: string | null = null;
     this.mutCurrent(sheet => {
       const maxM = Math.max(...sheet.staves.map(st => st.measures.length), 1);
       const st = createEmptyStaff(clef);
       while (st.measures.length < maxM) st.measures.push(createEmptyMeasure());
+      addedStaffId = st.id;
+      firstMeasureId = st.measures[0]?.id ?? null;
       return { ...sheet, staves: [...sheet.staves, st] };
     });
+    this.activeStaffId = addedStaffId;
+    this.selectedMeasureId = firstMeasureId;
+    this.selectedNoteId = null;
   }
 
   removeStaff(staffId: string): void {
@@ -302,23 +309,34 @@ class AppState {
       dotted: this.isDotted,
       isRest: this.isRest,
     };
+    const targetMeasureId = this.activeStaffId === staffId ? this.selectedMeasureId : null;
+    const insertBeforeNoteId = this.activeStaffId === staffId && this.selectedNoteId ? this.selectedNoteId : null;
     this.activeStaffId = staffId;
     let addedMeasureId: string | null = null;
+    let insertedMeasureIndex: number | null = null;
+    let insertedBeforeSelection = false;
     this.mutCurrent(sheet => {
       const cap = getMeasureCapacity(sheet.timeSignature);
       let activeMeasureCount = 0;
       const staves = sheet.staves.map(staff => {
         if (staff.id !== staffId) return staff;
         const measures = [...staff.measures];
-        const last = measures[measures.length - 1];
-        const used = last.notes.reduce((a, n) => a + durationToBeats(n.duration, n.dotted), 0);
+        const foundTargetIndex = targetMeasureId ? measures.findIndex(m => m.id === targetMeasureId) : -1;
+        const measureIndex = foundTargetIndex >= 0 ? foundTargetIndex : measures.length - 1;
+        const target = measures[measureIndex];
+        const used = target.notes.reduce((a, n) => a + durationToBeats(n.duration, n.dotted), 0);
         const need = durationToBeats(note.duration, note.dotted);
         if (used + need <= cap + 0.001) {
-          measures[measures.length - 1] = { ...last, notes: [...last.notes, note] };
-          addedMeasureId = last.id;
+          const insertIndex = insertBeforeNoteId ? target.notes.findIndex(n => n.id === insertBeforeNoteId) : -1;
+          const notes = [...target.notes];
+          notes.splice(insertIndex >= 0 ? insertIndex : notes.length, 0, note);
+          insertedBeforeSelection = insertIndex >= 0;
+          measures[measureIndex] = { ...target, notes };
+          addedMeasureId = target.id;
         } else {
           const newMeasure = { id: genId(), notes: [note] };
-          measures.push(newMeasure);
+          insertedMeasureIndex = measureIndex + 1;
+          measures.splice(insertedMeasureIndex, 0, newMeasure);
           addedMeasureId = newMeasure.id;
         }
         activeMeasureCount = measures.length;
@@ -332,6 +350,9 @@ class AppState {
           staves: staves.map(s => {
             if (s.groupId !== groupId || s.id === staffId) return s;
             const measures = [...s.measures];
+            if (insertedMeasureIndex !== null) {
+              measures.splice(insertedMeasureIndex, 0, createEmptyMeasure());
+            }
             while (measures.length < activeMeasureCount) measures.push(createEmptyMeasure());
             return { ...s, measures };
           })
@@ -339,7 +360,7 @@ class AppState {
       }
       return { ...sheet, staves };
     });
-    this.selectedNoteId = note.id;
+    if (!insertedBeforeSelection) this.selectedNoteId = note.id;
     this.selectedMeasureId = addedMeasureId;
   }
 
@@ -384,9 +405,89 @@ class AppState {
     }
   }
 
+  selectMeasure(staffId: string, measureId: string): void {
+    this.activeStaffId = staffId;
+    this.selectedMeasureId = measureId;
+    this.selectedNoteId = null;
+  }
+
   deleteSelectedNote(): void {
-    if (!this.selectedNoteId || !this.selectedMeasureId || !this.activeStaffId) return;
-    this.deleteNote(this.activeStaffId, this.selectedMeasureId, this.selectedNoteId);
+    if (!this.selectedMeasureId || !this.activeStaffId) return;
+    if (this.selectedNoteId) {
+      this.deleteNote(this.activeStaffId, this.selectedMeasureId, this.selectedNoteId);
+      return;
+    }
+    this.deleteSelectedMeasure();
+  }
+
+  deleteSelectedMeasure(): void {
+    if (!this.selectedMeasureId || !this.activeStaffId) return;
+    const sid = this.activeStaffId;
+    const mid = this.selectedMeasureId;
+    let deleted = false;
+    this.mutCurrent(sheet => {
+      const staff = sheet.staves.find(s => s.id === sid);
+      if (!staff || staff.measures.length <= 1) return sheet;
+      const measureIndex = staff.measures.findIndex(m => m.id === mid);
+      if (measureIndex < 0) return sheet;
+
+      const groupId = staff.groupId;
+      if (groupId) {
+        const grouped = sheet.staves.filter(s => s.groupId === groupId);
+        const canDeleteGroup = grouped.every(s =>
+          s.measures.length > 1 && !!s.measures[measureIndex]
+        );
+        if (!canDeleteGroup) return sheet;
+        deleted = true;
+        return {
+          ...sheet,
+          staves: sheet.staves.map(s => s.groupId === groupId
+            ? { ...s, measures: s.measures.filter((_, i) => i !== measureIndex) }
+            : s)
+        };
+      }
+
+      deleted = true;
+      return {
+        ...sheet,
+        staves: sheet.staves.map(s => s.id === sid
+          ? { ...s, measures: s.measures.filter((_, i) => i !== measureIndex) }
+          : s)
+      };
+    });
+    if (deleted) this.selectedMeasureId = null;
+  }
+
+  toggleSelectedRepeat(kind: 'start' | 'end'): void {
+    if (!this.selectedMeasureId || !this.activeStaffId) return;
+    const sid = this.activeStaffId;
+    const mid = this.selectedMeasureId;
+    this.mutCurrent(sheet => {
+      const staff = sheet.staves.find(s => s.id === sid);
+      if (!staff) return sheet;
+      const measureIndex = staff.measures.findIndex(m => m.id === mid);
+      if (measureIndex < 0) return sheet;
+      const current = staff.measures[measureIndex];
+      const nextValue = kind === 'start' ? !current.repeatStart : !current.repeatEnd;
+      const targetGroup = staff.groupId;
+
+      return {
+        ...sheet,
+        staves: sheet.staves.map(s => {
+          const applies = targetGroup ? s.groupId === targetGroup : s.id === sid;
+          if (!applies || !s.measures[measureIndex]) return s;
+          return {
+            ...s,
+            measures: s.measures.map((m, i) => {
+              if (i !== measureIndex) return m;
+              return kind === 'start'
+                ? { ...m, repeatStart: nextValue || undefined }
+                : { ...m, repeatEnd: nextValue || undefined };
+            })
+          };
+        })
+      };
+    });
   }
 
   exportSheet(id: string): string {

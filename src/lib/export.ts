@@ -113,7 +113,7 @@ function buildCompositeSvg(opts: ExportOptions): SVGSVGElement {
 function inlineColors(el: Element, ink: string): void {
   const replaceVar = (v: string | null) => {
     if (!v) return v;
-    if (v.includes('var(--accent)')) return '#a8431a';
+    if (v.includes('var(--accent)')) return ink;
     if (v.includes('var(--ink)') || v.includes('var(--staff-line)') || v === 'currentColor') return ink;
     return v;
   };
@@ -126,7 +126,14 @@ function inlineColors(el: Element, ink: string): void {
 }
 
 function shouldOmitFromExport(el: Element): boolean {
-  return el.classList?.contains('cursor-blink') || !!el.querySelector('.cursor-blink');
+  const exportOnlyInk = [
+    'cursor-blink',
+    'measure-hit',
+    'note-hit',
+    'selection-halo',
+    'sheet-preview',
+  ];
+  return exportOnlyInk.some(cls => el.classList?.contains(cls) || !!el.querySelector(`.${cls}`));
 }
 
 function serializeSvg(svg: SVGSVGElement): string {

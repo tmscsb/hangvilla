@@ -16,6 +16,8 @@ export interface Note {
 export interface Measure {
   id: string;
   notes: Note[];
+  repeatStart?: boolean;
+  repeatEnd?: boolean;
 }
 
 export interface Staff {

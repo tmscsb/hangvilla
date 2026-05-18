@@ -8,11 +8,12 @@
     sheet: Sheet;
     isFirst?: boolean;
     onNoteClick?: (staffId: string, measureId: string, noteId: string) => void;
+    onMeasureClick?: (staffId: string, measureId: string) => void;
     compact?: boolean;
     screenSize?: 'mobile' | 'tablet' | 'desktop';
   }
 
-  let { staff, sheet, isFirst = false, onNoteClick, compact = false, screenSize = 'desktop' }: Props = $props();
+  let { staff, sheet, isFirst = false, onNoteClick, onMeasureClick, compact = false, screenSize = 'desktop' }: Props = $props();
 
   const isMobile = $derived(screenSize === 'mobile');
 
@@ -26,6 +27,7 @@
   const SL = $derived(compact ? 26 : 32);                      // stem length
   const BLW = 2;                                                // barline width
   const STEM_W = $derived(compact ? 1.0 : 1.4);                // stem thickness
+  const REPEAT_W = $derived(compact ? 10 : 12);
 
   // Tight engraving (Elaine Gould "Behind Bars" defaults): clef ~2.4 spaces, sharp ~0.85 spaces, time sig ~1.7 spaces, gap-to-first-note ~1.2 spaces.
   const CLEF_END_X = $derived(Math.round(2.6 * LS));
@@ -48,8 +50,15 @@
   function nY(step: number) { return botLine() - step * HS; }
   function up(step: number) { return step < 4; }
 
+  function noteOffset(m: Measure, first: boolean): number {
+    return (first ? HW : BLW + 6) + (m.repeatStart ? REPEAT_W : 0);
+  }
+
   function mW(m: Measure, first: boolean) {
-    return getMeasureCapacity(sheet.timeSignature) * BW + (first ? HW : BLW + 6);
+    return getMeasureCapacity(sheet.timeSignature) * BW
+      + (first ? HW : BLW + 6)
+      + (m.repeatStart ? REPEAT_W : 0)
+      + (m.repeatEnd ? REPEAT_W : 0);
   }
 
   const totalW = $derived(
@@ -60,6 +69,16 @@
     staff.measures.reduce((acc, m, i) => acc + mW(m, isFirst && i === 0), 0) + (previewAddsMeasure() ? mW({ id: 'preview', notes: [] }, false) : 0)
   );
 
+  const cursorMeasureId = $derived.by(() => {
+    if (app.activeStaffId !== staff.id) return null;
+    const selected = app.selectedMeasureId && staff.measures.some(m => m.id === app.selectedMeasureId)
+      ? app.selectedMeasureId
+      : null;
+    return selected ?? staff.measures[staff.measures.length - 1]?.id ?? null;
+  });
+
+  const lastMeasureId = $derived(staff.measures[staff.measures.length - 1]?.id ?? null);
+
   const previewNote = $derived.by(() => {
     if (!app.previewInSheet || app.activeStaffId !== staff.id) return null;
     if (app.isRest) return { rest: true as const, note: null };
@@ -68,10 +87,17 @@
   });
 
   function noteX(measure: Measure, ni: number, mLeft: number, firstM: boolean): number {
-    const offset = firstM ? HW : BLW + 6;
     let beats = 0;
     for (let i = 0; i < ni; i++) beats += durationToBeats(measure.notes[i].duration, measure.notes[i].dotted);
-    return mLeft + offset + beats * BW + BW * 0.15;
+    return mLeft + noteOffset(measure, firstM) + beats * BW + BW * 0.15;
+  }
+
+  function repeatStartX(mLeft: number, firstM: boolean): number {
+    return firstM ? mLeft + HW : mLeft;
+  }
+
+  function repeatEndX(measureRight: number): number {
+    return measureRight - REPEAT_W;
   }
 
   function ledgerLines(step: number): number[] {
@@ -202,13 +228,49 @@
   {#each staff.measures as measure, mi}
     {@const firstM = isFirst && mi === 0}
     {@const mLeft = staff.measures.slice(0, mi).reduce((a, m, i) => a + mW(m, isFirst && i === 0), 0)}
+    {@const prevMeasure = mi > 0 ? staff.measures[mi - 1] : null}
 
     <!-- Barline (not before very first measure) -->
-    {#if mi > 0 || !isFirst}
+    {#if (mi > 0 || !isFirst) && !prevMeasure?.repeatEnd && !measure.repeatStart}
       <line x1={mLeft} y1={lY(0)} x2={mLeft} y2={lY(4)}
         stroke="var(--ink)" stroke-width="1.2"
         vector-effect="non-scaling-stroke"/>
     {/if}
+
+    {@const measureRight = mLeft + mW(measure, firstM)}
+    {@const measureBodyX = mLeft + noteOffset(measure, firstM) - (measure.repeatStart ? REPEAT_W : 0)}
+    {@const measureBodyW = Math.max(18, measureRight - measureBodyX - 4)}
+    {@const measureSelected = app.activeStaffId === staff.id && app.selectedMeasureId === measure.id && !app.selectedNoteId}
+
+    {#if measure.repeatStart}
+      {@const rx = repeatStartX(mLeft, firstM)}
+      <g aria-label="Start repeat">
+        <line x1={rx} y1={lY(0)} x2={rx} y2={lY(4)} stroke="var(--ink)" stroke-width="3" vector-effect="non-scaling-stroke"/>
+        <line x1={rx + 4} y1={lY(0)} x2={rx + 4} y2={lY(4)} stroke="var(--ink)" stroke-width="1.1" vector-effect="non-scaling-stroke"/>
+        <circle cx={rx + 8.5} cy={nY(5)} r={1.8} fill="var(--ink)"/>
+        <circle cx={rx + 8.5} cy={nY(3)} r={1.8} fill="var(--ink)"/>
+      </g>
+    {/if}
+
+    <rect
+      role="button"
+      tabindex="0"
+      x={measureBodyX}
+      y={lY(0) - (compact ? 7 : 9)}
+      width={measureBodyW}
+      height={4 * LS + (compact ? 14 : 18)}
+      rx={compact ? 4 : 6}
+      class="measure-hit"
+      class:measure-selected={measureSelected}
+      onclick={(e) => { e.stopPropagation(); onMeasureClick?.(staff.id, measure.id); }}
+      onkeydown={(e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        e.stopPropagation();
+        onMeasureClick?.(staff.id, measure.id);
+      }}
+      aria-label="Select measure"
+    />
 
     <!-- Notes -->
     {#each measure.notes as note, ni}
@@ -256,6 +318,7 @@
           <!-- Selected halo -->
           {#if sel}
             <ellipse
+              class="selection-halo"
               cx={nx} cy={noteYv}
               rx={NRX + 5} ry={NRY + 5}
               fill="color-mix(in oklch, var(--accent) 22%, transparent)"
@@ -308,9 +371,23 @@
       </g>
     {/each}
 
-    <!-- Cursor (blinking line at end of active staff) -->
-    {#if mi === staff.measures.length - 1 && app.activeStaffId === staff.id}
-      {@const cx = previewAddsMeasure() ? previewX() : noteX(measure, measure.notes.length, mLeft, firstM)}
+    {#if measure.repeatEnd}
+      {@const rx = repeatEndX(measureRight)}
+      <g aria-label="End repeat">
+        <circle cx={rx - 4.5} cy={nY(5)} r={1.8} fill="var(--ink)"/>
+        <circle cx={rx - 4.5} cy={nY(3)} r={1.8} fill="var(--ink)"/>
+        <line x1={rx} y1={lY(0)} x2={rx} y2={lY(4)} stroke="var(--ink)" stroke-width="1.1" vector-effect="non-scaling-stroke"/>
+        <line x1={rx + 4} y1={lY(0)} x2={rx + 4} y2={lY(4)} stroke="var(--ink)" stroke-width="3" vector-effect="non-scaling-stroke"/>
+      </g>
+    {/if}
+
+    <!-- Cursor (blinking line at selected insertion point) -->
+    {#if measure.id === cursorMeasureId}
+      {@const selectedNoteIndex = app.selectedNoteId ? measure.notes.findIndex(n => n.id === app.selectedNoteId) : -1}
+      {@const selectedNoteX = selectedNoteIndex >= 0 ? noteX(measure, selectedNoteIndex, mLeft, firstM) : null}
+      {@const cx = selectedNoteX !== null
+        ? selectedNoteX
+        : previewAddsMeasure() && cursorMeasureId === lastMeasureId ? previewX() : noteX(measure, measure.notes.length, mLeft, firstM)}
       <line x1={cx} y1={lY(0)-4} x2={cx} y2={lY(4)+4}
         stroke="var(--accent)" stroke-width="2" opacity="0.75" class="cursor-blink"
         style="filter: drop-shadow(0 0 4px color-mix(in oklch, var(--accent) 35%, transparent));"/>
@@ -325,10 +402,12 @@
   {/if}
 
   <!-- Final double barline -->
-  <line x1={endX} y1={lY(0)} x2={endX} y2={lY(4)} stroke="var(--ink)" stroke-width="1.1"
-    vector-effect="non-scaling-stroke"/>
-  <line x1={endX+4} y1={lY(0)} x2={endX+4} y2={lY(4)} stroke="var(--ink)" stroke-width="3"
-    vector-effect="non-scaling-stroke"/>
+  {#if !staff.measures[staff.measures.length - 1]?.repeatEnd}
+    <line x1={endX} y1={lY(0)} x2={endX} y2={lY(4)} stroke="var(--ink)" stroke-width="1.1"
+      vector-effect="non-scaling-stroke"/>
+    <line x1={endX+4} y1={lY(0)} x2={endX+4} y2={lY(4)} stroke="var(--ink)" stroke-width="3"
+      vector-effect="non-scaling-stroke"/>
+  {/if}
 
   {#if previewNote}
     {@const px = previewX()}
@@ -388,6 +467,25 @@
 
   .playing {
     animation: pulse-note 400ms ease-in-out infinite alternate;
+  }
+
+  .measure-hit {
+    fill: transparent;
+    stroke: transparent;
+    stroke-width: 1.2;
+    cursor: pointer;
+    outline: none;
+  }
+
+  .measure-hit:hover,
+  .measure-hit:focus-visible {
+    fill: color-mix(in oklch, var(--accent) 8%, transparent);
+    stroke: color-mix(in oklch, var(--accent) 34%, transparent);
+  }
+
+  .measure-hit.measure-selected {
+    fill: color-mix(in oklch, var(--accent) 13%, transparent);
+    stroke: color-mix(in oklch, var(--accent) 62%, transparent);
   }
 
   @keyframes pulse-note {
