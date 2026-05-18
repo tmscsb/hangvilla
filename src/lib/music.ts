@@ -184,7 +184,7 @@ export function createNewSheet(title = 'Untitled'): Sheet {
 
 export const TIME_SIGNATURES: [number, number][] = [
   [4, 4], [3, 4], [2, 4], [2, 2],
-  [6, 8], [9, 8], [12, 8], [3, 8],
+  [3, 2], [6, 8], [9, 8], [12, 8], [3, 8],
 ];
 
 export const KEY_SIGNATURES = [

@@ -33,7 +33,7 @@
   const CLEF_END_X = $derived(Math.round(2.6 * LS));
   const KS_W = $derived(Math.round(LS * 0.85));
   const TS_W = $derived(Math.round(LS * 1.7));
-  const POST_TS_GAP = $derived(Math.round(LS * 0.6));
+  const POST_TS_GAP = $derived(Math.round(LS * 2.2));
   const HW = $derived(CLEF_END_X + Math.abs(sheet.keySignature) * KS_W + TS_W + POST_TS_GAP);
 
   // Step positions for key signature accidentals (steps from bottom staff line)
@@ -120,6 +120,10 @@
       case '16': return `M ${nx} ${mid-8} C ${nx+8} ${mid-14} ${nx+10} ${mid-4} ${nx+2} ${mid} L ${nx+1} ${mid+5} C ${nx+9} ${mid} ${nx+11} ${mid+10} ${nx+3} ${mid+14} L ${nx-2} ${mid+18}`;
       default: return null;
     }
+  }
+
+  function restDotY(): number {
+    return nY(5);
   }
 
   function handleNoteKeydown(e: KeyboardEvent, measureId: string, noteId: string) {
@@ -433,6 +437,9 @@
               <path d={rp} fill={col}/>
             {/if}
           {/if}
+          {#if note.dotted}
+            <circle cx={nx+NRX+7} cy={restDotY()} r={2} fill={col}/>
+          {/if}
         {:else}
           <!-- Ledger lines -->
           {#each ledgerLines(step) as ls}
@@ -569,6 +576,9 @@
           {:else}
             <path d={rp} fill="var(--accent)"/>
           {/if}
+        {/if}
+        {#if app.isDotted}
+          <circle cx={px+NRX+7} cy={restDotY()} r={2} fill="var(--accent)"/>
         {/if}
       {:else if previewNote.note}
         {@const pStep = noteToStaffStep(previewNote.note.name, previewNote.note.octave, staff.clef)}
