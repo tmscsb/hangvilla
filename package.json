@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "pages:build": "bun install --frozen-lockfile && bun run build",
     "pages:dev": "bun run build && wrangler pages dev dist",
     "pages:deploy": "bun run build && wrangler pages deploy dist"
   },
