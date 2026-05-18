@@ -10,9 +10,10 @@
   interface Props {
     onKeyPress?: (midi: number) => void;
     range?: RangeMode;
+    height?: number | null;
   }
 
-  let { onKeyPress, range = 'full' }: Props = $props();
+  let { onKeyPress, range = 'full', height = null }: Props = $props();
 
   // --- Range definitions ---
   const RANGE_MAP: Record<RangeMode, [number, number]> = {
@@ -53,7 +54,7 @@
   });
 
   const BLACK_W  = $derived(Math.round(KEY_W * 0.6));
-  const KEY_H    = $derived(Math.round(KEY_W * 3.75));
+  const KEY_H    = $derived(height === null ? Math.round(KEY_W * 3.75) : Math.round(height));
   const BLACK_H  = $derived(Math.round(KEY_H * 0.63));
 
   const totalW   = $derived(whiteKeys.length * KEY_W);

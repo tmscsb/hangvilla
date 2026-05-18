@@ -47,6 +47,7 @@
   );
   const isMobile = $derived(screenSize === 'mobile');
   let pianoRange = $state<'low' | 'mid' | 'full'>('full');
+  let pianoHeight = $state(150);
 
   $effect(() => {
     function onResize() { viewportW = window.innerWidth; }
@@ -82,6 +83,20 @@
     }
     const el = e.target as HTMLElement;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) app.redo();
+        else app.undo();
+        return;
+      }
+      if (key === 'y') {
+        e.preventDefault();
+        app.redo();
+        return;
+      }
+    }
     const pianoKeys = new Set(['a','w','s','e','d','f','t','g','y','h','u','j','k']);
     if ((app.recordMode || (app.replaceMode && app.selectedNoteId)) && pianoKeys.has(e.key.toLowerCase())) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !app.selectedNoteId && app.selectedMeasureId) {
@@ -294,10 +309,22 @@
       <span class="tag max-[720px]:hidden">Draft</span>
       <div class="flex-1 min-w-0"></div>
 
-      <button class="btn btn-ghost btn-icon phone-hide-tight" title="Undo" aria-label="Undo">
+      <button
+        class="btn btn-ghost btn-icon phone-hide-tight"
+        title="Undo"
+        aria-label="Undo"
+        disabled={!app.canUndo}
+        onclick={() => app.undo()}
+      >
         <Undo size={16} strokeWidth={1.8} />
       </button>
-      <button class="btn btn-ghost btn-icon phone-hide-tight" title="Redo" aria-label="Redo">
+      <button
+        class="btn btn-ghost btn-icon phone-hide-tight"
+        title="Redo"
+        aria-label="Redo"
+        disabled={!app.canRedo}
+        onclick={() => app.redo()}
+      >
         <Redo size={16} strokeWidth={1.8} />
       </button>
       <div class="w-px h-[18px] bg-[var(--line)] mx-1 max-[720px]:hidden"></div>
@@ -351,7 +378,7 @@
               class:group-last={inGroup && !connToNext}
               style="margin-bottom: {nextStaff ? '0' : '8px'};"
             >
-              <div class="flex items-center justify-between gap-3 mb-[2px]">
+              <div class="flex items-center justify-between gap-3 mb-0">
                 <div class="flex items-center gap-[7px]">
                   <span class="font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] leading-none text-[var(--muted)] tracking-[0.08em] uppercase">{staff.clef === 'treble' ? 'Treble' : 'Bass'} clef</span>
                   {#if app.activeStaffId === staff.id}
@@ -397,7 +424,7 @@
               </div>
 
               <div
-                class="overflow-x-auto overflow-y-visible px-1 py-0.5 cursor-pointer [scrollbar-color:var(--line)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar]:h-[5px] [&::-webkit-scrollbar]:w-[5px] [&::-webkit-scrollbar-thumb]:rounded-[3px] [&::-webkit-scrollbar-thumb]:bg-[var(--line)]"
+                class="overflow-x-auto overflow-y-visible px-1 py-0 cursor-pointer [scrollbar-color:var(--line)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar]:h-[5px] [&::-webkit-scrollbar]:w-[5px] [&::-webkit-scrollbar-thumb]:rounded-[3px] [&::-webkit-scrollbar-thumb]:bg-[var(--line)]"
                 use:registerStaffScroll={staff.id}
                 role="button"
                 tabindex="0"
@@ -457,17 +484,29 @@
       {/if}
     </main>
 
-    <NotePreview />
-
     <section class="shrink-0 border-t border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] [box-shadow:0_-6px_20px_rgb(18_24_29_/_0.05)]">
       <div class="flex items-center gap-[7px] min-h-[42px] px-[14px] py-[7px] border-b border-[var(--line)] bg-[color-mix(in_oklch,_var(--surface)_82%,_var(--bg))] max-[699px]:px-[10px] max-[699px]:py-[6px] max-[699px]:min-h-[38px]">
         <span class="font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] leading-none text-[var(--ink-3)] tracking-[0.08em] uppercase max-[699px]:hidden">Piano</span>
         <span class="tag max-[699px]:hidden">C2 - C6</span>
+        <NotePreview embedded />
         <div class="range-seg" aria-label="Keyboard range">
           <button class:active={pianoRange === 'low'} onclick={() => { pianoRange = 'low'; }}>Low</button>
           <button class:active={pianoRange === 'mid'} onclick={() => { pianoRange = 'mid'; }}>Mid</button>
           <button class:active={pianoRange === 'full'} onclick={() => { pianoRange = 'full'; }}>Full</button>
         </div>
+        {#if !isMobile}
+          <label class="piano-height-control" title="Piano height">
+            <span>Height</span>
+            <input
+              type="range"
+              min="100"
+              max="220"
+              step="5"
+              bind:value={pianoHeight}
+              aria-label="Piano height"
+            />
+          </label>
+        {/if}
         <span class="text-[var(--ink-3)] text-[12px] max-[720px]:hidden max-[699px]:hidden">
           <span class="kbd-mini">A</span>-<span class="kbd-mini">K</span> for one octave
         </span>
@@ -494,7 +533,7 @@
       </div>
       <div class="relative z-[3] h-0 pointer-events-none bg-transparent"></div>
       <div class="pb-1">
-        <PianoKeyboard onKeyPress={handleKeyPress} range={pianoRange} />
+        <PianoKeyboard onKeyPress={handleKeyPress} range={pianoRange} height={isMobile ? null : pianoHeight} />
       </div>
       <div class="h-1 border-t border-[var(--line)] bg-[var(--surface-2)]"></div>
     </section>
@@ -548,6 +587,8 @@
           <div><span><kbd>C</kbd></span><span>Chord mode</span></div>
           <div><span><kbd>X</kbd></span><span>Replace selected</span></div>
           <div><span><kbd>Del</kbd><kbd>Backspace</kbd></span><span>Delete selected</span></div>
+          <div><span><kbd>Ctrl</kbd><kbd>Z</kbd></span><span>Undo</span></div>
+          <div><span><kbd>Ctrl</kbd><kbd>Y</kbd></span><span>Redo</span></div>
           <div><span><kbd>Ctrl</kbd><kbd>C</kbd></span><span>Copy selected segment</span></div>
           <div><span><kbd>Ctrl</kbd><kbd>V</kbd></span><span>Paste into selected segment</span></div>
           <div><span><kbd>?</kbd></span><span>Show shortcuts</span></div>
@@ -567,7 +608,7 @@
 
 <style>
   .staff-card {
-    padding: 9px 14px 10px;
+    padding: 6px 14px 9px;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--surface);
@@ -589,7 +630,7 @@
   }
 
   .staff-card.group-first {
-    padding-top: 10px;
+    padding-top: 7px;
   }
 
   .staff-card.group-last {
@@ -760,6 +801,28 @@
     background: var(--surface);
     color: var(--ink-2);
     box-shadow: 0 1px 4px rgb(18 24 29 / 0.10);
+  }
+
+  .piano-height-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: color-mix(in oklch, var(--surface-2) 50%, transparent);
+    color: var(--ink-3);
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .piano-height-control input {
+    width: 112px;
+    accent-color: var(--accent);
   }
 
   .kbd-mini {

@@ -7,6 +7,23 @@ import {
 
 const STORAGE_KEY = 'hangvilla-v1';
 const SEGMENT_CLIPBOARD_KIND = 'hangvilla.segment';
+const HISTORY_LIMIT = 100;
+
+type HistorySnapshot = {
+  sheets: Sheet[];
+  currentSheetId: string;
+  selectedDuration: Duration;
+  isDotted: boolean;
+  isRest: boolean;
+  chordMode: boolean;
+  activeStaffId: string | null;
+  selectedNoteId: string | null;
+  selectedMeasureId: string | null;
+  replaceMode: boolean;
+  playbackMode: 'active' | 'linked' | 'selected' | 'all';
+  selectedPlaybackStaffIds: string[];
+  recordMode: boolean;
+};
 
 function loadSheets(): Sheet[] {
   if (typeof localStorage === 'undefined') return [createNewSheet('First Sheet')];
@@ -48,9 +65,15 @@ class AppState {
   sidebarOpen = $state(false);
   recordMode = $state(false);
   segmentClipboard = $state<Measure[] | null>(null);
+  undoHistory = $state<HistorySnapshot[]>([]);
+  redoHistory = $state<HistorySnapshot[]>([]);
   staffDensity = $state<'tight' | 'normal' | 'loose'>(
     (typeof localStorage !== 'undefined' && (localStorage.getItem('hangvilla-density') as any)) || 'normal'
   );
+
+  private historyDepth = 0;
+  private historyBefore: HistorySnapshot | null = null;
+  private historyChanged = false;
 
   private recordLast: {
     staffId: string;
@@ -65,6 +88,14 @@ class AppState {
     return this.sheets.find(s => s.id === this.currentSheetId) ?? this.sheets[0];
   }
 
+  get canUndo(): boolean {
+    return this.undoHistory.length > 0;
+  }
+
+  get canRedo(): boolean {
+    return this.redoHistory.length > 0;
+  }
+
   setStaffDensity(d: 'tight' | 'normal' | 'loose'): void {
     this.staffDensity = d;
     if (typeof localStorage !== 'undefined') localStorage.setItem('hangvilla-density', d);
@@ -75,13 +106,112 @@ class AppState {
     this.recordLast = null;
   }
 
+  private cloneSheets(sheets: Sheet[]): Sheet[] {
+    return JSON.parse(JSON.stringify(sheets)) as Sheet[];
+  }
+
+  private createSnapshot(): HistorySnapshot {
+    return {
+      sheets: this.cloneSheets(this.sheets),
+      currentSheetId: this.currentSheetId,
+      selectedDuration: this.selectedDuration,
+      isDotted: this.isDotted,
+      isRest: this.isRest,
+      chordMode: this.chordMode,
+      activeStaffId: this.activeStaffId,
+      selectedNoteId: this.selectedNoteId,
+      selectedMeasureId: this.selectedMeasureId,
+      replaceMode: this.replaceMode,
+      playbackMode: this.playbackMode,
+      selectedPlaybackStaffIds: [...this.selectedPlaybackStaffIds],
+      recordMode: this.recordMode,
+    };
+  }
+
+  private restoreSnapshot(snapshot: HistorySnapshot): void {
+    this.sheets = this.cloneSheets(snapshot.sheets);
+    this.currentSheetId = snapshot.currentSheetId;
+    this.selectedDuration = snapshot.selectedDuration;
+    this.isDotted = snapshot.isDotted;
+    this.isRest = snapshot.isRest;
+    this.chordMode = snapshot.chordMode;
+    this.activeStaffId = snapshot.activeStaffId;
+    this.selectedNoteId = snapshot.selectedNoteId;
+    this.selectedMeasureId = snapshot.selectedMeasureId;
+    this.replaceMode = snapshot.replaceMode;
+    this.playbackMode = snapshot.playbackMode;
+    this.selectedPlaybackStaffIds = [...snapshot.selectedPlaybackStaffIds];
+    this.recordMode = snapshot.recordMode;
+    this.recordLast = null;
+    this.isPlaying = false;
+    this.playingNoteId = null;
+    this.playingNoteIds = [];
+    persist(this.sheets);
+  }
+
+  private pushUndo(snapshot: HistorySnapshot): void {
+    this.undoHistory = [...this.undoHistory, snapshot].slice(-HISTORY_LIMIT);
+    this.redoHistory = [];
+  }
+
+  private withHistory<T>(fn: () => T): T {
+    const outer = this.historyDepth === 0;
+    if (outer) {
+      this.historyBefore = this.createSnapshot();
+      this.historyChanged = false;
+    }
+
+    this.historyDepth += 1;
+    try {
+      return fn();
+    } finally {
+      this.historyDepth -= 1;
+      if (outer) {
+        if (this.historyChanged && this.historyBefore) {
+          this.pushUndo(this.historyBefore);
+        }
+        this.historyBefore = null;
+        this.historyChanged = false;
+      }
+    }
+  }
+
   private mut(fn: (s: Sheet[]) => Sheet[]): void {
-    this.sheets = fn([...this.sheets]);
+    const before = this.createSnapshot();
+    const beforeSheets = JSON.stringify(this.sheets);
+    const nextSheets = fn([...this.sheets]);
+    if (JSON.stringify(nextSheets) === beforeSheets) return;
+
+    if (this.historyDepth > 0) {
+      this.historyChanged = true;
+    } else {
+      this.pushUndo(before);
+    }
+
+    this.sheets = nextSheets;
     persist(this.sheets);
   }
 
   private mutCurrent(fn: (s: Sheet) => Sheet): void {
     this.mut(sheets => sheets.map(s => s.id === this.currentSheetId ? fn(s) : s));
+  }
+
+  undo(): void {
+    const previous = this.undoHistory[this.undoHistory.length - 1];
+    if (!previous) return;
+    const current = this.createSnapshot();
+    this.undoHistory = this.undoHistory.slice(0, -1);
+    this.redoHistory = [...this.redoHistory, current].slice(-HISTORY_LIMIT);
+    this.restoreSnapshot(previous);
+  }
+
+  redo(): void {
+    const next = this.redoHistory[this.redoHistory.length - 1];
+    if (!next) return;
+    const current = this.createSnapshot();
+    this.redoHistory = this.redoHistory.slice(0, -1);
+    this.undoHistory = [...this.undoHistory, current].slice(-HISTORY_LIMIT);
+    this.restoreSnapshot(next);
   }
 
   private getSelectedNote(): Note | null {
@@ -99,23 +229,30 @@ class AppState {
   }
 
   setSelectedDuration(duration: Duration): void {
-    this.selectedDuration = duration;
     if (this.getSelectedNote()) {
-      this.updateSelectedNoteDuration(duration, this.isDotted);
-      const note = this.getSelectedNote();
-      if (note) this.syncInputFromNote(note);
+      this.withHistory(() => {
+        this.selectedDuration = duration;
+        this.updateSelectedNoteDuration(duration, this.isDotted);
+        const note = this.getSelectedNote();
+        if (note) this.syncInputFromNote(note);
+      });
       return;
     }
+    this.selectedDuration = duration;
     this.isRest = false;
   }
 
   setDotted(dotted: boolean): void {
-    this.isDotted = dotted;
     if (this.getSelectedNote()) {
-      this.updateSelectedNoteDuration(this.selectedDuration, dotted);
-      const note = this.getSelectedNote();
-      if (note) this.syncInputFromNote(note);
+      this.withHistory(() => {
+        this.isDotted = dotted;
+        this.updateSelectedNoteDuration(this.selectedDuration, dotted);
+        const note = this.getSelectedNote();
+        if (note) this.syncInputFromNote(note);
+      });
+      return;
     }
+    this.isDotted = dotted;
   }
 
   toggleDotted(): void {
@@ -445,78 +582,80 @@ class AppState {
     octave: number,
     options: { replaceSelection?: boolean; insertBeforeSelection?: boolean } = {}
   ): void {
-    const replaceSelection = options.replaceSelection ?? true;
-    if (replaceSelection && this.selectedNoteId && this.selectedMeasureId && this.activeStaffId === staffId) {
-      this.replaceSelectedNote(name, accidental, octave);
-      return;
-    }
-    const note: Note = {
-      id: genId(),
-      noteName: name,
-      accidental,
-      octave,
-      duration: this.selectedDuration,
-      dotted: this.isDotted,
-      isRest: this.isRest,
-    };
-    const targetMeasureId = this.activeStaffId === staffId ? this.selectedMeasureId : null;
-    const insertBeforeNoteId = options.insertBeforeSelection && this.activeStaffId === staffId && this.selectedNoteId
-      ? this.selectedNoteId
-      : null;
-    this.activeStaffId = staffId;
-    let addedMeasureId: string | null = null;
-    let insertedMeasureIndex: number | null = null;
-    this.mutCurrent(sheet => {
-      const cap = getMeasureCapacity(sheet.timeSignature);
-      const need = durationToBeats(note.duration, note.dotted);
-      if (need > cap + BEAT_EPS) return sheet;
-      let activeMeasureCount = 0;
-      const staves = sheet.staves.map(staff => {
-        if (staff.id !== staffId) return staff;
-        const measures = [...staff.measures];
-        const foundTargetIndex = targetMeasureId ? measures.findIndex(m => m.id === targetMeasureId) : -1;
-        const measureIndex = foundTargetIndex >= 0 ? foundTargetIndex : measures.length - 1;
-        const target = measures[measureIndex];
-        if (!target) {
-          const newMeasure = { id: genId(), notes: [note] };
-          measures.push(newMeasure);
-          insertedMeasureIndex = measures.length - 1;
-          addedMeasureId = newMeasure.id;
-        } else if (measureUsedBeats(target.notes) + need <= cap + BEAT_EPS) {
-          const insertIndex = insertBeforeNoteId ? target.notes.findIndex(n => n.id === insertBeforeNoteId) : -1;
-          const notes = [...target.notes];
-          notes.splice(insertIndex >= 0 ? insertIndex : notes.length, 0, note);
-          measures[measureIndex] = { ...target, notes };
-          addedMeasureId = target.id;
-        } else {
-          const newMeasure = { id: genId(), notes: [note] };
-          insertedMeasureIndex = measureIndex + 1;
-          measures.splice(insertedMeasureIndex, 0, newMeasure);
-          addedMeasureId = newMeasure.id;
-        }
-        activeMeasureCount = measures.length;
-        return { ...staff, measures };
-      });
-      const activeStaff = staves.find(s => s.id === staffId);
-      const groupId = activeStaff?.groupId;
-      if (groupId && activeMeasureCount > 0) {
-        return {
-          ...sheet,
-          staves: staves.map(s => {
-            if (s.groupId !== groupId || s.id === staffId) return s;
-            const measures = [...s.measures];
-            if (insertedMeasureIndex !== null) {
-              measures.splice(insertedMeasureIndex, 0, createEmptyMeasure());
-            }
-            while (measures.length < activeMeasureCount) measures.push(createEmptyMeasure());
-            return { ...s, measures };
-          })
-        };
+    this.withHistory(() => {
+      const replaceSelection = options.replaceSelection ?? true;
+      if (replaceSelection && this.selectedNoteId && this.selectedMeasureId && this.activeStaffId === staffId) {
+        this.replaceSelectedNote(name, accidental, octave);
+        return;
       }
-      return { ...sheet, staves };
+      const note: Note = {
+        id: genId(),
+        noteName: name,
+        accidental,
+        octave,
+        duration: this.selectedDuration,
+        dotted: this.isDotted,
+        isRest: this.isRest,
+      };
+      const targetMeasureId = this.activeStaffId === staffId ? this.selectedMeasureId : null;
+      const insertBeforeNoteId = options.insertBeforeSelection && this.activeStaffId === staffId && this.selectedNoteId
+        ? this.selectedNoteId
+        : null;
+      this.activeStaffId = staffId;
+      let addedMeasureId: string | null = null;
+      let insertedMeasureIndex: number | null = null;
+      this.mutCurrent(sheet => {
+        const cap = getMeasureCapacity(sheet.timeSignature);
+        const need = durationToBeats(note.duration, note.dotted);
+        if (need > cap + BEAT_EPS) return sheet;
+        let activeMeasureCount = 0;
+        const staves = sheet.staves.map(staff => {
+          if (staff.id !== staffId) return staff;
+          const measures = [...staff.measures];
+          const foundTargetIndex = targetMeasureId ? measures.findIndex(m => m.id === targetMeasureId) : -1;
+          const measureIndex = foundTargetIndex >= 0 ? foundTargetIndex : measures.length - 1;
+          const target = measures[measureIndex];
+          if (!target) {
+            const newMeasure = { id: genId(), notes: [note] };
+            measures.push(newMeasure);
+            insertedMeasureIndex = measures.length - 1;
+            addedMeasureId = newMeasure.id;
+          } else if (measureUsedBeats(target.notes) + need <= cap + BEAT_EPS) {
+            const insertIndex = insertBeforeNoteId ? target.notes.findIndex(n => n.id === insertBeforeNoteId) : -1;
+            const notes = [...target.notes];
+            notes.splice(insertIndex >= 0 ? insertIndex : notes.length, 0, note);
+            measures[measureIndex] = { ...target, notes };
+            addedMeasureId = target.id;
+          } else {
+            const newMeasure = { id: genId(), notes: [note] };
+            insertedMeasureIndex = measureIndex + 1;
+            measures.splice(insertedMeasureIndex, 0, newMeasure);
+            addedMeasureId = newMeasure.id;
+          }
+          activeMeasureCount = measures.length;
+          return { ...staff, measures };
+        });
+        const activeStaff = staves.find(s => s.id === staffId);
+        const groupId = activeStaff?.groupId;
+        if (groupId && activeMeasureCount > 0) {
+          return {
+            ...sheet,
+            staves: staves.map(s => {
+              if (s.groupId !== groupId || s.id === staffId) return s;
+              const measures = [...s.measures];
+              if (insertedMeasureIndex !== null) {
+                measures.splice(insertedMeasureIndex, 0, createEmptyMeasure());
+              }
+              while (measures.length < activeMeasureCount) measures.push(createEmptyMeasure());
+              return { ...s, measures };
+            })
+          };
+        }
+        return { ...sheet, staves };
+      });
+      this.selectedNoteId = note.id;
+      this.selectedMeasureId = addedMeasureId;
     });
-    this.selectedNoteId = note.id;
-    this.selectedMeasureId = addedMeasureId;
   }
 
   addNoteByMidi(staffId: string, midi: number, options: { replaceSelection?: boolean; insertBeforeSelection?: boolean } = {}): void {
@@ -529,29 +668,31 @@ class AppState {
   }
 
   recordNoteByMidi(staffId: string, midi: number, recordedAtMs: number, options: { replaceSelection?: boolean } = {}): void {
-    if (options.replaceSelection) {
-      this.recordLast = null;
-      this.addNoteByMidi(staffId, midi, { replaceSelection: true });
-      return;
-    }
+    this.withHistory(() => {
+      if (options.replaceSelection) {
+        this.recordLast = null;
+        this.addNoteByMidi(staffId, midi, { replaceSelection: true });
+        return;
+      }
 
-    this.retimeRecordedPrevious(recordedAtMs);
-    const maxDuration = this.selectedDuration;
-    const maxDotted = this.isDotted;
-    this.addNoteByMidi(staffId, midi, { replaceSelection: false });
+      this.retimeRecordedPrevious(recordedAtMs);
+      const maxDuration = this.selectedDuration;
+      const maxDotted = this.isDotted;
+      this.addNoteByMidi(staffId, midi, { replaceSelection: false });
 
-    if (this.selectedNoteId && this.selectedMeasureId) {
-      this.recordLast = {
-        staffId,
-        measureId: this.selectedMeasureId,
-        noteId: this.selectedNoteId,
-        atMs: recordedAtMs,
-        maxDuration,
-        maxDotted,
-      };
-    } else {
-      this.recordLast = null;
-    }
+      if (this.selectedNoteId && this.selectedMeasureId) {
+        this.recordLast = {
+          staffId,
+          measureId: this.selectedMeasureId,
+          noteId: this.selectedNoteId,
+          atMs: recordedAtMs,
+          maxDuration,
+          maxDotted,
+        };
+      } else {
+        this.recordLast = null;
+      }
+    });
   }
 
   private retimeRecordedPrevious(recordedAtMs: number): void {
@@ -664,46 +805,48 @@ class AppState {
   }
 
   deleteNote(staffId: string, measureId: string, noteId: string): void {
-    if (this.selectedNoteId === noteId) { this.selectedNoteId = null; this.selectedMeasureId = null; }
-    this.mutCurrent(sheet => {
-      let removedMeasureIndexes: number[] = [];
-      let activeMeasureCount = 0;
-      const staves = sheet.staves.map(staff => {
-        if (staff.id !== staffId) return staff;
-        const cap = getMeasureCapacity(sheet.timeSignature);
-        const measureIndex = staff.measures.findIndex(measure => measure.id === measureId);
-        const measure = measureIndex >= 0 ? staff.measures[measureIndex] : null;
-        if (!measure) return staff;
+    this.withHistory(() => {
+      if (this.selectedNoteId === noteId) { this.selectedNoteId = null; this.selectedMeasureId = null; }
+      this.mutCurrent(sheet => {
+        let removedMeasureIndexes: number[] = [];
+        let activeMeasureCount = 0;
+        const staves = sheet.staves.map(staff => {
+          if (staff.id !== staffId) return staff;
+          const cap = getMeasureCapacity(sheet.timeSignature);
+          const measureIndex = staff.measures.findIndex(measure => measure.id === measureId);
+          const measure = measureIndex >= 0 ? staff.measures[measureIndex] : null;
+          if (!measure) return staff;
 
-        const measures = [...staff.measures];
-        measures[measureIndex] = {
-          ...measure,
-          notes: normalizeChordFlags(measure.notes.filter(note => note.id !== noteId))
-        };
-        const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap);
-        if (!reflow) return staff;
-        removedMeasureIndexes = reflow.removedMeasureIndexes;
-        activeMeasureCount = reflow.measures.length;
-        return { ...staff, measures: reflow.measures };
+          const measures = [...staff.measures];
+          measures[measureIndex] = {
+            ...measure,
+            notes: normalizeChordFlags(measure.notes.filter(note => note.id !== noteId))
+          };
+          const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap);
+          if (!reflow) return staff;
+          removedMeasureIndexes = reflow.removedMeasureIndexes;
+          activeMeasureCount = reflow.measures.length;
+          return { ...staff, measures: reflow.measures };
+        });
+
+        const activeStaff = staves.find(staff => staff.id === staffId);
+        if (activeStaff && activeStaff.groupId && removedMeasureIndexes.length > 0) {
+          return {
+            ...sheet,
+            staves: staves.map(staff => {
+              if (staff.id === staffId || staff.groupId !== activeStaff.groupId) return staff;
+              const measures = [...staff.measures];
+              for (const index of [...removedMeasureIndexes].sort((a, b) => b - a)) {
+                if (measures[index]?.notes.length === 0 && measures.length > 1) measures.splice(index, 1);
+              }
+              while (measures.length < activeMeasureCount) measures.push(createEmptyMeasure());
+              return { ...staff, measures };
+            })
+          };
+        }
+
+        return { ...sheet, staves };
       });
-
-      const activeStaff = staves.find(staff => staff.id === staffId);
-      if (activeStaff && activeStaff.groupId && removedMeasureIndexes.length > 0) {
-        return {
-          ...sheet,
-          staves: staves.map(staff => {
-            if (staff.id === staffId || staff.groupId !== activeStaff.groupId) return staff;
-            const measures = [...staff.measures];
-            for (const index of [...removedMeasureIndexes].sort((a, b) => b - a)) {
-              if (measures[index]?.notes.length === 0 && measures.length > 1) measures.splice(index, 1);
-            }
-            while (measures.length < activeMeasureCount) measures.push(createEmptyMeasure());
-            return { ...staff, measures };
-          })
-        };
-      }
-
-      return { ...sheet, staves };
     });
   }
 

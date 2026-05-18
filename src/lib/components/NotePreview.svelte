@@ -3,6 +3,11 @@
   import { midiToNoteInKey, noteToMidiInKey, noteToStaffStep } from '$lib/music';
   import type { Accidental, NoteName } from '$lib/music';
 
+  interface Props {
+    embedded?: boolean;
+  }
+
+  let { embedded = false }: Props = $props();
   let collapsed = $state(true);
 
   const LS = 7;
@@ -82,6 +87,7 @@
 <div
   class="flex items-center gap-[10px] min-h-[94px] px-[14px] py-[7px] shrink-0 border-t border-b border-[var(--line)] bg-[color-mix(in_oklch,_var(--surface-2)_72%,_transparent)] max-[640px]:gap-2 max-[640px]:px-[10px] max-[640px]:overflow-x-hidden max-[640px]:justify-between"
   class:collapsed
+  class:embedded
 >
   <button
     class="inline-flex items-center gap-[6px] h-[30px] px-2 border border-[var(--line)] rounded-lg bg-[var(--surface)] text-[var(--ink-3)] cursor-pointer hover:border-[color-mix(in_oklch,_var(--muted)_55%,_var(--line))] hover:text-[var(--ink-2)]"
@@ -177,6 +183,18 @@
   .collapsed {
     min-height: 42px !important;
     padding-block: 5px !important;
+  }
+
+  .embedded {
+    min-height: 32px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    flex-shrink: 0;
+  }
+
+  .embedded.collapsed {
+    min-height: 32px !important;
   }
 
   /* SVG staff lines */

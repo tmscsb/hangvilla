@@ -20,7 +20,7 @@
   const lineSpacingByDensity = { tight: 8, normal: 10, loose: 12 } as const;
   const beatWidthByDensity = { tight: 26, normal: 30, loose: 34 } as const;
   const LS = $derived(compact ? 9 : lineSpacingByDensity[app.staffDensity]);
-  const ST = $derived(compact ? 22 : 30);                       // staff top
+  const ST = $derived(compact ? 18 : 22);                       // staff top
   const HS = $derived(LS / 2);                                  // half step
   const BW = $derived(isMobile ? 22 : compact ? 24 : beatWidthByDensity[app.staffDensity]); // beat width (quarter note)
   const NRX = $derived(compact ? 5.1 : 6.3);                   // notehead rx
