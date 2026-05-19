@@ -693,13 +693,6 @@
     color: var(--ink);
   }
 
-  .repeat-glyph {
-    font-family: 'Bravura', 'Times New Roman', serif;
-    font-size: 16px;
-    line-height: 1;
-    font-weight: 700;
-  }
-
   /* settings-popover: animation + absolute positioning */
   .settings-popover {
     position: absolute;

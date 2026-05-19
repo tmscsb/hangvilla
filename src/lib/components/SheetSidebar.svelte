@@ -448,54 +448,6 @@
     flex: 1;
   }
 
-  .image-import {
-    display: flex;
-    width: 100%;
-    margin-top: 7px;
-  }
-
-  .image-import.disabled {
-    opacity: 0.6;
-    pointer-events: none;
-  }
-
-  .import-status {
-    margin: 7px 0 0;
-    color: var(--ink-3);
-    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-    font-size: 11px;
-    line-height: 1.35;
-  }
-
-  .debug-links {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 10px;
-    margin-top: 6px;
-    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-    font-size: 11px;
-    line-height: 1.25;
-  }
-
-  .debug-links a {
-    color: var(--accent);
-    text-decoration: none;
-  }
-
-  .debug-links button {
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--accent);
-    cursor: pointer;
-    font: inherit;
-  }
-
-  .debug-links a:hover,
-  .debug-links button:hover {
-    text-decoration: underline;
-  }
-
   .sheet-file input {
     display: none;
   }
