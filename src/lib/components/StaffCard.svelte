@@ -10,7 +10,7 @@
   import Volume2 from '@lucide/svelte/icons/volume-2';
   import VolumeX from '@lucide/svelte/icons/volume-x';
   import Scissors from '@lucide/svelte/icons/scissors';
-  import GitBranch from '@lucide/svelte/icons/git-branch';
+  import Rows2 from '@lucide/svelte/icons/rows-2';
 
   type ScreenSize = 'mobile' | 'tablet' | 'desktop';
   type StaffScrollAction = (
@@ -131,7 +131,7 @@
           title="Split Voice 1 and Voice 2 into separate staves"
           aria-label="Split voices"
         >
-          <GitBranch size={14} strokeWidth={1.8} />
+          <Rows2 size={14} strokeWidth={1.8} />
         </button>
       {/if}
     </div>

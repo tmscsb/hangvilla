@@ -143,35 +143,43 @@ function buildPlaybackEvents(staves: Staff[], secPerBeat: number, startBeat = 0)
   let durationBeat = 0;
 
   for (const staff of staves) {
-    let beat = 0;
+    let staffBeat = 0;
     const measureOrder = buildMeasureOrder(staff.measures);
     for (const measureIndex of measureOrder) {
       const measure = staff.measures[measureIndex];
       if (!measure) {
-        beat += measureCapacity;
+        staffBeat += measureCapacity;
         continue;
       }
-      let measureBeats = 0;
-      const measureStartBeat = beat;
-      let lastOnsetBeat = beat;
-      for (const note of measure.notes) {
-        const beats = durationToBeats(note.duration, note.dotted);
-        const noteBeat = note.chord ? lastOnsetBeat : beat;
-        if (!note.isRest) {
-          const offset = Math.round(noteBeat * 1000) / 1000;
-          const notes = byOffset.get(offset) ?? [];
-          notes.push({ note, durationSec: beats * secPerBeat });
-          byOffset.set(offset, notes);
+      const measureStartBeat = staffBeat;
+      let measureDuration = 0;
+
+      for (const targetVoice of [1, 2] as const) {
+        let beat = measureStartBeat;
+        let lastOnsetBeat = measureStartBeat;
+        let voiceBeats = 0;
+        for (const note of measure.notes) {
+          if ((note.voice ?? 1) !== targetVoice) continue;
+          const beats = durationToBeats(note.duration, note.dotted);
+          const noteBeat = note.chord ? lastOnsetBeat : beat;
+          if (!note.isRest) {
+            const offset = Math.round(noteBeat * 1000) / 1000;
+            const arr = byOffset.get(offset) ?? [];
+            arr.push({ note, durationSec: beats * secPerBeat });
+            byOffset.set(offset, arr);
+          }
+          if (!note.chord) {
+            lastOnsetBeat = beat;
+            voiceBeats += beats;
+            beat += beats;
+          }
         }
-        if (!note.chord) {
-          lastOnsetBeat = beat;
-          measureBeats += beats;
-          beat += beats;
-        }
+        measureDuration = Math.max(measureDuration, voiceBeats);
       }
-      beat = measureStartBeat + Math.max(measureCapacity, measureBeats);
+
+      staffBeat = measureStartBeat + Math.max(measureCapacity, measureDuration);
     }
-    durationBeat = Math.max(durationBeat, beat);
+    durationBeat = Math.max(durationBeat, staffBeat);
   }
 
   const events = [...byOffset.entries()]

@@ -27,7 +27,6 @@
   import Link from '@lucide/svelte/icons/link';
   import Link2Off from '@lucide/svelte/icons/link-2-off';
   import Merge from '@lucide/svelte/icons/merge';
-  import Layers from '@lucide/svelte/icons/layers';
   import FileUp from '@lucide/svelte/icons/file-up';
 
   const urlParam = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('s') : null;
@@ -426,8 +425,7 @@
             {@const connToPrev = si > 0 && isConnectedToNext(si - 1)}
             {@const nextStaff = si < staves.length - 1 ? staves[si + 1] : null}
             {@const canLink = !!nextStaff && (!staff.groupId || staff.groupId !== nextStaff.groupId)}
-            {@const canMerge = !!nextStaff && staff.splitAt === undefined && nextStaff.splitAt === undefined}
-            {@const canMergeVoices = !!nextStaff && !connToNext}
+            {@const canMerge = !!nextStaff && !connToNext}
 
             <StaffCard
               {staff}
@@ -469,21 +467,11 @@
                   {#if canMerge}
                     <button
                       class="staff-connector-btn"
-                      onclick={() => app.mergeStaffs(staff.id, nextStaff.id)}
-                      title="Merge this staff with the next staff (sequential)"
+                      onclick={() => app.mergeStavesAsVoices(staff.id, nextStaff.id)}
+                      title="Merge staves: staff 1 → Voice 1, staff 2 → Voice 2"
                     >
                       <Merge size={12} strokeWidth={1.8} />
                       Merge staves
-                    </button>
-                  {/if}
-                  {#if canMergeVoices}
-                    <button
-                      class="staff-connector-btn"
-                      onclick={() => app.mergeStavesAsVoices(staff.id, nextStaff.id)}
-                      title="Merge: staff 1 → Voice 1, staff 2 → Voice 2"
-                    >
-                      <Layers size={12} strokeWidth={1.8} />
-                      Merge voices
                     </button>
                   {/if}
                 {/if}
