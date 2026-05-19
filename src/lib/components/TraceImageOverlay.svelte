@@ -40,7 +40,10 @@
   let traceRestMode = $state(false);
   let zoom = $state(1.25);
   let tracePlaying = $state(false);
+  let selectedMarkId = $state<string | null>(null);
+  let showDebugDetails = $state(false);
 
+  const selectedMark = $derived(marks.find(m => m.id === selectedMarkId) ?? null);
   const debug = $derived<ImageOmrDebug | null>(app.traceDebug);
   const imageUrl = $derived(app.traceImageUrl);
   const activeStaff = $derived.by(() => {
@@ -72,6 +75,7 @@
     if (!key || key === traceKey) return;
     traceKey = key;
     marks = [];
+    selectedMarkId = null;
     lastLabel = '';
     sourceStaffIndex = debug?.staves[0]?.index ?? 0;
     zoom = 1.25;
@@ -97,16 +101,38 @@
         undoTraceMark();
         return;
       }
+      if (selectedMark) {
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!selectedMark.isRest) shiftPitch(selectedMark, 1);
+          return;
+        }
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!selectedMark.isRest) shiftPitch(selectedMark, -1);
+          return;
+        }
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          e.stopPropagation();
+          marks = marks.filter(m => m.id !== selectedMarkId);
+          selectedMarkId = null;
+          lastLabel = 'Deleted note';
+          return;
+        }
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       let handled = true;
       switch (e.key) {
-        case '1': app.setSelectedDuration('1'); traceRestMode = false; break;
-        case '2': app.setSelectedDuration('2'); traceRestMode = false; break;
-        case '3': app.setSelectedDuration('4'); traceRestMode = false; break;
-        case '4': app.setSelectedDuration('8'); traceRestMode = false; break;
-        case '5': app.setSelectedDuration('16'); traceRestMode = false; break;
-        case '.': case 'd': case 'D': app.toggleDotted(); break;
-        case 'r': case 'R': traceRestMode = !traceRestMode; break;
+        case '1': updateSelectedDuration('1'); break;
+        case '2': updateSelectedDuration('2'); break;
+        case '3': updateSelectedDuration('4'); break;
+        case '4': updateSelectedDuration('8'); break;
+        case '5': updateSelectedDuration('16'); break;
+        case '.': case 'd': case 'D': toggleSelectedDotted(); break;
+        case 'r': case 'R': toggleSelectedRest(); break;
         case 'Escape': app.closeTraceImage(); break;
         default: handled = false;
       }
@@ -156,6 +182,27 @@
     const pitch = stepToNote(step, staff.clef);
     const markY = traceRestMode ? staff.lines[2] : y;
 
+    // Click-to-select check
+    const tolerance = staff.spacing * 0.8;
+    const nearby = marks.find(m =>
+      m.staffIndex === staff.index &&
+      Math.abs(m.x - x) <= tolerance &&
+      Math.abs(m.y - y) <= tolerance
+    );
+    if (nearby) {
+      if (selectedMarkId === nearby.id) {
+        selectedMarkId = null;
+        lastLabel = 'Deselected note';
+      } else {
+        selectedMarkId = nearby.id;
+        lastLabel = `Selected ${nearby.isRest ? 'Rest' : `${nearby.name}${nearby.octave}`} (Use ↑/↓ to shift, Delete to remove)`;
+        void playTraceMark(nearby);
+      }
+      return;
+    }
+
+    selectedMarkId = null;
+
     lastLabel = `${traceRestMode ? 'Rest' : `${pitch.name}${pitch.octave}`} → ${activeStaffLabel}`;
     const mark: TraceMark = {
       id: `${Date.now()}-${Math.random()}`,
@@ -172,6 +219,72 @@
 
     marks = [...marks, mark];
     void playTraceMark(mark);
+  }
+
+  function updateSelectedDuration(dur: Duration): void {
+    app.setSelectedDuration(dur);
+    traceRestMode = false;
+    if (selectedMark) {
+      selectedMark.duration = dur;
+      selectedMark.label = selectedMark.isRest ? 'R' : `${selectedMark.name}${selectedMark.octave}`;
+      lastLabel = `Updated duration to ${dur}`;
+    }
+  }
+
+  function toggleSelectedDotted(): void {
+    app.toggleDotted();
+    if (selectedMark) {
+      selectedMark.dotted = !selectedMark.dotted;
+      lastLabel = `${selectedMark.dotted ? 'Dotted' : 'Undotted'} note`;
+    }
+  }
+
+  function toggleSelectedRest(): void {
+    traceRestMode = !traceRestMode;
+    if (selectedMark) {
+      selectedMark.isRest = traceRestMode;
+      selectedMark.label = traceRestMode ? 'R' : `${selectedMark.name}${selectedMark.octave}`;
+      lastLabel = `Changed to ${traceRestMode ? 'Rest' : `${selectedMark.name}${selectedMark.octave}`}`;
+    }
+  }
+
+  function shiftPitch(mark: TraceMark, dir: number): void {
+    const staff = debug?.staves.find(s => s.index === mark.staffIndex);
+    if (!staff) return;
+    const currentStep = Math.round((staffBottom(staff) - mark.y) / (staff.spacing / 2));
+    const newStep = currentStep + dir;
+    mark.y = staffBottom(staff) - newStep * (staff.spacing / 2);
+    const pitch = stepToNote(newStep, staff.clef);
+    mark.name = pitch.name;
+    mark.octave = pitch.octave;
+    mark.label = `${pitch.name}${pitch.octave}`;
+    lastLabel = `Moved note to ${pitch.name}${pitch.octave}`;
+    void playTraceMark(mark);
+  }
+
+  function autoMatch(): void {
+    if (!debug) return;
+    const staffNotes = debug.notes.filter(note => note.staffIndex === sourceStaffIndex);
+    if (staffNotes.length === 0) {
+      lastLabel = `No auto-detected notes found for Staff ${sourceStaffIndex + 1}`;
+      return;
+    }
+
+    const newMarks: TraceMark[] = staffNotes.map(note => ({
+      id: `${Date.now()}-${Math.random()}`,
+      x: note.x,
+      y: note.y,
+      label: note.isRest ? 'R' : `${note.noteName}${note.octave}`,
+      staffIndex: sourceStaffIndex,
+      name: note.noteName,
+      octave: note.octave,
+      duration: note.duration,
+      dotted: note.dotted,
+      isRest: note.isRest,
+    }));
+
+    marks = [...marks.filter(m => m.staffIndex !== sourceStaffIndex), ...newMarks];
+    lastLabel = `Auto-matched ${newMarks.length} notes for Staff ${sourceStaffIndex + 1}`;
   }
 
   function clearMarks(): void {
@@ -332,7 +445,7 @@
           <button
             class="tbar-btn"
             class:active={app.selectedDuration === duration.value && !traceRestMode}
-            onclick={() => { app.setSelectedDuration(duration.value); traceRestMode = false; }}
+            onclick={() => updateSelectedDuration(duration.value)}
             title="{duration.label} ({i + 1})"
             aria-label={duration.label}
             aria-pressed={app.selectedDuration === duration.value && !traceRestMode}
@@ -345,7 +458,7 @@
         <button
           class="tbar-btn"
           class:active={app.isDotted}
-          onclick={() => app.toggleDotted()}
+          onclick={() => toggleSelectedDotted()}
           title="Dotted (D)"
           aria-label="Toggle dotted"
           aria-pressed={app.isDotted}
@@ -359,7 +472,7 @@
         <button
           class="tbar-btn tbar-btn--wide"
           class:active={traceRestMode}
-          onclick={() => { traceRestMode = !traceRestMode; }}
+          onclick={() => toggleSelectedRest()}
           title="Rest mode (R)"
           aria-label="Toggle rest mode"
           aria-pressed={traceRestMode}
@@ -379,6 +492,20 @@
           {/each}
         </select>
 
+        <button
+          class="tbar-btn tbar-btn--wide"
+          onclick={autoMatch}
+          title="Auto-detect notes for this staff"
+          aria-label="Auto detect notes"
+        >
+          Auto Match
+        </button>
+
+        <label class="tbar-checkbox-label" title="Inspect OMR components and candidate note scores">
+          <input type="checkbox" bind:checked={showDebugDetails} />
+          <span>Inspect OMR</span>
+        </label>
+
         <!-- Zoom -->
         <button class="tbar-btn" onclick={() => zoomBy(-0.25)} aria-label="Zoom out" title="Zoom out"><ZoomOut size={14} /></button>
         <span class="tbar-zoom">{Math.round(zoom * 100)}%</span>
@@ -390,6 +517,21 @@
         <div class="tbar-divider"></div>
 
         <!-- Actions -->
+        {#if selectedMark}
+          <button
+            class="tbar-btn tbar-btn--wide"
+            style="color: #ef4444; border-color: #fca5a5; background: #fee2e2"
+            onclick={() => {
+              marks = marks.filter(m => m.id !== selectedMarkId);
+              selectedMarkId = null;
+              lastLabel = 'Deleted note';
+            }}
+            title="Delete selected note"
+            aria-label="Delete selected note"
+          >
+            Delete Note
+          </button>
+        {/if}
         <button class="tbar-btn" onclick={undoTraceMark} disabled={marks.length === 0} aria-label="Undo last mark" title="Undo (Ctrl+Z)"><Undo2 size={14} /></button>
         <button class="tbar-btn" onclick={playTracePreview} disabled={previewMeasures.length === 0 || tracePlaying} aria-label="Play traced notes" title="Play"><Play size={14} /></button>
         <button class="tbar-btn tbar-btn--wide" onclick={clearMarks} disabled={marks.length === 0} aria-label="Clear marks">Clear</button>
@@ -427,6 +569,12 @@
           <img bind:this={imgEl} src={imageUrl} alt="Trace source sheet" draggable="false" />
           <svg viewBox={`0 0 ${debug.width} ${debug.height}`} preserveAspectRatio="xMidYMin meet">
             {#each debug.staves as staff}
+              <!-- Extra dashed reference line above -->
+              <line
+                x1={staff.x1} x2={staff.x2} y1={staff.lines[0] - staff.spacing} y2={staff.lines[0] - staff.spacing}
+                class="staff-extra"
+                class:staff-active={staff.index === sourceStaffIndex}
+              />
               {#each staff.lines as y}
                 <line
                   x1={staff.x1} x2={staff.x2} y1={y} y2={y}
@@ -434,18 +582,63 @@
                   class:staff-active={staff.index === sourceStaffIndex}
                 />
               {/each}
+              <!-- Extra dashed reference line below -->
+              <line
+                x1={staff.x1} x2={staff.x2} y1={staff.lines[4] + staff.spacing} y2={staff.lines[4] + staff.spacing}
+                class="staff-extra"
+                class:staff-active={staff.index === sourceStaffIndex}
+              />
             {/each}
             {#each marks as mark}
               <g>
                 {#if mark.isRest}
-                  <rect x={mark.x - 7} y={mark.y - 6} width="14" height="12" class="trace-rest" />
+                  <rect x={mark.x - 7} y={mark.y - 6} width="14" height="12" class="trace-rest" class:selected={mark.id === selectedMarkId} />
                 {:else}
-                  <ellipse cx={mark.x} cy={mark.y} rx="8" ry="5" class="trace-note" />
-                  <line x1={mark.x + 7} x2={mark.x + 7} y1={mark.y} y2={mark.y - 34} class="trace-stem" />
+                  <ellipse cx={mark.x} cy={mark.y} rx="8" ry="5" class="trace-note" class:selected={mark.id === selectedMarkId} />
+                  <line x1={mark.x + 7} x2={mark.x + 7} y1={mark.y} y2={mark.y - 34} class="trace-stem" class:selected={mark.id === selectedMarkId} />
                 {/if}
                 <text x={mark.x + 11} y={mark.y - 8}>{mark.label}{mark.dotted ? '.' : ''}</text>
               </g>
             {/each}
+
+            {#if showDebugDetails && debug.components}
+              {#each debug.components as comp}
+                {#if comp.staffIndex === sourceStaffIndex}
+                  <rect
+                    x={comp.x}
+                    y={comp.y}
+                    width={comp.w}
+                    height={comp.h}
+                    fill="none"
+                    stroke="#eab308"
+                    stroke-width="1.2"
+                    stroke-dasharray="2 2"
+                    opacity="0.8"
+                  />
+                {/if}
+              {/each}
+            {/if}
+
+            {#if showDebugDetails && debug.candidates}
+              {#each debug.candidates as cand}
+                {#if cand.staffIndex === sourceStaffIndex}
+                  <circle
+                    cx={cand.x}
+                    cy={cand.y}
+                    r="3.5"
+                    fill={cand.status === 'accepted' ? '#22c55e' :
+                          cand.status === 'rejected_beam' ? '#f97316' :
+                          cand.status === 'rejected_nms' ? '#a855f7' : '#ef4444'}
+                    stroke="#ffffff"
+                    stroke-width="0.6"
+                    opacity="0.9"
+                    style="pointer-events: auto; cursor: help;"
+                  >
+                    <title>Score: {Math.round(cand.score)} ({cand.status})</title>
+                  </circle>
+                {/if}
+              {/each}
+            {/if}
           </svg>
         </div>
       </div>
@@ -465,8 +658,8 @@
   }
 
   .trace-panel {
-    width: min(96vw, 980px);
-    max-height: 94vh;
+    width: min(98vw, 1500px);
+    max-height: 96vh;
     overflow: hidden;
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -600,6 +793,23 @@
     text-overflow: ellipsis;
   }
 
+  .tbar-checkbox-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font: 600 12px Inter, ui-sans-serif, system-ui, sans-serif;
+    color: var(--ink-2);
+    cursor: pointer;
+    user-select: none;
+    padding: 0 6px;
+  }
+  .tbar-checkbox-label input {
+    width: 14px;
+    height: 14px;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
   /* ── Preview ── */
   .trace-preview {
     border-bottom: 1px solid var(--line);
@@ -671,11 +881,28 @@
     stroke: rgb(150 80 255 / 0.9);
   }
 
+  .trace-stage .staff-extra {
+    stroke: rgb(245 65 65 / 0.12);
+    stroke-dasharray: 4 4;
+    stroke-width: 1.4;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .trace-stage .staff-extra.staff-active {
+    stroke: rgb(245 65 65 / 0.45);
+  }
+
   .trace-stage .trace-note {
     fill: rgb(0 185 90 / 0.38);
     stroke: rgb(0 135 65);
     stroke-width: 2;
     vector-effect: non-scaling-stroke;
+  }
+
+  .trace-stage .trace-note.selected {
+    fill: rgb(255 180 0 / 0.6);
+    stroke: rgb(240 140 0);
+    stroke-width: 3.5;
   }
 
   .trace-stage .trace-rest {
@@ -685,10 +912,21 @@
     vector-effect: non-scaling-stroke;
   }
 
+  .trace-stage .trace-rest.selected {
+    fill: rgb(255 180 0 / 0.45);
+    stroke: rgb(240 140 0);
+    stroke-width: 3.5;
+  }
+
   .trace-stage .trace-stem {
     stroke: rgb(0 135 65);
     stroke-width: 2;
     vector-effect: non-scaling-stroke;
+  }
+
+  .trace-stage .trace-stem.selected {
+    stroke: rgb(240 140 0);
+    stroke-width: 3.5;
   }
 
   .trace-stage text {

@@ -347,7 +347,7 @@
       <div class="flex-1 min-w-0"></div>
 
       <button
-        class="btn btn-ghost btn-icon phone-hide-tight"
+        class="btn btn-ghost btn-icon"
         title="Undo"
         aria-label="Undo"
         disabled={!app.canUndo}
@@ -356,7 +356,7 @@
         <Undo size={16} strokeWidth={1.8} />
       </button>
       <button
-        class="btn btn-ghost btn-icon phone-hide-tight"
+        class="btn btn-ghost btn-icon"
         title="Redo"
         aria-label="Redo"
         disabled={!app.canRedo}
@@ -365,22 +365,25 @@
         <Redo size={16} strokeWidth={1.8} />
       </button>
       <label
-        class="btn btn-ghost max-[1024px]:hidden"
+        class="btn btn-ghost phone-icon-only"
         class:disabled={imageImportBusy}
         title="Import sheet scan for tracing"
       >
         <FileUp size={15} strokeWidth={1.8} />
-        {imageImportBusy ? 'Reading…' : 'Trace image'}
+        <span class="phone-label">{imageImportBusy ? 'Reading…' : 'Trace image'}</span>
         <input type="file" accept="image/png,image/jpeg,image/webp,image/bmp" style="display:none" onchange={handleImageImport} disabled={imageImportBusy} />
       </label>
       {#if app.traceImageUrl && app.traceDebug}
         <button
-          class="btn btn-ghost max-[1024px]:hidden"
+          class="btn btn-ghost phone-icon-only"
           title="Reopen trace overlay"
           onclick={() => { app.traceOpen = true; }}
-        >Reopen trace</button>
+        >
+          <FileUp size={15} strokeWidth={1.8} style="color: var(--accent)" />
+          <span class="phone-label">Reopen trace</span>
+        </button>
         {#if imageDebugUrl}
-          <a href={imageDebugUrl} download="omr-detection-overlay.png" class="btn btn-ghost btn-icon max-[1024px]:hidden" title="Download detection overlay">
+          <a href={imageDebugUrl} download="omr-detection-overlay.png" class="btn btn-ghost btn-icon phone-hide-tight" title="Download detection overlay">
             <FileUp size={15} strokeWidth={1.8} />
           </a>
         {/if}
@@ -396,12 +399,12 @@
         <CircleHelp size={16} strokeWidth={1.8} />
       </button>
       <button
-        class="btn btn-ghost phone-hide"
+        class="btn btn-ghost phone-icon-only"
         title={sheetSaveStatus === 'failed' ? 'URL saved, but local save failed' : 'Save sheet to this browser and URL'}
         onclick={saveSheet}
       >
-        <Save size={15} strokeWidth={1.8} />
-        {sheetSaveStatus === 'saved' ? 'Saved' : sheetSaveStatus === 'failed' ? 'Save failed' : 'Save'}
+        <Save size={15} strokeWidth={1.8} style={sheetSaveStatus === 'saved' ? 'color: #16a34a' : ''} />
+        <span class="phone-label">{sheetSaveStatus === 'saved' ? 'Saved' : sheetSaveStatus === 'failed' ? 'Save failed' : 'Save'}</span>
       </button>
       <button class="btn phone-icon-only" title="Export" aria-label="Export" onclick={() => exportOpen = true}>
         <Share size={15} strokeWidth={1.8} />
@@ -868,25 +871,23 @@
     }
   }
 
-  @media (max-width: 420px) {
-    .phone-hide {
+  @media (max-width: 720px) {
+    .phone-icon-only {
+      width: 32px !important;
+      height: 32px !important;
+      padding: 0 !important;
+      justify-content: center !important;
+      gap: 0 !important;
+    }
+
+    .phone-icon-only .phone-label {
       display: none !important;
     }
   }
 
-  @media (max-width: 380px) {
+  @media (max-width: 480px) {
     .phone-hide-tight {
       display: none !important;
-    }
-
-    .phone-icon-only {
-      width: 36px;
-      padding: 0;
-      gap: 0;
-    }
-
-    .phone-icon-only .phone-label {
-      display: none;
     }
   }
 </style>

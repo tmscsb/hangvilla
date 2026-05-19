@@ -28,12 +28,31 @@ export interface ImageOmrResult {
   sourceImageUrl?: string;
 }
 
+export interface ImageOmrDebugCandidate {
+  staffIndex: number;
+  x: number;
+  y: number;
+  score: number;
+  status: 'accepted' | 'rejected_beam' | 'rejected_low_score' | 'rejected_nms';
+}
+
+export interface ImageOmrDebugComponent {
+  staffIndex: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  hasStem: boolean;
+}
+
 export interface ImageOmrDebug {
   width: number;
   height: number;
   staves: ImageOmrDebugStaff[];
   measures: ImageOmrDebugMeasure[];
   notes: ImageOmrDebugNote[];
+  candidates?: ImageOmrDebugCandidate[];
+  components?: ImageOmrDebugComponent[];
 }
 
 export interface ImageOmrDebugStaff {
@@ -63,6 +82,12 @@ export interface ImageOmrDebugNote {
   label: string;
   score: number;
   chord: boolean;
+  noteName: NoteName;
+  accidental: Accidental;
+  octave: number;
+  duration: Duration;
+  dotted: boolean;
+  isRest: boolean;
 }
 
 type Component = {
@@ -181,7 +206,7 @@ async function createDebugOverlayUrl(sourceCanvas: HTMLCanvasElement, debug: Ima
 
 export function recognizeBinaryMask(mask: Uint8Array, width: number, height: number, title = 'Imported scan'): ImageOmrResult {
   const warnings: string[] = [];
-  const debug: ImageOmrDebug = { width, height, staves: [], measures: [], notes: [] };
+  const debug: ImageOmrDebug = { width, height, staves: [], measures: [], notes: [], candidates: [], components: [] };
   const staffLines = findStaffLines(mask, width, height);
 
   if (staffLines.length === 0) {
@@ -285,12 +310,58 @@ function otsuThreshold(hist: number[], total: number): number {
   return threshold;
 }
 
+function evaluateSlope(mask: Uint8Array, width: number, height: number, slope: number): number {
+  const centerX = width / 2;
+  const minRun = Math.max(8, Math.round(width * 0.012));
+  const minLongRun = Math.round(width * 0.12);
+  let maxScore = 0;
+
+  for (let ey = 0; ey < height; ey += 2) {
+    let run = 0;
+    let totalScore = 0;
+    let maxRunInRow = 0;
+    for (let x = 0; x < width; x++) {
+      const y = slope === 0 ? ey : Math.round(ey + slope * (x - centerX));
+      const black = y >= 0 && y < height && mask[y * width + x] === 1;
+      if (black) {
+        run++;
+      } else {
+        if (run >= minRun) {
+          totalScore += run;
+          if (run > maxRunInRow) maxRunInRow = run;
+        }
+        run = 0;
+      }
+    }
+    if (run >= minRun) {
+      totalScore += run;
+      if (run > maxRunInRow) maxRunInRow = run;
+    }
+    if (maxRunInRow >= minLongRun && totalScore > maxScore) {
+      maxScore = totalScore;
+    }
+  }
+  return maxScore;
+}
+
 function findStaffLines(mask: Uint8Array, width: number, height: number): StaffLines[] {
-  const rough = detectStavesWithSlope(mask, width, height, 0);
+  const slopesToTest = [-0.08, -0.06, -0.04, -0.02, -0.01, -0.005, 0, 0.005, 0.01, 0.02, 0.04, 0.06, 0.08];
+  let bestSlope = 0;
+  let bestScoreMax = -1;
+
+  for (const slope of slopesToTest) {
+    const score = evaluateSlope(mask, width, height, slope);
+    if (score > bestScoreMax) {
+      bestScoreMax = score;
+      bestSlope = slope;
+    }
+  }
+
+  const rough = detectStavesWithSlope(mask, width, height, bestSlope);
   const allSlopes = rough.flatMap(s => s.slopes ?? []);
   if (allSlopes.length === 0) return rough;
   const meanSlope = allSlopes.reduce((a, b) => a + b, 0) / allSlopes.length;
-  if (Math.abs(meanSlope) <= 0.005) return rough;
+  if (Math.abs(meanSlope - bestSlope) <= 0.005) return rough;
   return detectStavesWithSlope(mask, width, height, meanSlope);
 }
 
@@ -330,7 +401,7 @@ function detectStavesWithSlope(mask: Uint8Array, width: number, height: number, 
   const useScores = scoreMax >= countMax * 0.4;
   const signal = useScores ? lineScores : rowCounts;
   const maxSignal = Math.max(...signal);
-  const threshold = Math.max(40, maxSignal * (useScores ? 0.17 : 0.38));
+  const threshold = Math.max(30, maxSignal * (useScores ? 0.12 : 0.30));
   const centers = extractStaffLineCenters(signal, threshold, height);
 
   const staves: StaffLines[] = [];
@@ -392,35 +463,48 @@ function matchStaffLineSet(centers: number[], startIndex: number): { lines: numb
   const maxLookahead = Math.min(centers.length, startIndex + 12);
   let best: { lines: number[]; nextIndex: number; error: number } | null = null;
 
-  for (let fifthIndex = startIndex + 4; fifthIndex < maxLookahead; fifthIndex++) {
-    const spacing = (centers[fifthIndex] - start) / 4;
-    if (spacing < 4 || spacing > 60) continue;
+  for (let j = startIndex + 1; j < maxLookahead; j++) {
+    const dist = centers[j] - start;
+    for (let steps = 1; steps <= 4; steps++) {
+      const spacing = dist / steps;
+      if (spacing < 4 || spacing > 60) continue;
 
-    const tolerance = Math.max(2.5, spacing * 0.36);
-    const lines = [start];
-    let nextSearch = startIndex + 1;
-    let error = 0;
+      const tolerance = Math.max(2.5, spacing * 0.36);
+      const lines: number[] = [];
+      let matchedCount = 0;
+      let error = 0;
+      let lastMatchedIndex = startIndex;
 
-    for (let n = 1; n < 5; n++) {
-      const expected = start + spacing * n;
-      let foundIndex = -1;
-      let foundError = Infinity;
-      while (nextSearch < centers.length && centers[nextSearch] < expected - tolerance) nextSearch++;
-      for (let j = nextSearch; j < centers.length && centers[j] <= expected + tolerance; j++) {
-        const e = Math.abs(centers[j] - expected);
-        if (e < foundError) {
-          foundError = e;
-          foundIndex = j;
+      for (let n = 0; n < 5; n++) {
+        const expected = start + spacing * n;
+        let foundIndex = -1;
+        let foundError = Infinity;
+
+        for (let k = 0; k < centers.length; k++) {
+          const e = Math.abs(centers[k] - expected);
+          if (e <= tolerance && e < foundError) {
+            foundError = e;
+            foundIndex = k;
+          }
+        }
+
+        if (foundIndex >= 0) {
+          lines.push(centers[foundIndex]);
+          matchedCount++;
+          error += foundError;
+          lastMatchedIndex = Math.max(lastMatchedIndex, foundIndex);
+        } else {
+          lines.push(expected);
+          error += tolerance;
         }
       }
-      if (foundIndex < 0) break;
-      lines.push(centers[foundIndex]);
-      error += foundError;
-      nextSearch = foundIndex + 1;
-    }
 
-    if (lines.length !== 5) continue;
-    if (!best || error < best.error) best = { lines, nextIndex: nextSearch, error };
+      if (matchedCount >= 4) {
+        if (!best || error < best.error) {
+          best = { lines, nextIndex: lastMatchedIndex + 1, error };
+        }
+      }
+    }
   }
 
   return best;
@@ -503,6 +587,48 @@ function staffBottomAtX(staff: StaffLines, x: number): number {
   return staffLineAtX(staff, 4, x);
 }
 
+function calculateStepAtX(staff: StaffLines, x: number, cy: number): number {
+  const spacing = staff.spacing;
+  const L0 = staffLineAtX(staff, 0, x);
+  const L1 = staffLineAtX(staff, 1, x);
+  const L2 = staffLineAtX(staff, 2, x);
+  const L3 = staffLineAtX(staff, 3, x);
+  const L4 = staffLineAtX(staff, 4, x);
+  
+  const steps = [
+    { step: 12, y: L0 - 2 * spacing },
+    { step: 11, y: L0 - 1.5 * spacing },
+    { step: 10, y: L0 - spacing },
+    { step: 9,  y: L0 - 0.5 * spacing },
+    { step: 8,  y: L0 },
+    { step: 7,  y: (L0 + L1) / 2 },
+    { step: 6,  y: L1 },
+    { step: 5,  y: (L1 + L2) / 2 },
+    { step: 4,  y: L2 },
+    { step: 3,  y: (L2 + L3) / 2 },
+    { step: 2,  y: L3 },
+    { step: 1,  y: (L3 + L4) / 2 },
+    { step: 0,  y: L4 },
+    { step: -1, y: L4 + 0.5 * spacing },
+    { step: -2, y: L4 + spacing },
+    { step: -3, y: L4 + 1.5 * spacing },
+    { step: -4, y: L4 + 2 * spacing },
+    { step: -5, y: L4 + 2.5 * spacing },
+    { step: -6, y: L4 + 3 * spacing },
+  ];
+  
+  let bestStep = 0;
+  let minDist = Infinity;
+  for (const s of steps) {
+    const dist = Math.abs(s.y - cy);
+    if (dist < minDist) {
+      minDist = dist;
+      bestStep = s.step;
+    }
+  }
+  return bestStep;
+}
+
 function normalizeGrandStaffClefs(clefs: Clef[], staffLines: StaffLines[], warnings: string[]): void {
   if (clefs.length < 4) return;
   const detectedBassCount = clefs.filter(clef => clef === 'bass').length;
@@ -566,7 +692,7 @@ function recognizeStaff(
     const measureComponents = components.filter(component =>
       component.cx >= contentX1 + spacing * 0.15 && component.cx <= bound.x2 - spacing * 0.15
     );
-    const notes = recognizeMeasure(mask, cleaned, width, height, staff, clef, bound, measureComponents);
+    const notes = recognizeMeasure(mask, cleaned, width, height, staff, clef, bound, measureComponents, staffIndex, debug);
     const y1Measure = staff.lines[0] - spacing * 2;
     const y2Measure = staff.lines[4] + spacing * 2;
     debug.measures.push({
@@ -585,6 +711,12 @@ function recognizeStaff(
       label: `${note.noteName}${note.accidental}${note.octave}`,
       score: note.score,
       chord: !!note.chord,
+      noteName: note.noteName,
+      accidental: note.accidental,
+      octave: note.octave,
+      duration: note.duration,
+      dotted: note.dotted,
+      isRest: note.isRest,
     })));
     const measure: Measure = {
       id: genId(),
@@ -714,6 +846,24 @@ function measureBounds(staff: StaffLines, bars: Barline[]): MeasureBounds[] {
   return bounds;
 }
 
+function isHollowNotehead(mask: Uint8Array, width: number, height: number, cx: number, cy: number, spacing: number): boolean {
+  const r = Math.max(1, Math.round(spacing * 0.18));
+  let blackCount = 0;
+  let totalCount = 0;
+  for (let dy = -r; dy <= r; dy++) {
+    for (let dx = -r; dx <= r; dx++) {
+      const x = Math.round(cx + dx);
+      const y = Math.round(cy + dy);
+      if (x >= 0 && x < width && y >= 0 && y < height) {
+        blackCount += mask[y * width + x];
+        totalCount++;
+      }
+    }
+  }
+  if (totalCount === 0) return false;
+  return (blackCount / totalCount) < 0.35;
+}
+
 function recognizeMeasure(
   original: Uint8Array,
   cleaned: Uint8Array,
@@ -723,19 +873,26 @@ function recognizeMeasure(
   clef: Clef,
   bounds: MeasureBounds,
   components: Component[],
+  staffIndex: number,
+  debug: ImageOmrDebug,
 ): RecognizedNote[] {
   const spacing = staff.spacing;
   const componentNoteheads = mergeNoteheadFragments(
     components
-      .filter(component =>
-        component.cy >= staff.lines[0] - spacing * 1.6
-        && component.cy <= staff.lines[4] + spacing * 1.6
-        && (isNotehead(component, spacing) || isNoteheadFragment(component, spacing))
-      )
+      .filter(component => {
+        if (component.cy < staff.lines[0] - spacing * 3.2 || component.cy > staff.lines[4] + spacing * 3.2) return false;
+        
+        // For standalone noteheads (without stems), restrict detection to [-2, 9] step range.
+        // This filters out text, titles, and lyrics (which are outside this range and don't have stems).
+        const step = calculateStepAtX(staff, component.cx, component.cy);
+        if (step < -2 || step > 9) return false;
+
+        return isNotehead(component, spacing) || isNoteheadFragment(component, spacing);
+      })
       .sort((a, b) => a.cx - b.cx || a.cy - b.cy),
     spacing,
   );
-  const stemAttached = detectStemAttachedNoteheads(cleaned, width, height, staff, components, componentNoteheads);
+  const stemAttached = detectStemAttachedNoteheads(cleaned, width, height, staff, components, componentNoteheads, staffIndex, debug);
   const noteheads = [...componentNoteheads, ...stemAttached].sort((a, b) => a.cx - b.cx || a.cy - b.cy);
   const used = new Set<number>();
   const notes: RecognizedNote[] = [];
@@ -744,10 +901,36 @@ function recognizeMeasure(
     if (used.has(head.id)) continue;
     for (const id of head.ids ?? [head.id]) used.add(id);
     const center = { x: head.cx, y: head.cy };
-    const duration: Duration = '4';
+    const hollow = isHollowNotehead(cleaned, width, height, center.x, center.y, spacing);
+    const duration: Duration = hollow ? '2' : '4';
     const dotted = hasDot(components, head, staff);
     const localBottom = staffBottomAtX(staff, center.x);
-    const pitch = stepToNote(Math.round((localBottom - center.y) / (spacing / 2)) - 1, clef);
+    let step = calculateStepAtX(staff, center.x, center.y);
+
+    // Ledger line snap correction
+    if (Math.abs(step % 2) === 1) {
+      for (const adjStep of [step - 1, step + 1]) {
+        if (adjStep <= -2 || adjStep >= 10) {
+          let adjY = localBottom - adjStep * (spacing / 2);
+          if (adjStep === -2) adjY = staffLineAtX(staff, 4, center.x) + spacing;
+          else if (adjStep === -4) adjY = staffLineAtX(staff, 4, center.x) + 2 * spacing;
+          else if (adjStep === 10) adjY = staffLineAtX(staff, 0, center.x) - spacing;
+          else if (adjStep === 12) adjY = staffLineAtX(staff, 0, center.x) - 2 * spacing;
+
+          if (hasLedgerLineAt(cleaned, width, height, center.x, adjY, spacing)) {
+            const scoreAdj = ovalScore(cleaned, width, height, center.x, adjY, spacing * 0.58, spacing * 0.36);
+            const scoreCurr = ovalScore(cleaned, width, height, center.x, center.y, spacing * 0.58, spacing * 0.36);
+            if (scoreAdj >= scoreCurr * 0.70) {
+              step = adjStep;
+              center.y = adjY;
+              head.cy = adjY;
+              break;
+            }
+          }
+        }
+      }
+    }
+    const pitch = stepToNote(step, clef);
 
     notes.push({
       id: genId(),
@@ -783,6 +966,161 @@ function recognizeMeasure(
   return cappedNotes;
 }
 
+function isBeamOrFlag(mask: Uint8Array, width: number, height: number, cx: number, cy: number, spacing: number): boolean {
+  const rx = Math.round(spacing * 0.9);
+  const ry = Math.max(1, Math.round(spacing * 0.15));
+  
+  let leftCount = 0;
+  let rightCount = 0;
+  
+  const xLeftStart = clamp(Math.round(cx - rx), 0, width - 1);
+  const xLeftEnd = clamp(Math.round(cx - spacing * 0.45), 0, width - 1);
+  
+  const xRightStart = clamp(Math.round(cx + spacing * 0.45), 0, width - 1);
+  const xRightEnd = clamp(Math.round(cx + rx), 0, width - 1);
+  
+  for (let y = clamp(Math.round(cy - ry), 0, height - 1); y <= clamp(Math.round(cy + ry), 0, height - 1); y++) {
+    for (let x = xLeftStart; x <= xLeftEnd; x++) {
+      if (mask[y * width + x] === 1) leftCount++;
+    }
+    for (let x = xRightStart; x <= xRightEnd; x++) {
+      if (mask[y * width + x] === 1) rightCount++;
+    }
+  }
+  
+  const leftMax = (xLeftEnd - xLeftStart + 1) * (2 * ry + 1);
+  const rightMax = (xRightEnd - xRightStart + 1) * (2 * ry + 1);
+  
+  const leftDensity = leftMax > 0 ? leftCount / leftMax : 0;
+  const rightDensity = rightMax > 0 ? rightCount / rightMax : 0;
+  
+  return leftDensity > 0.55 || rightDensity > 0.55;
+}
+
+function hasThinStemRegion(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  comp: Component,
+  spacing: number
+): boolean {
+  const y1 = clamp(Math.round(comp.y), 0, height - 1);
+  const y2 = clamp(Math.round(comp.y + comp.h), 0, height - 1);
+  const x1 = clamp(Math.round(comp.x), 0, width - 1);
+  const x2 = clamp(Math.round(comp.x + comp.w), 0, width - 1);
+  
+  let thinRows = 0;
+  const maxThinWidth = Math.max(2, spacing * 0.28);
+  
+  for (let y = y1; y <= y2; y++) {
+    let rowCount = 0;
+    for (let x = x1; x <= x2; x++) {
+      if (mask[y * width + x] === 1) {
+        rowCount++;
+      }
+    }
+    if (rowCount > 0 && rowCount <= maxThinWidth) {
+      thinRows++;
+    }
+  }
+  
+  return thinRows >= Math.max(4, comp.h * 0.2);
+}
+
+function hasVerticalStem(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  comp: Component,
+  spacing: number
+): boolean {
+  const minRun = Math.max(spacing * 0.72, comp.h * 0.22);
+  
+  const x1 = clamp(Math.round(comp.x), 0, width - 1);
+  const x2 = clamp(Math.round(comp.x + comp.w), 0, width - 1);
+  const y1 = clamp(Math.round(comp.y), 0, height - 1);
+  const y2 = clamp(Math.round(comp.y + comp.h), 0, height - 1);
+  
+  for (let x = x1; x <= x2; x++) {
+    let currentRun = 0;
+    let maxRun = 0;
+    for (let y = y1; y <= y2; y++) {
+      if (mask[y * width + x] === 1) {
+        currentRun++;
+      } else {
+        if (currentRun > maxRun) maxRun = currentRun;
+        currentRun = 0;
+      }
+    }
+    if (currentRun > maxRun) maxRun = currentRun;
+    
+    if (maxRun >= minRun) {
+      return true;
+    }
+  }
+  
+  return false;
+}
+
+function getCenterOfGravityY(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  spacing: number
+): number {
+  const rx = Math.round(spacing * 0.58);
+  const ry = Math.round(spacing * 0.36);
+  
+  let sumY = 0;
+  let count = 0;
+  
+  const x1 = clamp(Math.round(cx - rx), 0, width - 1);
+  const x2 = clamp(Math.round(cx + rx), 0, width - 1);
+  const y1 = clamp(Math.round(cy - ry), 0, height - 1);
+  const y2 = clamp(Math.round(cy + ry), 0, height - 1);
+  
+  for (let y = y1; y <= y2; y++) {
+    for (let x = x1; x <= x2; x++) {
+      if (mask[y * width + x] === 1) { // black pixel is 1
+        sumY += y;
+        count++;
+      }
+    }
+  }
+  
+  return count > 0 ? sumY / count : cy;
+}
+
+function isThickHorizontalLine(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  spacing: number
+): boolean {
+  const dx = Math.round(spacing * 0.65);
+  const xLeft = clamp(Math.round(cx - dx), 0, width - 1);
+  const xRight = clamp(Math.round(cx + dx), 0, width - 1);
+  
+  const checkThickRun = (x: number): boolean => {
+    let count = 0;
+    for (let y = Math.round(cy); y >= cy - 4; y--) {
+      if (y >= 0 && mask[y * width + x] === 1) count++;
+      else break;
+    }
+    for (let y = Math.round(cy) + 1; y <= cy + 4; y++) {
+      if (y < height && mask[y * width + x] === 1) count++;
+      else break;
+    }
+    return count >= 3.0;
+  };
+  
+  return checkThickRun(xLeft) && checkThickRun(xRight);
+}
+
 function detectStemAttachedNoteheads(
   cleaned: Uint8Array,
   width: number,
@@ -790,42 +1128,95 @@ function detectStemAttachedNoteheads(
   staff: StaffLines,
   components: Component[],
   existing: Component[],
-): Component[] {
+  staffIndex: number,
+  debug: ImageOmrDebug,
+ ): Component[] {
   const spacing = staff.spacing;
   const added: Component[] = [];
   let id = 200000;
 
   for (const component of components) {
-    if (component.cy < staff.lines[0] - spacing * 1.7 || component.cy > staff.lines[4] + spacing * 1.7) continue;
+    if (component.cy < staff.lines[0] - spacing * 3.2 || component.cy > staff.lines[4] + spacing * 3.2) continue;
     if (component.h < spacing * 1.25 || component.h > spacing * 5.2) continue;
-    if (component.w < spacing * 0.28 || component.w > spacing * 1.65) continue;
-    if (existing.some(item => Math.abs(item.cx - component.cx) <= spacing * 0.72 && Math.abs(item.cy - component.cy) <= spacing * 1.1)) continue;
+    // Allow very wide components (up to 8.0 * spacing) to support multiple beamed notes
+    if (component.w < spacing * 0.28 || component.w > spacing * 8.0) continue;
 
-    let bestY = component.cy;
-    let bestScore = 0;
-    for (let step = -2; step <= 11; step++) {
-      const y = staffBottomAtX(staff, component.cx) - step * (spacing / 2);
-      if (y < component.y - spacing * 0.5 || y > component.y + component.h + spacing * 0.5) continue;
-      const score = ovalScore(cleaned, width, height, component.cx, y, spacing * 0.58, spacing * 0.36);
-      if (score > bestScore) {
-        bestScore = score;
-        bestY = y;
+    // Filter out components that do not contain a thin stem-like region or a vertical stem
+    if (!hasThinStemRegion(cleaned, width, height, component, spacing)) continue;
+    if (!hasVerticalStem(cleaned, width, height, component, spacing)) continue;
+
+    debug.components?.push({
+      staffIndex,
+      x: component.x,
+      y: component.y,
+      w: component.w,
+      h: component.h,
+      hasStem: true,
+    });
+
+    // Collect all candidates on this component that pass the density threshold
+    interface Candidate {
+      x: number;
+      y: number;
+      score: number;
+    }
+    const candidates: Candidate[] = [];
+
+    const xStart = Math.max(component.x + spacing * 0.3, component.cx - spacing * 4.0);
+    const xEnd = Math.min(component.x + component.w - spacing * 0.3, component.cx + spacing * 4.0);
+    const xStep = Math.max(1.5, spacing * 0.15);
+
+    for (let x = xStart; x <= xEnd; x += xStep) {
+      for (let step = -8; step <= 16; step++) {
+        const y = staffBottomAtX(staff, x) - step * (spacing / 2);
+        if (y < component.y - spacing * 0.5 || y > component.y + component.h + spacing * 0.5) continue;
+        
+        const outsideStaff = y < staff.lines[0] - spacing * 0.5 || y > staff.lines[4] + spacing * 0.5;
+        const score = ovalScore(cleaned, width, height, x, y, spacing * 0.58, spacing * 0.36);
+
+        if (outsideStaff && isThickHorizontalLine(cleaned, width, height, x, y, spacing)) {
+          debug.candidates?.push({ staffIndex, x, y, score, status: 'rejected_beam' });
+          continue;
+        }
+
+        const minScore = outsideStaff ? spacing * spacing * 0.30 : spacing * spacing * 0.20;
+        if (score < Math.max(5, minScore)) {
+          if (score >= Math.max(5, spacing * spacing * 0.12)) {
+            debug.candidates?.push({ staffIndex, x, y, score, status: 'rejected_low_score' });
+          }
+          continue;
+        }
+        candidates.push({ x, y, score });
       }
     }
 
-    if (bestScore < Math.max(5, spacing * spacing * 0.1)) continue;
-    if ([...existing, ...added].some(item => Math.abs(item.cx - component.cx) <= spacing * 0.72 && Math.abs(item.cy - bestY) <= spacing * 0.72)) continue;
+    // Sort candidates by score descending
+    candidates.sort((a, b) => b.score - a.score);
 
-    added.push({
-      id: id++,
-      x: component.cx - spacing * 0.58,
-      y: bestY - spacing * 0.36,
-      w: spacing * 1.16,
-      h: spacing * 0.72,
-      area: bestScore,
-      cx: component.cx,
-      cy: bestY,
-    });
+    // Apply Non-Maximum Suppression (NMS) to extract multiple unique noteheads
+    for (const cand of candidates) {
+      const refinedY = getCenterOfGravityY(cleaned, width, height, cand.x, cand.y, spacing);
+
+      const tooClose = [...existing, ...added].some(item =>
+        Math.abs(item.cx - cand.x) <= spacing * 0.72 &&
+        Math.abs(item.cy - refinedY) <= spacing * 0.72
+      );
+      if (tooClose) {
+        debug.candidates?.push({ staffIndex, x: cand.x, y: refinedY, score: cand.score, status: 'rejected_nms' });
+      } else {
+        debug.candidates?.push({ staffIndex, x: cand.x, y: refinedY, score: cand.score, status: 'accepted' });
+        added.push({
+          id: id++,
+          x: cand.x - spacing * 0.58,
+          y: refinedY - spacing * 0.36,
+          w: spacing * 1.16,
+          h: spacing * 0.72,
+          area: cand.score,
+          cx: cand.x,
+          cy: refinedY,
+        });
+      }
+    }
   }
 
   return added;
@@ -877,26 +1268,66 @@ function capOnsetStacks(notes: RecognizedNote[], spacing: number): RecognizedNot
   return capped.sort((a, b) => a.x - b.x || a.y - b.y);
 }
 
+function hasLedgerLineAt(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  spacing: number
+): boolean {
+  const yStart = clamp(Math.round(cy - 1), 0, height - 1);
+  const yEnd = clamp(Math.round(cy + 1), 0, height - 1);
+  
+  const xLeftStart = clamp(Math.round(cx - spacing * 1.2), 0, width - 1);
+  const xLeftEnd = clamp(Math.round(cx - spacing * 0.55), 0, width - 1);
+  const xRightStart = clamp(Math.round(cx + spacing * 0.55), 0, width - 1);
+  const xRightEnd = clamp(Math.round(cx + spacing * 1.2), 0, width - 1);
+  
+  let leftOk = false;
+  let rightOk = false;
+  
+  for (let y = yStart; y <= yEnd; y++) {
+    let leftCount = 0;
+    for (let x = xLeftStart; x <= xLeftEnd; x++) {
+      if (mask[y * width + x] === 1) leftCount++;
+    }
+    if (leftCount >= (xLeftEnd - xLeftStart) * 0.65) leftOk = true;
+    
+    let rightCount = 0;
+    for (let x = xRightStart; x <= xRightEnd; x++) {
+      if (mask[y * width + x] === 1) rightCount++;
+    }
+    if (rightCount >= (xRightEnd - xRightStart) * 0.65) rightOk = true;
+  }
+  
+  return leftOk && rightOk;
+}
+
 function isNotehead(component: Component, spacing: number): boolean {
   const aspect = component.w / Math.max(1, component.h);
+  const density = component.area / (component.w * component.h);
+  if (density >= 0.88 || density < 0.52) return false;
   return component.w >= spacing * 0.42
-    && component.w <= spacing * 2.05
+    && component.w <= spacing * 2.4
     && component.h >= spacing * 0.22
     && component.h <= spacing * 1.25
     && component.area >= spacing * spacing * 0.07
-    && aspect >= 0.65
+    && aspect >= 0.95
     && aspect <= 4.4;
 }
 
 function isNoteheadFragment(component: Component, spacing: number): boolean {
   const aspect = component.w / Math.max(1, component.h);
+  const density = component.area / (component.w * component.h);
+  if (density >= 0.88 || density < 0.48) return false;
   return component.w >= spacing * 0.36
-    && component.w <= spacing * 2.1
+    && component.w <= spacing * 2.4
     && component.h >= spacing * 0.12
     && component.h <= spacing * 0.75
     && component.area >= spacing * spacing * 0.035
     && aspect >= 0.9
-    && aspect <= 7;
+    && aspect <= 6.0;
 }
 
 function mergeNoteheadFragments(noteheads: Component[], spacing: number): Component[] {
@@ -949,18 +1380,18 @@ function hasDot(components: Component[], head: Component, staff: StaffLines): bo
   const spacing = staff.spacing;
   return components.some(component =>
     isDot(component, spacing)
-    && component.cx > head.x + head.w
-    && component.cx < head.x + head.w + spacing * 1.8
-    && Math.abs(component.cy - head.cy) <= spacing * 0.65
+    && component.cx > head.cx + spacing * 0.4
+    && component.cx < head.cx + spacing * 2.0
+    && Math.abs(component.cy - head.cy) <= spacing * 0.75
   );
 }
 
 function isDot(component: Component, spacing: number): boolean {
-  return component.w >= spacing * 0.12
-    && component.w <= spacing * 0.62
-    && component.h >= spacing * 0.12
-    && component.h <= spacing * 0.62
-    && component.area >= 2;
+  return component.w >= spacing * 0.08
+    && component.w <= spacing * 0.65
+    && component.h >= spacing * 0.08
+    && component.h <= spacing * 0.65
+    && component.area >= 1.5;
 }
 
 function hasRepeatDots(components: Component[], staff: StaffLines, bounds: MeasureBounds, side: 'start' | 'end'): boolean {
