@@ -12,7 +12,9 @@
   import ExportModal from '$lib/components/ExportModal.svelte';
   import TraceImageOverlay from '$lib/components/TraceImageOverlay.svelte';
   import { midi } from '$lib/midi.svelte';
-  import { getShareUrl, loadSheetFromUrl, saveSheetToLocalStorage } from '$lib/sheet-url';
+  import { importImageFile } from '$lib/image-omr';
+  import { untrack } from 'svelte';
+  import { getShareUrl, loadSheetFromUrl, saveSheetToLocalStorage, encodeSheet } from '$lib/sheet-url';
   import Menu from '@lucide/svelte/icons/menu';
   import Undo from '@lucide/svelte/icons/undo';
   import Redo from '@lucide/svelte/icons/redo';
@@ -24,6 +26,12 @@
   import Plus from '@lucide/svelte/icons/plus';
   import Link from '@lucide/svelte/icons/link';
   import Link2Off from '@lucide/svelte/icons/link-2-off';
+  import Merge from '@lucide/svelte/icons/merge';
+  import Layers from '@lucide/svelte/icons/layers';
+  import FileUp from '@lucide/svelte/icons/file-up';
+
+  const urlParam = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('s') : null;
+  const urlSheet = loadSheetFromUrl();
 
   const sheet = $derived(app.currentSheet);
   const staves = $derived(sheet?.staves ?? []);
@@ -33,6 +41,9 @@
   let exportOpen = $state(false);
   let shortcutsOpen = $state(false);
   let sheetSaveStatus = $state<'idle' | 'saved' | 'failed'>('idle');
+  let imageImportBusy = $state(false);
+  let imageDebugUrl = $state('');
+  let imageDebugJsonUrl = $state('');
   let sheetSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let syncingStaffScroll = false;
   const staffScrollEls = new Map<string, HTMLDivElement>();
@@ -49,6 +60,12 @@
     function onResize() { viewportW = window.innerWidth; }
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
+  });
+
+  $effect(() => {
+    app.currentSheetId; // track sheet switches only
+    const s = untrack(() => app.currentSheet);
+    if (s) window.history.replaceState(null, '', getShareUrl(s));
   });
 
   function startTitleEdit() { titleInput = sheet?.title ?? ''; titleEditing = true; }
@@ -224,10 +241,34 @@
     sheetSaveTimer = setTimeout(() => { sheetSaveStatus = 'idle'; }, 1800);
   }
 
+  async function handleImageImport(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file || imageImportBusy) return;
+    imageImportBusy = true;
+    if (imageDebugUrl) URL.revokeObjectURL(imageDebugUrl);
+    if (imageDebugJsonUrl) URL.revokeObjectURL(imageDebugJsonUrl);
+    imageDebugUrl = '';
+    imageDebugJsonUrl = '';
+    try {
+      const result = await importImageFile(file);
+      imageDebugUrl = result.debugOverlayUrl ?? '';
+      imageDebugJsonUrl = URL.createObjectURL(new Blob([JSON.stringify(result.debug, null, 2)], { type: 'application/json' }));
+      if (result.sourceImageUrl) app.setTraceImage(result.sourceImageUrl, result.debug);
+    } finally {
+      imageImportBusy = false;
+      input.value = '';
+    }
+  }
+
   onMount(() => {
-    const sharedSheet = loadSheetFromUrl();
-    if (sharedSheet) {
-      app.replaceCurrentSheet(sharedSheet);
+    if (urlSheet && urlParam) {
+      const existing = app.sheets.find(s => encodeSheet(s) === urlParam);
+      if (existing) {
+        app.currentSheetId = existing.id;
+      } else {
+        app.importSheetObject(urlSheet);
+      }
       return;
     }
     if (staves.length > 0 && !app.activeStaffId) {
@@ -324,6 +365,27 @@
       >
         <Redo size={16} strokeWidth={1.8} />
       </button>
+      <label
+        class="btn btn-ghost max-[1024px]:hidden"
+        class:disabled={imageImportBusy}
+        title="Import sheet scan for tracing"
+      >
+        <FileUp size={15} strokeWidth={1.8} />
+        {imageImportBusy ? 'Reading…' : 'Trace image'}
+        <input type="file" accept="image/png,image/jpeg,image/webp,image/bmp" style="display:none" onchange={handleImageImport} disabled={imageImportBusy} />
+      </label>
+      {#if app.traceImageUrl && app.traceDebug}
+        <button
+          class="btn btn-ghost max-[1024px]:hidden"
+          title="Reopen trace overlay"
+          onclick={() => { app.traceOpen = true; }}
+        >Reopen trace</button>
+        {#if imageDebugUrl}
+          <a href={imageDebugUrl} download="omr-detection-overlay.png" class="btn btn-ghost btn-icon max-[1024px]:hidden" title="Download detection overlay">
+            <FileUp size={15} strokeWidth={1.8} />
+          </a>
+        {/if}
+      {/if}
       <div class="w-px h-[18px] bg-[var(--line)] mx-1 max-[720px]:hidden"></div>
       <button
         class="btn btn-ghost btn-icon"
@@ -364,6 +426,8 @@
             {@const connToPrev = si > 0 && isConnectedToNext(si - 1)}
             {@const nextStaff = si < staves.length - 1 ? staves[si + 1] : null}
             {@const canLink = !!nextStaff && (!staff.groupId || staff.groupId !== nextStaff.groupId)}
+            {@const canMerge = !!nextStaff && staff.splitAt === undefined && nextStaff.splitAt === undefined}
+            {@const canMergeVoices = !!nextStaff && !connToNext}
 
             <StaffCard
               {staff}
@@ -391,15 +455,37 @@
                     <Link2Off size={12} strokeWidth={1.8} />
                     Linked staves
                   </button>
-                {:else if canLink}
-                  <button
-                    class="staff-connector-btn"
-                    onclick={() => app.connectStaves(staff.id, nextStaff.id)}
-                    title="Link this staff with the next staff"
-                  >
-                    <Link size={12} strokeWidth={1.8} />
-                    Link staves
-                  </button>
+                {:else}
+                  {#if canLink}
+                    <button
+                      class="staff-connector-btn"
+                      onclick={() => app.connectStaves(staff.id, nextStaff.id)}
+                      title="Link this staff with the next staff"
+                    >
+                      <Link size={12} strokeWidth={1.8} />
+                      Link staves
+                    </button>
+                  {/if}
+                  {#if canMerge}
+                    <button
+                      class="staff-connector-btn"
+                      onclick={() => app.mergeStaffs(staff.id, nextStaff.id)}
+                      title="Merge this staff with the next staff (sequential)"
+                    >
+                      <Merge size={12} strokeWidth={1.8} />
+                      Merge staves
+                    </button>
+                  {/if}
+                  {#if canMergeVoices}
+                    <button
+                      class="staff-connector-btn"
+                      onclick={() => app.mergeStavesAsVoices(staff.id, nextStaff.id)}
+                      title="Merge: staff 1 → Voice 1, staff 2 → Voice 2"
+                    >
+                      <Layers size={12} strokeWidth={1.8} />
+                      Merge voices
+                    </button>
+                  {/if}
                 {/if}
               </div>
             {/if}
@@ -417,7 +503,6 @@
       <div class="flex items-center gap-[7px] min-h-[42px] px-[14px] py-[7px] border-b border-[var(--line)] bg-[color-mix(in_oklch,_var(--surface)_82%,_var(--bg))] max-[699px]:px-[10px] max-[699px]:py-[6px] max-[699px]:min-h-[38px]">
         <span class="font-['JetBrains_Mono',ui-monospace,monospace] text-[10px] leading-none text-[var(--ink-3)] tracking-[0.08em] uppercase max-[699px]:hidden">Piano</span>
         <span class="tag max-[699px]:hidden">C2 - C6</span>
-        <NotePreview embedded />
         <div class="range-seg" aria-label="Keyboard range">
           <button class:active={pianoRange === 'low'} onclick={() => { pianoRange = 'low'; }}>Low</button>
           <button class:active={pianoRange === 'mid'} onclick={() => { pianoRange = 'mid'; }}>Mid</button>
@@ -449,6 +534,7 @@
             {midi.connected ? (midi.deviceName ?? 'MIDI') : 'MIDI'}
           </span>
         {/if}
+        <NotePreview embedded />
         <div class="flex-1 min-w-0"></div>
         <button
           class="btn record-toggle max-[699px]:hidden"

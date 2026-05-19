@@ -57,11 +57,11 @@
     if (!debug) return [];
     return marksToMeasures(sourceStaffIndex, app.currentSheet.timeSignature);
   });
-  const previewStaff = $derived.by(() => activeStaff ? {
-    ...activeStaff,
+  const previewStaff = $derived.by(() => activeStaff ? ({
     id: 'trace-preview-staff',
+    clef: activeStaff.clef,
     measures: previewMeasures.length ? previewMeasures : [{ id: 'trace-preview-empty', notes: [] }],
-  } : null);
+  }) : null);
   const previewSheet = $derived.by(() => ({
     ...app.currentSheet,
     staves: previewStaff ? [previewStaff] : [],

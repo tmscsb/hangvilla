@@ -9,6 +9,8 @@
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import Volume2 from '@lucide/svelte/icons/volume-2';
   import VolumeX from '@lucide/svelte/icons/volume-x';
+  import Scissors from '@lucide/svelte/icons/scissors';
+  import GitBranch from '@lucide/svelte/icons/git-branch';
 
   type ScreenSize = 'mobile' | 'tablet' | 'desktop';
   type StaffScrollAction = (
@@ -43,6 +45,7 @@
   const inGroup = $derived(!!staff.groupId);
   const playSelected = $derived(app.isPlaybackStaffSelected(staff.id));
   const staffIndex = $derived(sheet.staves.findIndex(s => s.id === staff.id));
+  const hasV2 = $derived(staff.measures.some(m => m.notes.some(n => n.voice === 2)));
 
   function selectStaff(): void {
     app.activeStaffId = staff.id;
@@ -111,6 +114,26 @@
       >
         <Trash size={14} strokeWidth={1.8} />
       </button>
+      {#if staff.splitAt !== undefined}
+        <button
+          class="staff-icon-button"
+          onclick={(e) => { e.stopPropagation(); app.splitStaff(staff.id); }}
+          title="Split staff back into two (sequential)"
+          aria-label="Split staff"
+        >
+          <Scissors size={14} strokeWidth={1.8} />
+        </button>
+      {/if}
+      {#if hasV2}
+        <button
+          class="staff-icon-button"
+          onclick={(e) => { e.stopPropagation(); app.splitStaffVoices(staff.id); }}
+          title="Split Voice 1 and Voice 2 into separate staves"
+          aria-label="Split voices"
+        >
+          <GitBranch size={14} strokeWidth={1.8} />
+        </button>
+      {/if}
     </div>
 
     <div

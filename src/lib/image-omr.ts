@@ -5,10 +5,7 @@ import {
   type Measure,
   type Note,
   type NoteName,
-  type Sheet,
-  type Staff,
   genId,
-  normalizeChordFlags,
 } from './music';
 
 export interface RasterImage {
@@ -25,7 +22,6 @@ export interface ImageOmrStats {
 }
 
 export interface ImageOmrResult {
-  sheet: Sheet;
   stats: ImageOmrStats;
   debug: ImageOmrDebug;
   debugOverlayUrl?: string;
@@ -113,8 +109,6 @@ type RecognizedNote = Note & {
 };
 
 const NOTE_ORDER: NoteName[] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
-const DEFAULT_TIME_SIGNATURE: [number, number] = [4, 4];
-
 export async function importImageFile(file: File): Promise<ImageOmrResult> {
   const bitmap = await createImageBitmap(file);
   const maxSide = 2400;
@@ -214,32 +208,18 @@ export function recognizeBinaryMask(mask: Uint8Array, width: number, height: num
     };
   });
 
-  const staves = buildStavesFromRows(rows);
-  const safeStaves = staves.length ? staves : [{ id: genId(), clef: 'treble' as const, measures: [{ id: genId(), notes: [] }] }];
-  const sheet: Sheet = {
-    id: genId(),
-    title,
-    timeSignature: DEFAULT_TIME_SIGNATURE,
-    keySignature: 0,
-    tempo: 120,
-    staves: safeStaves,
-  };
-
+  const allMeasures = rows.flatMap(row => row.measures);
   const bassRows = rows.filter(row => row.clef === 'bass').length;
   if (bassRows > 0) {
     warnings.push(`Detected ${bassRows} bass clef ${bassRows === 1 ? 'staff' : 'staves'}.`);
   }
-  if (staffLines.length > safeStaves.length) {
-    warnings.push('Repeated staff rows with the same clef were appended into one staff.');
-  }
   warnings.push('Key signature, accidentals, ties, slurs, lyrics, and dynamics are not recognized yet.');
 
   return {
-    sheet,
     stats: {
       stavesDetected: staffLines.length,
-      measuresDetected: safeStaves.reduce((sum, staff) => sum + staff.measures.length, 0),
-      notesDetected: safeStaves.reduce((staffSum, staff) => staffSum + staff.measures.reduce((sum, measure) => sum + measure.notes.length, 0), 0),
+      measuresDetected: allMeasures.length,
+      notesDetected: allMeasures.reduce((sum, m) => sum + m.notes.length, 0),
       warnings,
     },
     debug,
@@ -523,14 +503,6 @@ function staffBottomAtX(staff: StaffLines, x: number): number {
   return staffLineAtX(staff, 4, x);
 }
 
-function buildStavesFromRows(rows: RecognizedStaffRow[]): Staff[] {
-  return rows.map(row => ({
-    id: genId(),
-    clef: row.clef,
-    measures: row.measures.length ? row.measures : [{ id: genId(), notes: [] }],
-  }));
-}
-
 function normalizeGrandStaffClefs(clefs: Clef[], staffLines: StaffLines[], warnings: string[]): void {
   if (clefs.length < 4) return;
   const detectedBassCount = clefs.filter(clef => clef === 'bass').length;
@@ -616,7 +588,7 @@ function recognizeStaff(
     })));
     const measure: Measure = {
       id: genId(),
-      notes: normalizeChordFlags(notes.map(({ x, y, score, ...note }) => note)),
+      notes: notes.map(({ x, y, score, ...note }) => note),
       repeatStart: hasRepeatDots(measureComponents, staff, bound, 'start') || undefined,
       repeatEnd: hasRepeatDots(measureComponents, staff, bound, 'end') || undefined,
     };
@@ -971,161 +943,6 @@ function mergeNoteheadFragments(noteheads: Component[], spacing: number): Compon
   }
 
   return merged.sort((a, b) => a.cx - b.cx || a.cy - b.cy);
-}
-
-function refineNoteheadCenter(mask: Uint8Array, width: number, height: number, head: Component, staff: StaffLines): { x: number; y: number } {
-  const spacing = staff.spacing;
-  const x1 = clamp(Math.round(head.cx - spacing), 0, width - 1);
-  const x2 = clamp(Math.round(head.cx + spacing), 0, width - 1);
-  const y1 = clamp(Math.round(head.cy - spacing * 1.2), 0, height - 1);
-  const y2 = clamp(Math.round(head.cy + spacing * 1.2), 0, height - 1);
-  let sumX = 0;
-  let sumY = 0;
-  let count = 0;
-
-  for (let y = y1; y <= y2; y++) {
-    for (let x = x1; x <= x2; x++) {
-      if (!mask[y * width + x]) continue;
-      const nearStem = Math.abs(x - head.x) <= 1 || Math.abs(x - (head.x + head.w - 1)) <= 1;
-      if (nearStem && Math.abs(y - head.cy) > spacing * 0.45) continue;
-      sumX += x;
-      sumY += y;
-      count++;
-    }
-  }
-
-  return count ? { x: sumX / count, y: sumY / count } : { x: head.cx, y: head.cy };
-}
-
-function hasOpenCenter(mask: Uint8Array, width: number, height: number, head: Component): boolean {
-  const x1 = clamp(Math.round(head.x + head.w * 0.32), 0, width - 1);
-  const x2 = clamp(Math.round(head.x + head.w * 0.68), 0, width - 1);
-  const y1 = clamp(Math.round(head.y + head.h * 0.32), 0, height - 1);
-  const y2 = clamp(Math.round(head.y + head.h * 0.68), 0, height - 1);
-  let black = 0;
-  let total = 0;
-  for (let y = y1; y <= y2; y++) {
-    for (let x = x1; x <= x2; x++) {
-      black += mask[y * width + x];
-      total++;
-    }
-  }
-  return total > 0 && black / total < 0.36;
-}
-
-function noteheadCenterDensity(mask: Uint8Array, width: number, height: number, head: Component): number {
-  const x1 = clamp(Math.round(head.x + head.w * 0.35), 0, width - 1);
-  const x2 = clamp(Math.round(head.x + head.w * 0.65), 0, width - 1);
-  const y1 = clamp(Math.round(head.y + head.h * 0.35), 0, height - 1);
-  const y2 = clamp(Math.round(head.y + head.h * 0.65), 0, height - 1);
-  let black = 0;
-  let total = 0;
-  for (let y = y1; y <= y2; y++) {
-    for (let x = x1; x <= x2; x++) {
-      black += mask[y * width + x];
-      total++;
-    }
-  }
-  return total ? black / total : 0;
-}
-
-function findStem(mask: Uint8Array, width: number, height: number, head: Component, staff: StaffLines): null | {
-  x: number;
-  y1: number;
-  y2: number;
-  direction: 'up' | 'down';
-} {
-  const spacing = staff.spacing;
-  const x1 = clamp(Math.round(head.x - spacing * 1.1), 0, width - 1);
-  const x2 = clamp(Math.round(head.x + head.w + spacing * 1.1), 0, width - 1);
-  const y1 = clamp(Math.round(staff.lines[0] - spacing * 3), 0, height - 1);
-  const y2 = clamp(Math.round(staff.lines[4] + spacing * 3), 0, height - 1);
-  let best: { x: number; y1: number; y2: number; length: number; hits: number } | null = null;
-  const maxGap = Math.max(1, Math.round(spacing * 0.45));
-
-  for (let x = x1; x <= x2; x++) {
-    let runStart = -1;
-    let lastInk = -1;
-    let hits = 0;
-    for (let y = y1; y <= y2 + 1; y++) {
-      const black = y <= y2 && mask[y * width + x] === 1;
-      if (black) {
-        if (runStart < 0) runStart = y;
-        lastInk = y;
-        hits++;
-        continue;
-      }
-
-      const gapTooLarge = runStart >= 0 && lastInk >= 0 && y - lastInk > maxGap;
-      if ((gapTooLarge || y === y2 + 1) && runStart >= 0) {
-        const end = lastInk;
-        const length = end - runStart + 1;
-        const density = hits / Math.max(1, length);
-        if (
-          length >= spacing * 1.55
-          && hits >= spacing * 1.05
-          && density >= 0.18
-          && (!best || hits > best.hits || (hits === best.hits && length > best.length))
-        ) {
-          best = { x, y1: runStart, y2: end, length, hits };
-        }
-        runStart = -1;
-        lastInk = -1;
-        hits = 0;
-      }
-    }
-  }
-
-  if (!best) return null;
-  return {
-    x: best.x,
-    y1: best.y1,
-    y2: best.y2,
-    direction: (best.y1 + best.y2) / 2 < head.cy ? 'up' : 'down',
-  };
-}
-
-function countBeams(
-  mask: Uint8Array,
-  width: number,
-  height: number,
-  stem: { x: number; y1: number; y2: number; direction: 'up' | 'down' },
-  staff: StaffLines,
-  bounds: MeasureBounds,
-): number {
-  const spacing = staff.spacing;
-  const yCenter = stem.direction === 'up' ? stem.y1 : stem.y2;
-  const y1 = clamp(Math.round(yCenter - spacing * 0.55), 0, height - 1);
-  const y2 = clamp(Math.round(yCenter + spacing * 0.55), 0, height - 1);
-  const x1 = clamp(Math.round(stem.x - spacing * 3.2), 0, width - 1);
-  const x2 = clamp(Math.round(stem.x + spacing * 3.2), 0, width - 1);
-  const rowHits: boolean[] = [];
-
-  for (let y = y1; y <= y2; y++) {
-    let run = 0;
-    let best = 0;
-    for (let x = x1; x <= x2; x++) {
-      if (mask[y * width + x]) {
-        run++;
-        best = Math.max(best, run);
-      } else {
-        run = 0;
-      }
-    }
-    rowHits.push(best >= spacing * 1.65);
-  }
-
-  const groups = groupIndexes(rowHits).filter(group => group.end - group.start + 1 >= Math.max(2, spacing * 0.18));
-  void bounds;
-  return Math.min(2, groups.length);
-}
-
-function inferDuration(open: boolean, hasStem: boolean, beamCount: number): Duration {
-  if (!hasStem) return open ? '1' : '4';
-  if (open) return '2';
-  if (beamCount >= 2) return '16';
-  if (beamCount === 1) return '8';
-  return '4';
 }
 
 function hasDot(components: Component[], head: Component, staff: StaffLines): boolean {

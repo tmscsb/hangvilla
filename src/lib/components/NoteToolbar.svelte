@@ -9,6 +9,7 @@
   import Combine from '@lucide/svelte/icons/combine';
   import Copy from '@lucide/svelte/icons/copy';
   import ClipboardPaste from '@lucide/svelte/icons/clipboard-paste';
+  import PlusSquare from '@lucide/svelte/icons/plus-square';
 
   const durations: Array<{ d: Duration; title: string }> = [
     { d: '1', title: 'Whole' },
@@ -299,6 +300,25 @@
       </button>
     </div>
 
+    <div class="toolbar-group toolbar-group--button">
+      <div class="voice-toggle" role="group" aria-label="Voice selection">
+        <button
+          class="voice-btn"
+          class:active={app.selectedVoice === 1}
+          onclick={() => { app.selectedVoice = 1; }}
+          title="Voice 1 (stems up)"
+          aria-pressed={app.selectedVoice === 1}
+        >V1</button>
+        <button
+          class="voice-btn"
+          class:active={app.selectedVoice === 2}
+          onclick={() => { app.selectedVoice = 2; }}
+          title="Voice 2 (stems down)"
+          aria-pressed={app.selectedVoice === 2}
+        >V2</button>
+      </div>
+    </div>
+
     {#if isDesktop}
       <div class="divider"></div>
       {@render settingsPanel()}
@@ -345,6 +365,15 @@
         </button>
         <button
           class="icon-btn flex-row gap-1.25 px-3.5 py-1 min-w-[unset]"
+          onclick={() => app.insertEmptyMeasureAfterSelected()}
+          title="Insert empty segment after selection"
+          aria-label="Insert empty segment"
+        >
+          <PlusSquare size={13} strokeWidth={2} />
+          <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[12px] font-bold tracking-[0] opacity-90">Insert</span>
+        </button>
+        <button
+          class="icon-btn flex-row gap-1.25 px-3.5 py-1 min-w-[unset]"
           class:active={!!selectedMeasure?.repeatStart}
           onclick={() => app.toggleSelectedRepeat('start')}
           title="Toggle start repeat"
@@ -352,7 +381,7 @@
           aria-pressed={!!selectedMeasure?.repeatStart}
         >
           <Repeat2 size={13} strokeWidth={2} />
-          <span class="repeat-glyph">|:</span>
+          <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[12px] font-bold tracking-[0] opacity-90">|:</span>
         </button>
         <button
           class="icon-btn flex-row gap-1.25 px-3.5 py-1 min-w-[unset]"
@@ -362,7 +391,8 @@
           aria-label="Toggle end repeat"
           aria-pressed={!!selectedMeasure?.repeatEnd}
         >
-          <span class="repeat-glyph">:|</span>
+          <Repeat2 size={13} strokeWidth={2} />
+          <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[12px] font-bold tracking-[0] opacity-90">:|</span>
         </button>
         <span class="kbd">Del</span>
         <span class="group-label">delete segment</span>
@@ -421,6 +451,19 @@
     backdrop-filter: blur(20px);
     -webkit-backdrop-filter: blur(20px);
     border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+    overflow-y: visible;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line) transparent;
+  }
+
+  .toolbar-row::-webkit-scrollbar {
+    height: 4px;
+  }
+
+  .toolbar-row::-webkit-scrollbar-thumb {
+    background: var(--line);
+    border-radius: 2px;
   }
 
   .toolbar-group {
@@ -674,5 +717,43 @@
   @keyframes popover-in {
     from { opacity: 0; transform: translateY(-6px); }
     to   { opacity: 1; transform: translateY(0); }
+  }
+
+  .voice-toggle {
+    display: flex;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+    height: 32px;
+  }
+
+  .voice-btn {
+    flex: 1;
+    padding: 0 10px;
+    border: none;
+    background: var(--surface);
+    color: var(--ink-2);
+    font-size: 11px;
+    font-weight: 700;
+    font-family: 'JetBrains Mono', monospace;
+    cursor: pointer;
+    transition: background 130ms, color 130ms;
+  }
+
+  .voice-btn:not(:last-child) {
+    border-right: 1px solid var(--line);
+  }
+
+  .voice-btn:hover {
+    background: color-mix(in oklch, var(--surface-2) 54%, white);
+  }
+
+  .voice-btn.active {
+    background: var(--accent);
+    color: var(--key-white);
+  }
+
+  .voice-btn.active:hover {
+    background: color-mix(in oklch, var(--accent) 88%, black);
   }
 </style>

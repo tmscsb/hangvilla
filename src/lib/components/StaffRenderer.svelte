@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Staff, Sheet, Measure, Note, Accidental, Duration } from '$lib/music';
-  import { noteToStaffStep, durationToBeats, getMeasureCapacity, midiToNoteInKey, noteToMidiInKey, getBeamGroupBeats, BEAT_EPS, getNoteOnsetBeats, getChordRange, measureUsedBeats } from '$lib/music';
+  import { noteToStaffStep, durationToBeats, getMeasureCapacity, midiToNoteInKey, noteToMidiInKey, getBeamGroupBeats, BEAT_EPS, getNoteOnsetBeats, getNoteOnsetBeatsForVoice, getChordRange, measureUsedBeats, measureUsedBeatsForVoice } from '$lib/music';
   import { app } from '$lib/state.svelte';
 
   interface Props {
@@ -95,7 +95,11 @@
   });
 
   function noteX(measure: Measure, ni: number, mLeft: number, firstM: boolean): number {
-    return mLeft + noteOffset(measure, firstM) + getNoteOnsetBeats(measure.notes, ni) * BW + BW * 0.15;
+    const voice = (measure.notes[ni]?.voice ?? 1) as 1 | 2;
+    const onset = voice === 2
+      ? getNoteOnsetBeatsForVoice(measure.notes, ni, 2)
+      : getNoteOnsetBeats(measure.notes, ni);
+    return mLeft + noteOffset(measure, firstM) + onset * BW + BW * 0.15;
   }
 
   function repeatStartX(mLeft: number, firstM: boolean): number {
@@ -157,7 +161,10 @@
   function cursorX(measure: Measure, mLeft: number, firstM: boolean): number {
     const selectedNoteIndex = app.selectedNoteId ? measure.notes.findIndex(n => n.id === app.selectedNoteId) : -1;
     const selectedNoteX = selectedNoteIndex >= 0 ? noteX(measure, selectedNoteIndex, mLeft, firstM) : null;
-    return selectedNoteX ?? noteX(measure, measure.notes.length, mLeft, firstM);
+    if (selectedNoteX !== null) return selectedNoteX;
+    const voice = app.selectedVoice;
+    const onset = measureUsedBeatsForVoice(measure.notes, voice);
+    return mLeft + noteOffset(measure, firstM) + onset * BW + BW * 0.15;
   }
 
   function virtualPreviewX(): number {
@@ -175,7 +182,8 @@
     const measure = staff.measures.find(m => m.id === cursorMeasureId);
     if (!measure) return false;
     const cap = getMeasureCapacity(sheet.timeSignature);
-    const used = measureUsedBeats(measure.notes);
+    const voice = app.selectedVoice;
+    const used = voice === 2 ? measureUsedBeatsForVoice(measure.notes, 2) : measureUsedBeats(measure.notes);
     const need = durationToBeats(app.selectedDuration, app.isDotted);
     return used > 0 && used + need > cap + 0.001;
   }
@@ -294,6 +302,7 @@
     }
 
     measure.notes.forEach((note, index) => {
+      if ((note.voice ?? 1) === 2) return;
       if (note.chord) return;
       const beats = durationToBeats(note.duration, note.dotted);
       if (!beamable(note) || !staysInBeamSlot(beat, beats)) {
@@ -485,12 +494,14 @@
       {@const nx = noteX(measure, ni, mLeft, firstM)}
       {@const step = noteToStaffStep(note.noteName, note.octave, staff.clef)}
       {@const noteYv = nY(step)}
+      {@const noteVoice = (note.voice ?? 1) as 1 | 2}
       {@const hitY = note.isRest ? nY(4) : noteYv}
       {@const beamStem = beamLayout.stems.get(note.id)}
-      {@const stemUp = beamStem?.stemUp ?? up(step)}
+      {@const stemUp = noteVoice === 2 ? false : (beamStem?.stemUp ?? up(step))}
       {@const sel = app.selectedNoteId === note.id}
       {@const playing = app.playingNoteId === note.id || app.playingNoteIds.includes(note.id)}
-      {@const col = (sel || playing) ? 'var(--accent)' : 'var(--ink)'}
+      {@const baseCol = noteVoice === 2 ? 'oklch(50% 0.14 25)' : 'var(--ink)'}
+      {@const col = (sel || playing) ? 'var(--accent)' : baseCol}
 
       <g
         role="button"

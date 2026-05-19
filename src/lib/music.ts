@@ -12,6 +12,7 @@ export interface Note {
   dotted: boolean;
   isRest: boolean;
   chord?: boolean;
+  voice?: 1 | 2;
 }
 
 export interface Measure {
@@ -26,6 +27,9 @@ export interface Staff {
   clef: Clef;
   measures: Measure[];
   groupId?: string;
+  splitAt?: number;
+  splitClef?: Clef;
+  voice2Clef?: Clef;
 }
 
 export interface Sheet {
@@ -154,6 +158,15 @@ export function measureUsedBeats(notes: Array<Pick<Note, 'duration' | 'dotted'> 
   }, 0);
 }
 
+export function measureUsedBeatsForVoice(notes: Note[], voice: 1 | 2): number {
+  return notes.reduce((sum, note) => {
+    const noteVoice = note.voice ?? 1;
+    if (noteVoice !== voice) return sum;
+    if (note.chord) return sum;
+    return sum + noteDurationBeats(note);
+  }, 0);
+}
+
 export function getBeatUnit(ts: [number, number]): number {
   return 4 / ts[1];
 }
@@ -191,6 +204,15 @@ export function getNoteOnsetBeats(notes: Note[], index: number): number {
   return beats;
 }
 
+export function getNoteOnsetBeatsForVoice(notes: Note[], index: number, voice: 1 | 2): number {
+  const targetIndex = notes[index]?.chord ? getChordRootIndex(notes, index) : index;
+  let beats = 0;
+  for (let i = 0; i < targetIndex; i++) {
+    if (!notes[i].chord && (notes[i].voice ?? 1) === voice) beats += noteDurationBeats(notes[i]);
+  }
+  return beats;
+}
+
 export function getChordRootIndex(notes: Note[], index: number): number {
   let i = Math.max(0, Math.min(index, notes.length - 1));
   while (i > 0 && notes[i].chord) i--;
@@ -209,6 +231,7 @@ export function normalizeChordFlags(notes: Note[]): Note[] {
     if (index === 0 || !note.chord) return { ...note, chord: undefined };
     const prev = notes[index - 1];
     if (prev.isRest || note.isRest) return { ...note, chord: undefined };
+    if ((prev.voice ?? 1) !== (note.voice ?? 1)) return { ...note, chord: undefined };
     return note;
   });
 }
