@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Staff, Sheet, Measure, Note, Accidental, Duration } from '$lib/music';
-  import { noteToStaffStep, durationToBeats, getMeasureCapacity, midiToNoteInKey, noteToMidiInKey, getBeamGroupBeats, BEAT_EPS, getNoteOnsetBeats, getNoteOnsetBeatsForVoice, getChordRange, measureUsedBeats, measureUsedBeatsForVoice } from '$lib/music';
+  import { noteToStaffStep, durationToBeats, getMeasureCapacity, midiToNoteInKey, noteToMidiInKey, getBeamGroupBeats, BEAT_EPS, getNoteOnsetBeatsForVoice, getChordRange, measureUsedBeatsForVoice } from '$lib/music';
   import { app } from '$lib/state.svelte';
 
   interface Props {
@@ -79,9 +79,8 @@
 
   const cursorMeasureId = $derived.by(() => {
     if (app.activeStaffId !== staff.id) return null;
-    const selected = app.selectedMeasureId && staff.measures.some(m => m.id === app.selectedMeasureId)
-      ? app.selectedMeasureId
-      : null;
+    const activeMid = app.activeMeasureId;
+    const selected = activeMid && staff.measures.some(m => m.id === activeMid) ? activeMid : null;
     return selected ?? staff.measures[staff.measures.length - 1]?.id ?? null;
   });
 
@@ -96,9 +95,7 @@
 
   function noteX(measure: Measure, ni: number, mLeft: number, firstM: boolean): number {
     const voice = (measure.notes[ni]?.voice ?? 1) as 1 | 2;
-    const onset = voice === 2
-      ? getNoteOnsetBeatsForVoice(measure.notes, ni, 2)
-      : getNoteOnsetBeats(measure.notes, ni);
+    const onset = getNoteOnsetBeatsForVoice(measure.notes, ni, voice);
     return mLeft + noteOffset(measure, firstM) + onset * BW + BW * 0.15;
   }
 
@@ -183,7 +180,7 @@
     if (!measure) return false;
     const cap = getMeasureCapacity(sheet.timeSignature);
     const voice = app.selectedVoice;
-    const used = voice === 2 ? measureUsedBeatsForVoice(measure.notes, 2) : measureUsedBeats(measure.notes);
+    const used = measureUsedBeatsForVoice(measure.notes, voice);
     const need = durationToBeats(app.selectedDuration, app.isDotted);
     return used > 0 && used + need > cap + 0.001;
   }
@@ -501,7 +498,8 @@
       {@const sel = app.selectedNoteId === note.id}
       {@const playing = app.playingNoteId === note.id || app.playingNoteIds.includes(note.id)}
       {@const baseCol = noteVoice === 2 ? 'oklch(50% 0.14 25)' : 'var(--ink)'}
-      {@const col = (sel || playing) ? 'var(--accent)' : baseCol}
+      {@const selAccent = noteVoice === 2 ? 'oklch(62% 0.22 25)' : 'var(--accent)'}
+      {@const col = (sel || playing) ? selAccent : baseCol}
 
       <g
         role="button"
@@ -546,7 +544,7 @@
             class="selection-halo"
             cx={nx} cy={noteYv}
             rx={noteHeadRx(note.duration) + 5} ry={noteHeadRy(note.duration) + 5}
-            fill="color-mix(in oklch, var(--accent) 22%, transparent)"
+            fill={`color-mix(in oklch, ${selAccent} 22%, transparent)`}
           />
           {/if}
 
