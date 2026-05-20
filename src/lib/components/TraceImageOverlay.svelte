@@ -38,10 +38,15 @@
   let sourceStaffIndex = $state(0);
   let traceKey = $state('');
   let traceRestMode = $state(false);
-  let zoom = $state(1.25);
+  let zoom = $state(1.0);
   let tracePlaying = $state(false);
   let selectedMarkId = $state<string | null>(null);
   let showDebugDetails = $state(false);
+  let clefOverrides = $state<Record<number, Clef>>({});
+
+  function getStaffClef(staffIndex: number): Clef {
+    return clefOverrides[staffIndex] ?? debug?.staves.find(s => s.index === staffIndex)?.clef ?? 'treble';
+  }
 
   const selectedMark = $derived(marks.find(m => m.id === selectedMarkId) ?? null);
   const debug = $derived<ImageOmrDebug | null>(app.traceDebug);
@@ -179,7 +184,7 @@
     }
 
     const step = Math.round((staffBottom(staff) - y) / (staff.spacing / 2));
-    const pitch = stepToNote(step, staff.clef);
+    const pitch = stepToNote(step, getStaffClef(staff.index));
     const markY = traceRestMode ? staff.lines[2] : y;
 
     // Click-to-select check
@@ -270,18 +275,31 @@
       return;
     }
 
-    const newMarks: TraceMark[] = staffNotes.map(note => ({
-      id: `${Date.now()}-${Math.random()}`,
-      x: note.x,
-      y: note.y,
-      label: note.isRest ? 'R' : `${note.noteName}${note.octave}`,
-      staffIndex: sourceStaffIndex,
-      name: note.noteName,
-      octave: note.octave,
-      duration: note.duration,
-      dotted: note.dotted,
-      isRest: note.isRest,
-    }));
+    const effectiveClef = getStaffClef(sourceStaffIndex);
+    const detectedClef = debug.staves.find(s => s.index === sourceStaffIndex)?.clef ?? 'treble';
+    const needsRecompute = effectiveClef !== detectedClef;
+
+    const newMarks: TraceMark[] = staffNotes.map(note => {
+      let name = note.noteName;
+      let octave = note.octave;
+      if (needsRecompute) {
+        const pitch = stepToNote(note.step, effectiveClef);
+        name = pitch.name;
+        octave = pitch.octave;
+      }
+      return {
+        id: `${Date.now()}-${Math.random()}`,
+        x: note.x,
+        y: note.y,
+        label: note.isRest ? 'R' : `${name}${octave}`,
+        staffIndex: sourceStaffIndex,
+        name,
+        octave,
+        duration: note.duration,
+        dotted: note.dotted,
+        isRest: note.isRest,
+      };
+    });
 
     marks = [...marks.filter(m => m.staffIndex !== sourceStaffIndex), ...newMarks];
     lastLabel = `Auto-matched ${newMarks.length} notes for Staff ${sourceStaffIndex + 1}`;
@@ -492,6 +510,18 @@
           {/each}
         </select>
 
+        <!-- Clef override for source staff -->
+        <select
+          class="tbar-select"
+          value={getStaffClef(sourceStaffIndex)}
+          onchange={(e) => { clefOverrides[sourceStaffIndex] = e.currentTarget.value as Clef; }}
+          aria-label="Clef override"
+          title="Override detected clef for this staff"
+        >
+          <option value="treble">Treble</option>
+          <option value="bass">Bass</option>
+        </select>
+
         <button
           class="tbar-btn tbar-btn--wide"
           onclick={autoMatch}
@@ -501,10 +531,16 @@
           Auto Match
         </button>
 
-        <label class="tbar-checkbox-label" title="Inspect OMR components and candidate note scores">
+        <label class="tbar-checkbox-label" title="Inspect OMR: teal dot=template-matched notehead, cyan crosshair=final note">
           <input type="checkbox" bind:checked={showDebugDetails} />
           <span>Inspect OMR</span>
         </label>
+
+        {#if showDebugDetails && debug.omrCounts}
+          <span class="tbar-counts" title="Detection stages: raw NCC candidates → after 2D non-max suppression → final notes (after chord cap)">
+            raw {debug.omrCounts.raw} → nms {debug.omrCounts.afterNms} → final {debug.omrCounts.final} · maxNCC {debug.omrCounts.maxNcc.toFixed(2)}
+          </span>
+        {/if}
 
         <!-- Zoom -->
         <button class="tbar-btn" onclick={() => zoomBy(-0.25)} aria-label="Zoom out" title="Zoom out"><ZoomOut size={14} /></button>
@@ -567,6 +603,40 @@
       >
         <div class="trace-stage" style={`width: ${zoom * 100}%`}>
           <img bind:this={imgEl} src={imageUrl} alt="Trace source sheet" draggable="false" />
+
+          {#if selectedMark}
+            <div
+              class="note-popup"
+              style="left: {(selectedMark.x / debug.width * 100).toFixed(3)}%; top: {(selectedMark.y / debug.height * 100).toFixed(3)}%"
+              role="toolbar"
+              tabindex="-1"
+              aria-label="Note options"
+              onclick={(e) => e.stopPropagation()}
+              onkeydown={(e) => e.stopPropagation()}
+            >
+              {#each DURATIONS as dur}
+                <button
+                  class="popup-dur-btn"
+                  class:active={selectedMark.duration === dur.value}
+                  onclick={(e) => { e.stopPropagation(); updateSelectedDuration(dur.value); }}
+                  title={dur.label}
+                  aria-label={dur.label}
+                >
+                  {@render noteIcon(dur.value)}
+                </button>
+              {/each}
+              <div class="popup-sep"></div>
+              <button
+                class="popup-del-btn"
+                onclick={(e) => { e.stopPropagation(); marks = marks.filter(m => m.id !== selectedMarkId); selectedMarkId = null; lastLabel = 'Deleted note'; }}
+                title="Delete note"
+                aria-label="Delete note"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          {/if}
+
           <svg viewBox={`0 0 ${debug.width} ${debug.height}`} preserveAspectRatio="xMidYMin meet">
             {#each debug.staves as staff}
               <!-- Extra dashed reference line above -->
@@ -610,25 +680,26 @@
                     width={comp.w}
                     height={comp.h}
                     fill="none"
-                    stroke="#eab308"
+                    stroke={comp.hasStem ? '#eab308' : '#3b82f6'}
                     stroke-width="1.2"
                     stroke-dasharray="2 2"
-                    opacity="0.8"
-                  />
+                    opacity="0.85"
+                  >
+                    <title>{comp.hasStem ? 'Stem-bearing component' : 'Standalone notehead'}</title>
+                  </rect>
                 {/if}
               {/each}
             {/if}
 
             {#if showDebugDetails && debug.candidates}
               {#each debug.candidates as cand}
-                {#if cand.staffIndex === sourceStaffIndex}
+                {#if cand.staffIndex === sourceStaffIndex && cand.status !== 'rejected_nms'}
                   <circle
                     cx={cand.x}
                     cy={cand.y}
                     r="3.5"
                     fill={cand.status === 'accepted' ? '#22c55e' :
-                          cand.status === 'rejected_beam' ? '#f97316' :
-                          cand.status === 'rejected_nms' ? '#a855f7' : '#ef4444'}
+                          cand.status === 'accepted_direct' ? '#14b8a6' : '#ef4444'}
                     stroke="#ffffff"
                     stroke-width="0.6"
                     opacity="0.9"
@@ -636,6 +707,18 @@
                   >
                     <title>Score: {Math.round(cand.score)} ({cand.status})</title>
                   </circle>
+                {/if}
+              {/each}
+            {/if}
+
+            {#if showDebugDetails && debug.notes}
+              {#each debug.notes as note}
+                {#if note.staffIndex === sourceStaffIndex}
+                  <g style="pointer-events: auto; cursor: help;">
+                    <line x1={note.x - 7} y1={note.y} x2={note.x + 7} y2={note.y} stroke="#06b6d4" stroke-width="1.8" opacity="0.95" />
+                    <line x1={note.x} y1={note.y - 7} x2={note.x} y2={note.y + 7} stroke="#06b6d4" stroke-width="1.8" opacity="0.95" />
+                    <title>{note.label} step={note.step} score={Math.round(note.score)}</title>
+                  </g>
                 {/if}
               {/each}
             {/if}
@@ -809,6 +892,14 @@
     accent-color: var(--accent);
     cursor: pointer;
   }
+  .tbar-counts {
+    font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--ink-2);
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: color-mix(in oklch, var(--surface-2) 60%, var(--surface));
+    white-space: nowrap;
+  }
 
   /* ── Preview ── */
   .trace-preview {
@@ -935,5 +1026,84 @@
     paint-order: stroke;
     stroke: white;
     stroke-width: 3px;
+  }
+
+  /* ── Note popup ── */
+  .note-popup {
+    position: absolute;
+    transform: translate(-50%, calc(-100% - 10px));
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 5px 7px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    box-shadow: 0 4px 18px rgb(0 0 0 / 0.22);
+    z-index: 20;
+    pointer-events: auto;
+  }
+
+  .note-popup::after {
+    content: '';
+    position: absolute;
+    top: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+    border: 5px solid transparent;
+    border-top-color: var(--line);
+  }
+
+  .popup-dur-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    color: var(--ink-2);
+    cursor: pointer;
+    transition: background 100ms, border-color 100ms;
+    flex-shrink: 0;
+  }
+
+  .popup-dur-btn:hover {
+    background: var(--surface-2);
+    border-color: var(--muted);
+  }
+
+  .popup-dur-btn.active {
+    background: var(--accent);
+    border-color: color-mix(in oklch, var(--accent) 76%, black);
+    color: var(--key-white);
+  }
+
+  .popup-sep {
+    width: 1px;
+    height: 20px;
+    background: var(--line);
+    margin: 0 2px;
+    flex-shrink: 0;
+  }
+
+  .popup-del-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    background: #fee2e2;
+    border: 1px solid #fca5a5;
+    border-radius: 5px;
+    color: #ef4444;
+    cursor: pointer;
+    transition: background 100ms;
+    flex-shrink: 0;
+  }
+
+  .popup-del-btn:hover {
+    background: #fecaca;
   }
 </style>

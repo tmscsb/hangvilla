@@ -33,7 +33,7 @@ export interface ImageOmrDebugCandidate {
   x: number;
   y: number;
   score: number;
-  status: 'accepted' | 'rejected_beam' | 'rejected_low_score' | 'rejected_nms';
+  status: 'accepted' | 'accepted_direct' | 'rejected_nms';
 }
 
 export interface ImageOmrDebugComponent {
@@ -53,6 +53,7 @@ export interface ImageOmrDebug {
   notes: ImageOmrDebugNote[];
   candidates?: ImageOmrDebugCandidate[];
   components?: ImageOmrDebugComponent[];
+  omrCounts?: { raw: number; afterNms: number; final: number; maxNcc: number; beamRej: number; gateRej: number };
 }
 
 export interface ImageOmrDebugStaff {
@@ -88,6 +89,7 @@ export interface ImageOmrDebugNote {
   duration: Duration;
   dotted: boolean;
   isRest: boolean;
+  step: number;
 }
 
 type Component = {
@@ -100,6 +102,7 @@ type Component = {
   area: number;
   cx: number;
   cy: number;
+  step?: number; // preserved grid step from stem-scan, avoids CoG-induced pitch errors
 };
 
 type StaffLines = {
@@ -206,7 +209,7 @@ async function createDebugOverlayUrl(sourceCanvas: HTMLCanvasElement, debug: Ima
 
 export function recognizeBinaryMask(mask: Uint8Array, width: number, height: number, title = 'Imported scan'): ImageOmrResult {
   const warnings: string[] = [];
-  const debug: ImageOmrDebug = { width, height, staves: [], measures: [], notes: [], candidates: [], components: [] };
+  const debug: ImageOmrDebug = { width, height, staves: [], measures: [], notes: [], candidates: [], components: [], omrCounts: { raw: 0, afterNms: 0, final: 0, maxNcc: 0 } };
   const staffLines = findStaffLines(mask, width, height);
 
   if (staffLines.length === 0) {
@@ -265,6 +268,7 @@ function thresholdImage(image: RasterImage): Uint8Array {
     hist[value]++;
   }
 
+  // TUNE: Otsu threshold clamp. Lower min (e.g. 50) → accept lighter ink; raise max (e.g. 240) → keep more mid-gray as foreground.
   const threshold = Math.min(225, Math.max(70, otsuThreshold(hist, width * height)));
   const mask = new Uint8Array(width * height);
   let black = 0;
@@ -401,6 +405,8 @@ function detectStavesWithSlope(mask: Uint8Array, width: number, height: number, 
   const useScores = scoreMax >= countMax * 0.4;
   const signal = useScores ? lineScores : rowCounts;
   const maxSignal = Math.max(...signal);
+  // TUNE: Staff-line detection sensitivity. Fraction of peak value that counts as a staff line.
+  // Lower (0.08 / 0.22) → catches faint lines but more false hits; higher (0.18 / 0.40) → misses dim lines.
   const threshold = Math.max(30, maxSignal * (useScores ? 0.12 : 0.30));
   const centers = extractStaffLineCenters(signal, threshold, height);
 
@@ -469,6 +475,7 @@ function matchStaffLineSet(centers: number[], startIndex: number): { lines: numb
       const spacing = dist / steps;
       if (spacing < 4 || spacing > 60) continue;
 
+      // TUNE: Staff-line matching tolerance (fraction of line spacing). Increase (0.45+) for wobbly staves; decrease (0.25) to reject non-staff lines.
       const tolerance = Math.max(2.5, spacing * 0.36);
       const lines: number[] = [];
       let matchedCount = 0;
@@ -657,6 +664,7 @@ function detectClef(mask: Uint8Array, width: number, height: number, staff: Staf
     && component.cx <= staff.x1 + spacing * 7.5
   );
 
+  // TUNE: Bass-clef dot vertical tolerance (fraction of spacing). Increase (0.7) if bass clef is misidentified as treble.
   const hasUpper = dots.some(component => Math.abs(component.cy - upperDotY) <= spacing * 0.55);
   const hasLower = dots.some(component => Math.abs(component.cy - lowerDotY) <= spacing * 0.55);
 
@@ -677,9 +685,10 @@ function recognizeStaff(
   const y1 = clamp(Math.round(staff.lines[0] - spacing * 3), 0, height - 1);
   const y2 = clamp(Math.round(staff.lines[4] + spacing * 3), 0, height - 1);
   const lineRadius = Math.max(1, Math.round(spacing * 0.12));
-  const cleaned = removeStaffLines(mask, width, height, staff.lines, lineRadius);
+  const cleaned = removeStaffLinesColAware(mask, width, height, staff.lines, lineRadius, spacing);
   const bars = findBarlines(mask, width, height, staff);
   const bounds = measureBounds(staff, bars);
+  // TUNE: Min connected-component pixel area. Lower (0.02) detects smaller noteheads; raise (0.07) to suppress noise.
   const components = connectedComponents(cleaned, width, height, {
     x1: clamp(Math.round(staff.x1), 0, width - 1),
     x2: clamp(Math.round(staff.x2), 0, width - 1),
@@ -692,7 +701,7 @@ function recognizeStaff(
     const measureComponents = components.filter(component =>
       component.cx >= contentX1 + spacing * 0.15 && component.cx <= bound.x2 - spacing * 0.15
     );
-    const notes = recognizeMeasure(mask, cleaned, width, height, staff, clef, bound, measureComponents, staffIndex, debug);
+    const notes = recognizeMeasure(cleaned, width, height, staff, clef, bound, measureComponents, staffIndex, debug);
     const y1Measure = staff.lines[0] - spacing * 2;
     const y2Measure = staff.lines[4] + spacing * 2;
     debug.measures.push({
@@ -717,6 +726,7 @@ function recognizeStaff(
       duration: note.duration,
       dotted: note.dotted,
       isRest: note.isRest,
+      step: calculateStepAtX(staff, note.x, note.y),
     })));
     const measure: Measure = {
       id: genId(),
@@ -735,6 +745,42 @@ function removeStaffLines(mask: Uint8Array, width: number, height: number, lines
     for (let y = Math.max(0, Math.round(center) - radius); y <= Math.min(height - 1, Math.round(center) + radius); y++) {
       const row = y * width;
       for (let x = 0; x < width; x++) cleaned[row + x] = 0;
+    }
+  }
+  return cleaned;
+}
+
+// Column-aware staff line removal: preserves notehead ink at staff line crossings.
+// For each column, checks ink above AND below the erased zone. If both have ink,
+// a notehead is crossing that staff line — keep those pixels. Pure staff line
+// columns (ink on one side only) are erased normally.
+function removeStaffLinesColAware(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  lines: number[],
+  radius: number,
+  spacing: number,
+): Uint8Array {
+  const cleaned = new Uint8Array(mask);
+  const checkR = Math.round(spacing * 0.38);
+
+  for (const center of lines) {
+    const yFrom = Math.max(0, Math.round(center) - radius);
+    const yTo   = Math.min(height - 1, Math.round(center) + radius);
+    const aboveY1 = Math.max(0, Math.round(center) - checkR);
+    const aboveY2 = Math.max(0, yFrom - 1);
+    const belowY1 = Math.min(height - 1, yTo + 1);
+    const belowY2 = Math.min(height - 1, Math.round(center) + checkR);
+
+    for (let x = 0; x < width; x++) {
+      let aboveInk = 0;
+      for (let y = aboveY1; y <= aboveY2; y++) aboveInk += mask[y * width + x];
+      let belowInk = 0;
+      for (let y = belowY1; y <= belowY2; y++) belowInk += mask[y * width + x];
+      // Notehead crosses this line → ink on both sides → preserve
+      if (aboveInk > 0 && belowInk > 0) continue;
+      for (let y = yFrom; y <= yTo; y++) cleaned[y * width + x] = 0;
     }
   }
   return cleaned;
@@ -846,26 +892,78 @@ function measureBounds(staff: StaffLines, bars: Barline[]): MeasureBounds[] {
   return bounds;
 }
 
-function isHollowNotehead(mask: Uint8Array, width: number, height: number, cx: number, cy: number, spacing: number): boolean {
-  const r = Math.max(1, Math.round(spacing * 0.18));
-  let blackCount = 0;
-  let totalCount = 0;
-  for (let dy = -r; dy <= r; dy++) {
-    for (let dx = -r; dx <= r; dx++) {
-      const x = Math.round(cx + dx);
-      const y = Math.round(cy + dy);
-      if (x >= 0 && x < width && y >= 0 && y < height) {
-        blackCount += mask[y * width + x];
-        totalCount++;
-      }
+// v2 detector: NCC template match on the cleaned mask over the pitch grid, then 2D NMS.
+function detectNoteheadsTemplate(
+  cleaned: Uint8Array,
+  width: number,
+  height: number,
+  staff: StaffLines,
+  bounds: MeasureBounds,
+  staffIndex: number,
+  debug: ImageOmrDebug,
+): { x: number; y: number; step: number; score: number; hollow: boolean }[] {
+  const spacing = staff.spacing;
+  const { filled, hollow } = getNoteheadTemplates(spacing);
+
+  // TUNE: pitch range. -6 = 3 ledger lines below; 14 = 3 above.
+  const MIN_STEP = -6;
+  const MAX_STEP = 14;
+  // TUNE: horizontal sample step. 0.2*spacing → ~6 samples per notehead width.
+  const xStep = Math.max(1.5, spacing * 0.2);
+  // TUNE: NCC accept thresholds. Filled heads correlate higher than hollow.
+  const FILLED_MIN = 0.35;
+  const HOLLOW_MIN = 0.30;
+  // TUNE: 2D NMS radii. x: keeps adjacent melody notes (~1.5 spacing apart) separate.
+  //       y: 0.55*spacing means notes a 3rd apart (1.0 spacing) survive; a 2nd (0.5) merges.
+  const nmsX = spacing * 0.85;
+  const nmsY = spacing * 0.55;
+
+  const clefEnd = staff.x1 + spacing * 9;
+  const xStart = Math.max(bounds.x1, clefEnd) + spacing * 0.4;
+  const xEnd = bounds.x2 - spacing * 0.4;
+
+  type Cand = { x: number; y: number; step: number; score: number; hollow: boolean };
+  const raw: Cand[] = [];
+
+  // No vertical-coverage column skip: a below/above-staff note's stem runs through
+  // the staff and would falsely read as a barline. NCC already rejects thin vertical
+  // lines (barlines, stems) since they correlate poorly with the notehead ellipse.
+  for (let x = xStart; x <= xEnd; x += xStep) {
+    for (let step = MIN_STEP; step <= MAX_STEP; step++) {
+      const y = staffBottomAtX(staff, x) - step * (spacing / 2);
+      if (y < 0 || y >= height) continue;
+      const sf = nccScore(cleaned, width, height, x, y, filled);
+      const sh = nccScore(cleaned, width, height, x, y, hollow);
+      const isHollow = sh > sf;
+      const score = isHollow ? sh : sf;
+      if (debug.omrCounts && score > debug.omrCounts.maxNcc) debug.omrCounts.maxNcc = score;
+      if (score < (isHollow ? HOLLOW_MIN : FILLED_MIN)) continue;
+      if (isBeamOrFlag(cleaned, width, height, x, y, spacing)) continue;
+      raw.push({ x, y, step, score, hollow: isHollow });
     }
   }
-  if (totalCount === 0) return false;
-  return (blackCount / totalCount) < 0.35;
+
+  raw.sort((a, b) => b.score - a.score);
+  const kept: Cand[] = [];
+  for (const c of raw) {
+    if (kept.some(k => Math.abs(k.x - c.x) <= nmsX && Math.abs(k.y - c.y) <= nmsY)) continue;
+    kept.push(c);
+  }
+
+  if (debug.omrCounts) {
+    debug.omrCounts.raw += raw.length;
+    debug.omrCounts.afterNms += kept.length;
+  }
+  for (const c of kept) {
+    debug.candidates?.push({ staffIndex, x: c.x, y: c.y, score: Math.round(c.score * 100), status: 'accepted_direct' });
+    const tw = filled.w;
+    const th = filled.h;
+    debug.components?.push({ staffIndex, x: c.x - tw / 2, y: c.y - th / 2, w: tw, h: th, hasStem: false });
+  }
+  return kept;
 }
 
 function recognizeMeasure(
-  original: Uint8Array,
   cleaned: Uint8Array,
   width: number,
   height: number,
@@ -877,73 +975,26 @@ function recognizeMeasure(
   debug: ImageOmrDebug,
 ): RecognizedNote[] {
   const spacing = staff.spacing;
-  const componentNoteheads = mergeNoteheadFragments(
-    components
-      .filter(component => {
-        if (component.cy < staff.lines[0] - spacing * 3.2 || component.cy > staff.lines[4] + spacing * 3.2) return false;
-        
-        // For standalone noteheads (without stems), restrict detection to [-2, 9] step range.
-        // This filters out text, titles, and lyrics (which are outside this range and don't have stems).
-        const step = calculateStepAtX(staff, component.cx, component.cy);
-        if (step < -2 || step > 9) return false;
+  const heads = detectNoteheadsTemplate(cleaned, width, height, staff, bounds, staffIndex, debug);
 
-        return isNotehead(component, spacing) || isNoteheadFragment(component, spacing);
-      })
-      .sort((a, b) => a.cx - b.cx || a.cy - b.cy),
-    spacing,
-  );
-  const stemAttached = detectStemAttachedNoteheads(cleaned, width, height, staff, components, componentNoteheads, staffIndex, debug);
-  const noteheads = [...componentNoteheads, ...stemAttached].sort((a, b) => a.cx - b.cx || a.cy - b.cy);
-  const used = new Set<number>();
   const notes: RecognizedNote[] = [];
-
-  for (const head of noteheads) {
-    if (used.has(head.id)) continue;
-    for (const id of head.ids ?? [head.id]) used.add(id);
-    const center = { x: head.cx, y: head.cy };
-    const hollow = isHollowNotehead(cleaned, width, height, center.x, center.y, spacing);
-    const duration: Duration = hollow ? '2' : '4';
-    const dotted = hasDot(components, head, staff);
-    const localBottom = staffBottomAtX(staff, center.x);
-    let step = calculateStepAtX(staff, center.x, center.y);
-
-    // Ledger line snap correction
-    if (Math.abs(step % 2) === 1) {
-      for (const adjStep of [step - 1, step + 1]) {
-        if (adjStep <= -2 || adjStep >= 10) {
-          let adjY = localBottom - adjStep * (spacing / 2);
-          if (adjStep === -2) adjY = staffLineAtX(staff, 4, center.x) + spacing;
-          else if (adjStep === -4) adjY = staffLineAtX(staff, 4, center.x) + 2 * spacing;
-          else if (adjStep === 10) adjY = staffLineAtX(staff, 0, center.x) - spacing;
-          else if (adjStep === 12) adjY = staffLineAtX(staff, 0, center.x) - 2 * spacing;
-
-          if (hasLedgerLineAt(cleaned, width, height, center.x, adjY, spacing)) {
-            const scoreAdj = ovalScore(cleaned, width, height, center.x, adjY, spacing * 0.58, spacing * 0.36);
-            const scoreCurr = ovalScore(cleaned, width, height, center.x, center.y, spacing * 0.58, spacing * 0.36);
-            if (scoreAdj >= scoreCurr * 0.70) {
-              step = adjStep;
-              center.y = adjY;
-              head.cy = adjY;
-              break;
-            }
-          }
-        }
-      }
-    }
+  for (const head of heads) {
+    const x = head.x;
+    const step = head.step;
+    const y = staffBottomAtX(staff, x) - step * (spacing / 2);
     const pitch = stepToNote(step, clef);
-
     notes.push({
       id: genId(),
       noteName: pitch.name,
       accidental: '' as Accidental,
       octave: pitch.octave,
-      duration,
-      dotted,
+      duration: head.hollow ? '2' : '4',
+      dotted: hasDotAt(components, x, y, staff),
       isRest: false,
       chord: false,
-      x: center.x,
-      y: center.y,
-      score: head.area,
+      x,
+      y,
+      score: head.score,
     });
   }
 
@@ -957,12 +1008,7 @@ function recognizeMeasure(
       lastOnsetX = note.x;
     }
   }
-
-  void original;
-  void cleaned;
-  void width;
-  void height;
-  void bounds;
+  if (debug.omrCounts) debug.omrCounts.final += cappedNotes.length;
   return cappedNotes;
 }
 
@@ -997,245 +1043,84 @@ function isBeamOrFlag(mask: Uint8Array, width: number, height: number, cx: numbe
   return leftDensity > 0.55 || rightDensity > 0.55;
 }
 
-function hasThinStemRegion(
-  mask: Uint8Array,
-  width: number,
-  height: number,
-  comp: Component,
-  spacing: number
-): boolean {
-  const y1 = clamp(Math.round(comp.y), 0, height - 1);
-  const y2 = clamp(Math.round(comp.y + comp.h), 0, height - 1);
-  const x1 = clamp(Math.round(comp.x), 0, width - 1);
-  const x2 = clamp(Math.round(comp.x + comp.w), 0, width - 1);
-  
-  let thinRows = 0;
-  const maxThinWidth = Math.max(2, spacing * 0.28);
-  
-  for (let y = y1; y <= y2; y++) {
-    let rowCount = 0;
-    for (let x = x1; x <= x2; x++) {
-      if (mask[y * width + x] === 1) {
-        rowCount++;
-      }
-    }
-    if (rowCount > 0 && rowCount <= maxThinWidth) {
-      thinRows++;
-    }
-  }
-  
-  return thinRows >= Math.max(4, comp.h * 0.2);
-}
+type NoteheadTemplate = { w: number; h: number; data: Float32Array; mean: number; norm: number };
+const templateCache = new Map<number, { filled: NoteheadTemplate; hollow: NoteheadTemplate }>();
 
-function hasVerticalStem(
-  mask: Uint8Array,
-  width: number,
-  height: number,
-  comp: Component,
-  spacing: number
-): boolean {
-  const minRun = Math.max(spacing * 0.72, comp.h * 0.22);
-  
-  const x1 = clamp(Math.round(comp.x), 0, width - 1);
-  const x2 = clamp(Math.round(comp.x + comp.w), 0, width - 1);
-  const y1 = clamp(Math.round(comp.y), 0, height - 1);
-  const y2 = clamp(Math.round(comp.y + comp.h), 0, height - 1);
-  
-  for (let x = x1; x <= x2; x++) {
-    let currentRun = 0;
-    let maxRun = 0;
-    for (let y = y1; y <= y2; y++) {
-      if (mask[y * width + x] === 1) {
-        currentRun++;
-      } else {
-        if (currentRun > maxRun) maxRun = currentRun;
-        currentRun = 0;
-      }
-    }
-    if (currentRun > maxRun) maxRun = currentRun;
-    
-    if (maxRun >= minRun) {
-      return true;
-    }
-  }
-  
-  return false;
-}
-
-function getCenterOfGravityY(
-  mask: Uint8Array,
-  width: number,
-  height: number,
-  cx: number,
-  cy: number,
-  spacing: number
-): number {
-  const rx = Math.round(spacing * 0.58);
-  const ry = Math.round(spacing * 0.36);
-  
-  let sumY = 0;
-  let count = 0;
-  
-  const x1 = clamp(Math.round(cx - rx), 0, width - 1);
-  const x2 = clamp(Math.round(cx + rx), 0, width - 1);
-  const y1 = clamp(Math.round(cy - ry), 0, height - 1);
-  const y2 = clamp(Math.round(cy + ry), 0, height - 1);
-  
-  for (let y = y1; y <= y2; y++) {
-    for (let x = x1; x <= x2; x++) {
-      if (mask[y * width + x] === 1) { // black pixel is 1
-        sumY += y;
-        count++;
-      }
-    }
-  }
-  
-  return count > 0 ? sumY / count : cy;
-}
-
-function isThickHorizontalLine(
-  mask: Uint8Array,
-  width: number,
-  height: number,
-  cx: number,
-  cy: number,
-  spacing: number
-): boolean {
-  const dx = Math.round(spacing * 0.65);
-  const xLeft = clamp(Math.round(cx - dx), 0, width - 1);
-  const xRight = clamp(Math.round(cx + dx), 0, width - 1);
-  
-  const checkThickRun = (x: number): boolean => {
-    let count = 0;
-    for (let y = Math.round(cy); y >= cy - 4; y--) {
-      if (y >= 0 && mask[y * width + x] === 1) count++;
-      else break;
-    }
-    for (let y = Math.round(cy) + 1; y <= cy + 4; y++) {
-      if (y < height && mask[y * width + x] === 1) count++;
-      else break;
-    }
-    return count >= 3.0;
-  };
-  
-  return checkThickRun(xLeft) && checkThickRun(xRight);
-}
-
-function detectStemAttachedNoteheads(
-  cleaned: Uint8Array,
-  width: number,
-  height: number,
-  staff: StaffLines,
-  components: Component[],
-  existing: Component[],
-  staffIndex: number,
-  debug: ImageOmrDebug,
- ): Component[] {
-  const spacing = staff.spacing;
-  const added: Component[] = [];
-  let id = 200000;
-
-  for (const component of components) {
-    if (component.cy < staff.lines[0] - spacing * 3.2 || component.cy > staff.lines[4] + spacing * 3.2) continue;
-    if (component.h < spacing * 1.25 || component.h > spacing * 5.2) continue;
-    // Allow very wide components (up to 8.0 * spacing) to support multiple beamed notes
-    if (component.w < spacing * 0.28 || component.w > spacing * 8.0) continue;
-
-    // Filter out components that do not contain a thin stem-like region or a vertical stem
-    if (!hasThinStemRegion(cleaned, width, height, component, spacing)) continue;
-    if (!hasVerticalStem(cleaned, width, height, component, spacing)) continue;
-
-    debug.components?.push({
-      staffIndex,
-      x: component.x,
-      y: component.y,
-      w: component.w,
-      h: component.h,
-      hasStem: true,
-    });
-
-    // Collect all candidates on this component that pass the density threshold
-    interface Candidate {
-      x: number;
-      y: number;
-      score: number;
-    }
-    const candidates: Candidate[] = [];
-
-    const xStart = Math.max(component.x + spacing * 0.3, component.cx - spacing * 4.0);
-    const xEnd = Math.min(component.x + component.w - spacing * 0.3, component.cx + spacing * 4.0);
-    const xStep = Math.max(1.5, spacing * 0.15);
-
-    for (let x = xStart; x <= xEnd; x += xStep) {
-      for (let step = -8; step <= 16; step++) {
-        const y = staffBottomAtX(staff, x) - step * (spacing / 2);
-        if (y < component.y - spacing * 0.5 || y > component.y + component.h + spacing * 0.5) continue;
-        
-        const outsideStaff = y < staff.lines[0] - spacing * 0.5 || y > staff.lines[4] + spacing * 0.5;
-        const score = ovalScore(cleaned, width, height, x, y, spacing * 0.58, spacing * 0.36);
-
-        if (outsideStaff && isThickHorizontalLine(cleaned, width, height, x, y, spacing)) {
-          debug.candidates?.push({ staffIndex, x, y, score, status: 'rejected_beam' });
-          continue;
-        }
-
-        const minScore = outsideStaff ? spacing * spacing * 0.30 : spacing * spacing * 0.20;
-        if (score < Math.max(5, minScore)) {
-          if (score >= Math.max(5, spacing * spacing * 0.12)) {
-            debug.candidates?.push({ staffIndex, x, y, score, status: 'rejected_low_score' });
-          }
-          continue;
-        }
-        candidates.push({ x, y, score });
-      }
-    }
-
-    // Sort candidates by score descending
-    candidates.sort((a, b) => b.score - a.score);
-
-    // Apply Non-Maximum Suppression (NMS) to extract multiple unique noteheads
-    for (const cand of candidates) {
-      const refinedY = getCenterOfGravityY(cleaned, width, height, cand.x, cand.y, spacing);
-
-      const tooClose = [...existing, ...added].some(item =>
-        Math.abs(item.cx - cand.x) <= spacing * 0.72 &&
-        Math.abs(item.cy - refinedY) <= spacing * 0.72
-      );
-      if (tooClose) {
-        debug.candidates?.push({ staffIndex, x: cand.x, y: refinedY, score: cand.score, status: 'rejected_nms' });
-      } else {
-        debug.candidates?.push({ staffIndex, x: cand.x, y: refinedY, score: cand.score, status: 'accepted' });
-        added.push({
-          id: id++,
-          x: cand.x - spacing * 0.58,
-          y: refinedY - spacing * 0.36,
-          w: spacing * 1.16,
-          h: spacing * 0.72,
-          area: cand.score,
-          cx: cand.x,
-          cy: refinedY,
-        });
-      }
-    }
-  }
-
-  return added;
-}
-
-function ovalScore(mask: Uint8Array, width: number, height: number, cx: number, cy: number, rx: number, ry: number): number {
-  let score = 0;
-  const x1 = clamp(Math.round(cx - rx), 0, width - 1);
-  const x2 = clamp(Math.round(cx + rx), 0, width - 1);
-  const y1 = clamp(Math.round(cy - ry), 0, height - 1);
-  const y2 = clamp(Math.round(cy + ry), 0, height - 1);
-  for (let y = y1; y <= y2; y++) {
-    for (let x = x1; x <= x2; x++) {
+function buildNoteheadTemplate(w: number, h: number, hollow: boolean): NoteheadTemplate {
+  const data = new Float32Array(w * h);
+  const cx = (w - 1) / 2;
+  const cy = (h - 1) / 2;
+  const rx = w / 2;
+  const ry = h / 2;
+  const innerScale = 0.5; // hollow cavity radius as fraction of outer
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
       const nx = (x - cx) / rx;
       const ny = (y - cy) / ry;
-      if (nx * nx + ny * ny <= 1) score += mask[y * width + x];
+      let v = 0;
+      if (nx * nx + ny * ny <= 1) {
+        if (hollow) {
+          const ix = (x - cx) / (rx * innerScale);
+          const iy = (y - cy) / (ry * innerScale);
+          v = ix * ix + iy * iy <= 1 ? 0 : 1; // ring only
+        } else {
+          v = 1;
+        }
+      }
+      data[y * w + x] = v;
     }
   }
-  return score;
+  let sum = 0;
+  for (let i = 0; i < data.length; i++) sum += data[i];
+  const mean = sum / data.length;
+  let norm = 0;
+  for (let i = 0; i < data.length; i++) {
+    const d = data[i] - mean;
+    norm += d * d;
+  }
+  norm = Math.sqrt(norm) || 1;
+  return { w, h, data, mean, norm };
+}
+
+function getNoteheadTemplates(spacing: number): { filled: NoteheadTemplate; hollow: NoteheadTemplate } {
+  const key = Math.round(spacing);
+  const cached = templateCache.get(key);
+  if (cached) return cached;
+  // Force odd dimensions so the template has a true center pixel.
+  const w = Math.max(3, Math.round(spacing * 1.25) | 1);
+  const h = Math.max(3, Math.round(spacing * 0.95) | 1);
+  const templates = { filled: buildNoteheadTemplate(w, h, false), hollow: buildNoteheadTemplate(w, h, true) };
+  templateCache.set(key, templates);
+  return templates;
+}
+
+// Normalized cross-correlation (0..1) of the cleaned-mask patch centered at (cx,cy) vs template.
+function nccScore(mask: Uint8Array, width: number, height: number, cx: number, cy: number, tpl: NoteheadTemplate): number {
+  const w = tpl.w;
+  const h = tpl.h;
+  const x0 = Math.round(cx) - (w >> 1);
+  const y0 = Math.round(cy) - (h >> 1);
+  const patch = new Float32Array(w * h);
+  let sum = 0;
+  for (let j = 0; j < h; j++) {
+    const yy = y0 + j;
+    for (let i = 0; i < w; i++) {
+      const xx = x0 + i;
+      const v = xx >= 0 && xx < width && yy >= 0 && yy < height ? mask[yy * width + xx] : 0;
+      patch[j * w + i] = v;
+      sum += v;
+    }
+  }
+  const mean = sum / (w * h);
+  let num = 0;
+  let patchNorm = 0;
+  for (let k = 0; k < w * h; k++) {
+    const pd = patch[k] - mean;
+    num += pd * (tpl.data[k] - tpl.mean);
+    patchNorm += pd * pd;
+  }
+  const denom = Math.sqrt(patchNorm) * tpl.norm;
+  return denom > 1e-6 ? num / denom : 0;
 }
 
 function capOnsetStacks(notes: RecognizedNote[], spacing: number): RecognizedNote[] {
@@ -1244,6 +1129,7 @@ function capOnsetStacks(notes: RecognizedNote[], spacing: number): RecognizedNot
   while (i < notes.length) {
     const group = [notes[i]];
     let j = i + 1;
+    // TUNE: Max horizontal distance to group notes into same chord onset. Increase (1.1) for widely spaced chord noteheads; decrease (0.6) if adjacent melody notes get merged into chords.
     while (j < notes.length && Math.abs(notes[j].x - notes[i].x) <= spacing * 0.85) {
       group.push(notes[j]);
       j++;
@@ -1259,6 +1145,7 @@ function capOnsetStacks(notes: RecognizedNote[], spacing: number): RecognizedNot
     capped.push(
       ...[...byPitch.values()]
         .sort((a, b) => b.score - a.score)
+        // TUNE: Max notes per onset (chord size). Increase to 4 for piano/SATB scores; keep at 2 for single-voice parts.
         .slice(0, 2)
         .sort((a, b) => a.y - b.y)
     );
@@ -1268,121 +1155,13 @@ function capOnsetStacks(notes: RecognizedNote[], spacing: number): RecognizedNot
   return capped.sort((a, b) => a.x - b.x || a.y - b.y);
 }
 
-function hasLedgerLineAt(
-  mask: Uint8Array,
-  width: number,
-  height: number,
-  cx: number,
-  cy: number,
-  spacing: number
-): boolean {
-  const yStart = clamp(Math.round(cy - 1), 0, height - 1);
-  const yEnd = clamp(Math.round(cy + 1), 0, height - 1);
-  
-  const xLeftStart = clamp(Math.round(cx - spacing * 1.2), 0, width - 1);
-  const xLeftEnd = clamp(Math.round(cx - spacing * 0.55), 0, width - 1);
-  const xRightStart = clamp(Math.round(cx + spacing * 0.55), 0, width - 1);
-  const xRightEnd = clamp(Math.round(cx + spacing * 1.2), 0, width - 1);
-  
-  let leftOk = false;
-  let rightOk = false;
-  
-  for (let y = yStart; y <= yEnd; y++) {
-    let leftCount = 0;
-    for (let x = xLeftStart; x <= xLeftEnd; x++) {
-      if (mask[y * width + x] === 1) leftCount++;
-    }
-    if (leftCount >= (xLeftEnd - xLeftStart) * 0.65) leftOk = true;
-    
-    let rightCount = 0;
-    for (let x = xRightStart; x <= xRightEnd; x++) {
-      if (mask[y * width + x] === 1) rightCount++;
-    }
-    if (rightCount >= (xRightEnd - xRightStart) * 0.65) rightOk = true;
-  }
-  
-  return leftOk && rightOk;
-}
-
-function isNotehead(component: Component, spacing: number): boolean {
-  const aspect = component.w / Math.max(1, component.h);
-  const density = component.area / (component.w * component.h);
-  if (density >= 0.88 || density < 0.52) return false;
-  return component.w >= spacing * 0.42
-    && component.w <= spacing * 2.4
-    && component.h >= spacing * 0.22
-    && component.h <= spacing * 1.25
-    && component.area >= spacing * spacing * 0.07
-    && aspect >= 0.95
-    && aspect <= 4.4;
-}
-
-function isNoteheadFragment(component: Component, spacing: number): boolean {
-  const aspect = component.w / Math.max(1, component.h);
-  const density = component.area / (component.w * component.h);
-  if (density >= 0.88 || density < 0.48) return false;
-  return component.w >= spacing * 0.36
-    && component.w <= spacing * 2.4
-    && component.h >= spacing * 0.12
-    && component.h <= spacing * 0.75
-    && component.area >= spacing * spacing * 0.035
-    && aspect >= 0.9
-    && aspect <= 6.0;
-}
-
-function mergeNoteheadFragments(noteheads: Component[], spacing: number): Component[] {
-  const merged: Component[] = [];
-  const used = new Set<number>();
-
-  for (let i = 0; i < noteheads.length; i++) {
-    if (used.has(i)) continue;
-    const group = [noteheads[i]];
-    used.add(i);
-
-    for (let j = i + 1; j < noteheads.length; j++) {
-      if (used.has(j)) continue;
-      const candidate = noteheads[j];
-      const closeX = Math.abs(candidate.cx - group[0].cx) <= spacing * 0.45;
-      const closeY = Math.abs(candidate.cy - group[0].cy) <= spacing * 0.9;
-      if (closeX && closeY) {
-        group.push(candidate);
-        used.add(j);
-      }
-    }
-
-    if (group.length === 1) {
-      merged.push(group[0]);
-      continue;
-    }
-
-    const x = Math.min(...group.map(component => component.x));
-    const y = Math.min(...group.map(component => component.y));
-    const maxX = Math.max(...group.map(component => component.x + component.w - 1));
-    const maxY = Math.max(...group.map(component => component.y + component.h - 1));
-    const area = group.reduce((sum, component) => sum + component.area, 0);
-    merged.push({
-      id: group[0].id,
-      ids: group.flatMap(component => component.ids ?? [component.id]),
-      x,
-      y,
-      w: maxX - x + 1,
-      h: maxY - y + 1,
-      area,
-      cx: group.reduce((sum, component) => sum + component.cx * component.area, 0) / area,
-      cy: group.reduce((sum, component) => sum + component.cy * component.area, 0) / area,
-    });
-  }
-
-  return merged.sort((a, b) => a.cx - b.cx || a.cy - b.cy);
-}
-
-function hasDot(components: Component[], head: Component, staff: StaffLines): boolean {
+function hasDotAt(components: Component[], cx: number, cy: number, staff: StaffLines): boolean {
   const spacing = staff.spacing;
-  return components.some(component =>
-    isDot(component, spacing)
-    && component.cx > head.cx + spacing * 0.4
-    && component.cx < head.cx + spacing * 2.0
-    && Math.abs(component.cy - head.cy) <= spacing * 0.75
+  return components.some(c =>
+    isDot(c, spacing) &&
+    c.cx > cx + spacing * 0.4 &&
+    c.cx < cx + spacing * 2.0 &&
+    Math.abs(c.cy - cy) <= spacing * 0.75
   );
 }
 
