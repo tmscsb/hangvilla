@@ -538,7 +538,7 @@
 
         {#if showDebugDetails && debug.omrCounts}
           <span class="tbar-counts" title="Detection stages: raw NCC candidates → after 2D non-max suppression → final notes (after chord cap)">
-            raw {debug.omrCounts.raw} → nms {debug.omrCounts.afterNms} → final {debug.omrCounts.final} · maxNCC {debug.omrCounts.maxNcc.toFixed(2)}
+            raw {debug.omrCounts.raw} → nms {debug.omrCounts.afterNms} → final {debug.omrCounts.final} · maxNCC {debug.omrCounts.maxNcc.toFixed(2)} · shapeRej {debug.omrCounts.shapeRej} · bands={debug.omrCounts.bands[0]}/{debug.omrCounts.bands[1]}/{debug.omrCounts.bands[2]}
           </span>
         {/if}
 

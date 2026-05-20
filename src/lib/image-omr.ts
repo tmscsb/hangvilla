@@ -53,7 +53,7 @@ export interface ImageOmrDebug {
   notes: ImageOmrDebugNote[];
   candidates?: ImageOmrDebugCandidate[];
   components?: ImageOmrDebugComponent[];
-  omrCounts?: { raw: number; afterNms: number; final: number; maxNcc: number; beamRej: number; gateRej: number };
+  omrCounts?: { raw: number; afterNms: number; final: number; maxNcc: number; beamRej: number; gateRej: number; shapeRej: number; bands: [number, number, number] };
 }
 
 export interface ImageOmrDebugStaff {
@@ -209,7 +209,7 @@ async function createDebugOverlayUrl(sourceCanvas: HTMLCanvasElement, debug: Ima
 
 export function recognizeBinaryMask(mask: Uint8Array, width: number, height: number, title = 'Imported scan'): ImageOmrResult {
   const warnings: string[] = [];
-  const debug: ImageOmrDebug = { width, height, staves: [], measures: [], notes: [], candidates: [], components: [], omrCounts: { raw: 0, afterNms: 0, final: 0, maxNcc: 0 } };
+  const debug: ImageOmrDebug = { width, height, staves: [], measures: [], notes: [], candidates: [], components: [], omrCounts: { raw: 0, afterNms: 0, final: 0, maxNcc: 0, beamRej: 0, gateRej: 0, shapeRej: 0, bands: [0, 0, 0] } };
   const staffLines = findStaffLines(mask, width, height);
 
   if (staffLines.length === 0) {
@@ -701,7 +701,7 @@ function recognizeStaff(
     const measureComponents = components.filter(component =>
       component.cx >= contentX1 + spacing * 0.15 && component.cx <= bound.x2 - spacing * 0.15
     );
-    const notes = recognizeMeasure(cleaned, width, height, staff, clef, bound, measureComponents, staffIndex, debug);
+    const notes = recognizeMeasure(mask, cleaned, width, height, staff, clef, bound, measureComponents, staffIndex, debug);
     const y1Measure = staff.lines[0] - spacing * 2;
     const y2Measure = staff.lines[4] + spacing * 2;
     debug.measures.push({
@@ -893,7 +893,59 @@ function measureBounds(staff: StaffLines, bars: Barline[]): MeasureBounds[] {
 }
 
 // v2 detector: NCC template match on the cleaned mask over the pitch grid, then 2D NMS.
+// Fraction of black pixels inside a disk of radius r centered at (cx,cy).
+function diskFill(mask: Uint8Array, width: number, height: number, cx: number, cy: number, r: number): number {
+  let ink = 0;
+  let total = 0;
+  const ri = Math.ceil(r);
+  const r2 = r * r;
+  for (let dy = -ri; dy <= ri; dy++) {
+    for (let dx = -ri; dx <= ri; dx++) {
+      if (dx * dx + dy * dy > r2) continue;
+      total++;
+      const x = Math.round(cx + dx);
+      const y = Math.round(cy + dy);
+      if (x >= 0 && x < width && y >= 0 && y < height && mask[y * width + x] === 1) ink++;
+    }
+  }
+  return total ? ink / total : 0;
+}
+
+// Fraction of black pixels in an annulus (ring) between r1 and r2.
+function annulusFill(mask: Uint8Array, width: number, height: number, cx: number, cy: number, r1: number, r2: number): number {
+  let ink = 0;
+  let total = 0;
+  const ri = Math.ceil(r2);
+  const a = r1 * r1;
+  const b = r2 * r2;
+  for (let dy = -ri; dy <= ri; dy++) {
+    for (let dx = -ri; dx <= ri; dx++) {
+      const d2 = dx * dx + dy * dy;
+      if (d2 < a || d2 > b) continue;
+      total++;
+      const x = Math.round(cx + dx);
+      const y = Math.round(cy + dy);
+      if (x >= 0 && x < width && y >= 0 && y < height && mask[y * width + x] === 1) ink++;
+    }
+  }
+  return total ? ink / total : 0;
+}
+
+// Context-free shape test. A filled head is a solid disk; a hollow head is a ring.
+// Stems, beams, rests, flags fail both. Local measurement, unaffected by nearby ink.
+function looksLikeNotehead(mask: Uint8Array, width: number, height: number, cx: number, cy: number, spacing: number, hollow: boolean): boolean {
+  const core = diskFill(mask, width, height, cx, cy, spacing * 0.34);
+  if (hollow) {
+    // TUNE: hollow head = open center + inked rim.
+    const ring = annulusFill(mask, width, height, cx, cy, spacing * 0.38, spacing * 0.6);
+    return core < 0.55 && ring > 0.38;
+  }
+  // TUNE: filled head = solid core. Lower (0.5) to keep faint/cut heads; raise to cut false positives.
+  return core > 0.58;
+}
+
 function detectNoteheadsTemplate(
+  original: Uint8Array,
   cleaned: Uint8Array,
   width: number,
   height: number,
@@ -937,22 +989,40 @@ function detectNoteheadsTemplate(
       const isHollow = sh > sf;
       const score = isHollow ? sh : sf;
       if (debug.omrCounts && score > debug.omrCounts.maxNcc) debug.omrCounts.maxNcc = score;
-      if (score < (isHollow ? HOLLOW_MIN : FILLED_MIN)) continue;
-      if (isBeamOrFlag(cleaned, width, height, x, y, spacing)) continue;
+      const gate = isHollow ? HOLLOW_MIN : FILLED_MIN;
+      if (score < gate) {
+        // near-miss: scored decently but below gate
+        if (debug.omrCounts && score >= gate - 0.1) debug.omrCounts.gateRej++;
+        continue;
+      }
+      if (isBeamOrFlag(cleaned, width, height, x, y, spacing)) {
+        if (debug.omrCounts) debug.omrCounts.beamRej++;
+        continue;
+      }
       raw.push({ x, y, step, score, hollow: isHollow });
     }
   }
 
   raw.sort((a, b) => b.score - a.score);
-  const kept: Cand[] = [];
+  const nmsKept: Cand[] = [];
   for (const c of raw) {
-    if (kept.some(k => Math.abs(k.x - c.x) <= nmsX && Math.abs(k.y - c.y) <= nmsY)) continue;
-    kept.push(c);
+    if (nmsKept.some(k => Math.abs(k.x - c.x) <= nmsX && Math.abs(k.y - c.y) <= nmsY)) continue;
+    nmsKept.push(c);
   }
+  // Shape verifier on the ORIGINAL mask (staff lines present): an on-line head reads
+  // solid, while text/rests/staff-only spots still aren't disks. Fixes on-line heads
+  // dropped by cleaning, and rejects non-disk false positives.
+  const kept = nmsKept.filter(c => looksLikeNotehead(original, width, height, c.x, c.y, spacing, c.hollow));
+  if (debug.omrCounts) debug.omrCounts.shapeRej += nmsKept.length - kept.length;
 
   if (debug.omrCounts) {
     debug.omrCounts.raw += raw.length;
     debug.omrCounts.afterNms += kept.length;
+    for (const c of kept) {
+      if (c.score >= 0.55) debug.omrCounts.bands[2]++;
+      else if (c.score >= 0.45) debug.omrCounts.bands[1]++;
+      else debug.omrCounts.bands[0]++;
+    }
   }
   for (const c of kept) {
     debug.candidates?.push({ staffIndex, x: c.x, y: c.y, score: Math.round(c.score * 100), status: 'accepted_direct' });
@@ -964,6 +1034,7 @@ function detectNoteheadsTemplate(
 }
 
 function recognizeMeasure(
+  original: Uint8Array,
   cleaned: Uint8Array,
   width: number,
   height: number,
@@ -975,7 +1046,7 @@ function recognizeMeasure(
   debug: ImageOmrDebug,
 ): RecognizedNote[] {
   const spacing = staff.spacing;
-  const heads = detectNoteheadsTemplate(cleaned, width, height, staff, bounds, staffIndex, debug);
+  const heads = detectNoteheadsTemplate(original, cleaned, width, height, staff, bounds, staffIndex, debug);
 
   const notes: RecognizedNote[] = [];
   for (const head of heads) {
@@ -1013,18 +1084,20 @@ function recognizeMeasure(
 }
 
 function isBeamOrFlag(mask: Uint8Array, width: number, height: number, cx: number, cy: number, spacing: number): boolean {
-  const rx = Math.round(spacing * 0.9);
-  const ry = Math.max(1, Math.round(spacing * 0.15));
-  
+  // Thin horizontal band beyond the notehead body. Inner edge at 0.8*spacing keeps the
+  // window OUTSIDE the head (half-width ~0.6*spacing) so a note never rejects itself.
+  const ry = Math.max(1, Math.round(spacing * 0.12));
+  const inner = spacing * 0.8;
+  const outer = spacing * 1.5;
+
   let leftCount = 0;
   let rightCount = 0;
-  
-  const xLeftStart = clamp(Math.round(cx - rx), 0, width - 1);
-  const xLeftEnd = clamp(Math.round(cx - spacing * 0.45), 0, width - 1);
-  
-  const xRightStart = clamp(Math.round(cx + spacing * 0.45), 0, width - 1);
-  const xRightEnd = clamp(Math.round(cx + rx), 0, width - 1);
-  
+
+  const xLeftStart = clamp(Math.round(cx - outer), 0, width - 1);
+  const xLeftEnd = clamp(Math.round(cx - inner), 0, width - 1);
+  const xRightStart = clamp(Math.round(cx + inner), 0, width - 1);
+  const xRightEnd = clamp(Math.round(cx + outer), 0, width - 1);
+
   for (let y = clamp(Math.round(cy - ry), 0, height - 1); y <= clamp(Math.round(cy + ry), 0, height - 1); y++) {
     for (let x = xLeftStart; x <= xLeftEnd; x++) {
       if (mask[y * width + x] === 1) leftCount++;
@@ -1033,14 +1106,15 @@ function isBeamOrFlag(mask: Uint8Array, width: number, height: number, cx: numbe
       if (mask[y * width + x] === 1) rightCount++;
     }
   }
-  
+
   const leftMax = (xLeftEnd - xLeftStart + 1) * (2 * ry + 1);
   const rightMax = (xRightEnd - xRightStart + 1) * (2 * ry + 1);
-  
   const leftDensity = leftMax > 0 ? leftCount / leftMax : 0;
   const rightDensity = rightMax > 0 ? rightCount / rightMax : 0;
-  
-  return leftDensity > 0.55 || rightDensity > 0.55;
+
+  // Require dense horizontal ink on BOTH sides — a true beam runs through the position.
+  // A lone neighboring notehead (one side only) no longer triggers rejection.
+  return leftDensity > 0.6 && rightDensity > 0.6;
 }
 
 type NoteheadTemplate = { w: number; h: number; data: Float32Array; mean: number; norm: number };
