@@ -74,6 +74,17 @@ export function keySignatureAccidentalFor(name: NoteName, keySignature: number):
   return '';
 }
 
+export function normalizeAccidentalForKey(
+  name: NoteName,
+  accidental: Accidental,
+  keySignature: number,
+): Accidental {
+  const keyAccidental = keySignatureAccidentalFor(name, keySignature);
+  if (accidental === keyAccidental) return '';
+  if (accidental === 'n' && keyAccidental === '') return '';
+  return accidental;
+}
+
 export function noteToMidiInKey(
   name: NoteName,
   accidental: Accidental,
@@ -97,13 +108,24 @@ export function midiToNoteInKey(midi: number, keySignature: number): { name: Not
   const keyCandidates = NOTE_ORDER
     .map(name => noteCandidateForMidi(midi, name, keySignatureAccidentalFor(name, keySignature), keySignature))
     .filter((note): note is { name: NoteName; accidental: Accidental; octave: number } => !!note);
-  if (keyCandidates.length > 0) return keyCandidates[0];
+  if (keyCandidates.length > 0) {
+    const note = keyCandidates[0];
+    return {
+      ...note,
+      accidental: normalizeAccidentalForKey(note.name, note.accidental, keySignature),
+    };
+  }
 
   const accidentalOrder: Accidental[] = ['n', keySignature < 0 ? 'b' : '#', keySignature < 0 ? '#' : 'b'];
   for (const accidental of accidentalOrder) {
     for (const name of NOTE_ORDER) {
       const note = noteCandidateForMidi(midi, name, accidental, keySignature);
-      if (note) return note;
+      if (note) {
+        return {
+          ...note,
+          accidental: normalizeAccidentalForKey(note.name, note.accidental, keySignature),
+        };
+      }
     }
   }
 
@@ -136,6 +158,14 @@ export function noteToStaffStep(name: NoteName, octave: number, clef: Clef): num
   // bass:   G2 = 2*7+4 = 18 = step 0 (bottom line)
   const ref = clef === 'treble' ? 30 : 18;
   return diatonic - ref;
+}
+
+export function staffStepToNote(step: number, clef: Clef): { name: NoteName; octave: number } {
+  const ref = clef === 'treble' ? 30 : 18;
+  const diatonic = ref + step;
+  const octave = Math.floor(diatonic / 7);
+  const index = ((diatonic % 7) + 7) % 7;
+  return { name: NOTE_ORDER[index], octave };
 }
 
 export function durationToBeats(duration: Duration, dotted: boolean): number {

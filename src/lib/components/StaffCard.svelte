@@ -3,7 +3,8 @@
   import { noteToMidiInKey } from '$lib/music';
   import { app } from '$lib/state.svelte';
   import { playMidi } from '$lib/audio';
-  import StaffRenderer from '$lib/components/StaffRenderer.svelte';
+  import OsmdStaffRenderer from '$lib/components/OsmdStaffRenderer.svelte';
+  import LinkedStavesRenderer from '$lib/components/LinkedStavesRenderer.svelte';
   import Trash from '@lucide/svelte/icons/trash';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
@@ -26,6 +27,7 @@
     hasNextStaff: boolean;
     connToPrev: boolean;
     connToNext: boolean;
+    linkedStaves?: Staff[];
     registerStaffScroll: StaffScrollAction;
     onStaffScroll: (staffId: string) => void;
   }
@@ -38,6 +40,7 @@
     hasNextStaff,
     connToPrev,
     connToNext,
+    linkedStaves = [],
     registerStaffScroll,
     onStaffScroll,
   }: Props = $props();
@@ -69,6 +72,7 @@
   class:grouped={inGroup}
   class:group-first={inGroup && !connToPrev}
   class:group-last={inGroup && !connToNext}
+  class:linked-system={linkedStaves.length > 1}
   style="margin-bottom: {hasNextStaff ? '0' : '8px'};"
 >
   <div class="staff-row">
@@ -145,14 +149,18 @@
       onclick={selectStaff}
       onkeydown={(e) => { if (e.key === 'Enter') app.activeStaffId = staff.id; }}
     >
-      <StaffRenderer
-        {staff}
-        {sheet}
-        {screenSize}
-        isFirst={true}
-        onNoteClick={selectNote}
-        onMeasureClick={(staffId, measureId) => app.selectMeasure(staffId, measureId)}
-      />
+      {#if linkedStaves.length > 1}
+        <LinkedStavesRenderer {sheet} staves={linkedStaves} />
+      {:else}
+        <OsmdStaffRenderer
+          {staff}
+          {sheet}
+          {screenSize}
+          isFirst={true}
+          onNoteClick={selectNote}
+          onMeasureClick={(staffId, measureId) => app.selectMeasure(staffId, measureId)}
+        />
+      {/if}
     </div>
 
   </div>
@@ -223,6 +231,7 @@
   }
 
   .staff-scroll-row {
+    position: relative;
     min-width: 0;
     padding: 0 4px;
   }
@@ -239,6 +248,14 @@
     padding-bottom: 11px;
   }
 
+  .staff-card.linked-system {
+    border-left-width: 4px;
+    border-left-color: color-mix(in oklch, var(--accent) 82%, transparent);
+    box-shadow:
+      inset 34px 0 0 color-mix(in oklch, var(--accent) 5%, transparent),
+      0 1px 2px rgb(18 24 29 / 0.04);
+  }
+
   .staff-play-btn.active {
     background: color-mix(in oklch, var(--accent) 10%, var(--surface));
     color: var(--accent);
@@ -250,22 +267,14 @@
       overflow: hidden;
     }
 
-    .staff-row {
-      display: block;
-    }
-
     .staff-action-strip {
-      position: absolute;
-      top: 2px;
-      left: 7px;
-      z-index: 2;
-      flex-direction: row;
-      width: auto;
-      height: 28px;
-      padding: 2px;
-      gap: 2px;
-      background: color-mix(in oklch, var(--surface) 88%, transparent);
-      box-shadow: 0 1px 3px rgb(18 24 29 / 0.08);
+      align-self: stretch;
+      justify-content: flex-start;
+      width: 34px;
+      padding: 6px 0;
+      border-width: 0 1px 0 0;
+      border-radius: 0;
+      background: color-mix(in oklch, var(--surface-2) 48%, var(--surface));
     }
 
     .staff-icon-button {
@@ -286,6 +295,7 @@
     .staff-card.group-last {
       padding-block: 0;
     }
+
   }
 
   @media (max-width: 720px) {
@@ -308,5 +318,6 @@
     .staff-scroll-row {
       padding: 0 4px;
     }
+
   }
 </style>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
+  import { parseMusicXml } from '$lib/musicxml';
   import { getShareUrl } from '$lib/sheet-url';
   import type { Sheet } from '$lib/music';
   import Copy from '@lucide/svelte/icons/copy';
@@ -16,6 +17,7 @@
   let editTitle = $state('');
   let showImport = $state(false);
   let importText = $state('');
+  let importError = $state<string | null>(null);
   let copiedSheetId = $state<string | null>(null);
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -73,11 +75,34 @@
     }
   }
 
+  async function importSheetPayload(payload: string): Promise<void> {
+    const text = payload.trim();
+    if (!text) return;
+
+    importError = null;
+    try {
+      if (text.startsWith('<')) {
+        app.importSheetObject(parseMusicXml(text));
+      } else {
+        app.importSheet(text);
+      }
+      importText = '';
+      showImport = false;
+    } catch (error) {
+      importError = (error as Error).message || 'Import failed';
+    }
+  }
+
   function handleFileImport(e: Event) {
     const file = (e.target as HTMLInputElement).files?.[0];
     if (!file) return;
     const r = new FileReader();
-    r.onload = () => { if (typeof r.result === 'string') app.importSheet(r.result); };
+    r.onload = () => {
+      if (typeof r.result === 'string') {
+        void importSheetPayload(r.result);
+      }
+      (e.target as HTMLInputElement).value = '';
+    };
     r.readAsText(file);
   }
 
@@ -180,33 +205,36 @@
     {#if showImport}
       <textarea
         class="sheet-import"
-        placeholder="Paste JSON"
+        placeholder="Paste JSON or MusicXML"
         bind:value={importText}
       ></textarea>
       <div class="import-actions">
         <button
           class="btn btn-small sheet-import-btn"
-          onclick={() => { app.importSheet(importText); importText = ''; showImport = false; }}
+          onclick={() => { void importSheetPayload(importText); }}
         ><Upload size={13} strokeWidth={1.8} />Import</button>
         <button
           class="btn btn-icon btn-small"
-          onclick={() => { showImport = false; importText = ''; }}
+          onclick={() => { showImport = false; importText = ''; importError = null; }}
           aria-label="Cancel import"
         ><X size={13} strokeWidth={1.8} /></button>
       </div>
+      {#if importError}
+        <p class="sheet-import-error">{importError}</p>
+      {/if}
     {:else}
       <div class="import-actions">
         <button
           class="btn btn-small btn-ghost sheet-import-toggle"
-          onclick={() => showImport = true}
-        ><Upload size={13} strokeWidth={1.8} />Import JSON</button>
+          onclick={() => { showImport = true; importError = null; }}
+        ><Upload size={13} strokeWidth={1.8} />Import</button>
         <label
           class="btn btn-icon btn-small sheet-file"
           title="Import file"
           aria-label="Import file"
         >
           <FileUp size={13} strokeWidth={1.8} />
-          <input type="file" accept=".json" style="display: none;" onchange={handleFileImport}/>
+          <input type="file" accept=".json,.xml,.musicxml,application/xml,text/xml" style="display: none;" onchange={handleFileImport}/>
         </label>
       </div>
     {/if}
@@ -450,6 +478,12 @@
 
   .sheet-file input {
     display: none;
+  }
+
+  .sheet-import-error {
+    margin: 8px 0 0;
+    color: var(--accent);
+    font-size: 12px;
   }
 
   @media (max-width: 699px) {

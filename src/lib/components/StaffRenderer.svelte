@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Staff, Sheet, Measure, Note, Accidental, Duration } from '$lib/music';
-  import { noteToStaffStep, durationToBeats, getMeasureCapacity, midiToNoteInKey, noteToMidiInKey, getBeamGroupBeats, BEAT_EPS, getNoteOnsetBeatsForVoice, getChordRange, measureUsedBeatsForVoice } from '$lib/music';
+  import { noteToStaffStep, staffStepToNote, durationToBeats, getMeasureCapacity, midiToNoteInKey, noteToMidiInKey, getBeamGroupBeats, BEAT_EPS, getNoteOnsetBeatsForVoice, getChordRange, measureUsedBeatsForVoice } from '$lib/music';
   import { app } from '$lib/state.svelte';
+  import { playMidi } from '$lib/audio';
 
   interface Props {
     staff: Staff;
@@ -16,11 +17,27 @@
   let { staff, sheet, isFirst = false, onNoteClick, onMeasureClick, compact = false, screenSize = 'desktop' }: Props = $props();
 
   const isMobile = $derived(screenSize === 'mobile');
+  type NoteDragState = {
+    pointerId: number;
+    measureId: string;
+    noteId: string;
+    voice: 1 | 2;
+    startY: number;
+    baseStep: number;
+    lastStep: number;
+    accidental: '#' | 'b' | '';
+    dragging: boolean;
+  };
+  let noteDrag = $state<NoteDragState | null>(null);
+  let suppressClickNoteId = $state<string | null>(null);
 
   const lineSpacingByDensity = { tight: 8, normal: 10, loose: 12 } as const;
   const beatWidthByDensity = { tight: 26, normal: 30, loose: 34 } as const;
+  const hasGrandStaff = $derived(!!staff.voice2Clef);
   const LS = $derived(compact ? 9 : lineSpacingByDensity[app.staffDensity]);
   const ST = $derived(compact ? 38 : Math.round(4.2 * LS));     // staff top
+  const GRAND_GAP = $derived(compact ? Math.round(5 * LS) : Math.round(6 * LS));
+  const ST2 = $derived(ST + (4 * LS) + GRAND_GAP);
   const HS = $derived(LS / 2);                                  // half step
   const BW = $derived(isMobile ? 22 : compact ? 24 : beatWidthByDensity[app.staffDensity]); // beat width (quarter note)
   const NRX = $derived(compact ? 5.1 : 6.3);                   // notehead rx
@@ -45,12 +62,30 @@
   const SHARP_STEPS_BASS   = [6, 3, 7, 4, 1, 5, 2];
   const FLAT_STEPS_BASS    = [2, 5, 1, 4, 0, 3, -1];
 
-  const STAFF_H = $derived(ST + 4 * LS + (compact ? 24 : Math.round(3 * LS)));
+  const STAFF_H = $derived((hasGrandStaff ? ST2 : ST) + 4 * LS + (compact ? 24 : Math.round(3 * LS)));
   const LW = $derived(NRX * 2 + 4);           // ledger line width
 
-  function lY(i: number) { return ST + i * LS; }
-  function botLine() { return lY(4); }
-  function nY(step: number) { return botLine() - step * HS; }
+  function voiceClef(voice: 1 | 2): 'treble' | 'bass' {
+    return voice === 2 && staff.voice2Clef ? staff.voice2Clef : staff.clef;
+  }
+
+  function displayVoice(note: Pick<Note, 'voice'>): 1 | 2 {
+    return (note.voice ?? 1) as 1 | 2;
+  }
+
+  function activeDisplayVoice(): 1 | 2 {
+    return hasGrandStaff && app.selectedVoice === 2 ? 2 : 1;
+  }
+
+  function lY(i: number, voice: 1 | 2 = 1) {
+    const top = voice === 2 && hasGrandStaff ? ST2 : ST;
+    return top + i * LS;
+  }
+
+  function botLine(voice: 1 | 2 = 1) { return lY(4, voice); }
+  function nY(step: number, voice: 1 | 2 = 1) { return botLine(voice) - step * HS; }
+  function systemTopY(): number { return lY(0, 1); }
+  function systemBottomY(): number { return lY(4, hasGrandStaff ? 2 : 1); }
   function up(step: number) { return step < 4; }
   function noteHeadRx(duration: Duration): number { return duration === '1' ? NRX * 1.14 : NRX; }
   function noteHeadRy(duration: Duration): number { return duration === '1' ? NRY * 1.08 : NRY; }
@@ -132,11 +167,11 @@
   }
 
   // Simple rest paths
-  function restPath(dur: string, nx: number, s: number): string | null {
-    const mid = nY(4);
+  function restPath(dur: string, nx: number, voice: 1 | 2): string | null {
+    const mid = nY(4, voice);
     switch (dur) {
-      case '1': return `M ${nx-8} ${nY(6)-1} h16 v6 h-16 Z`;
-      case '2': return `M ${nx-8} ${nY(5)} h16 v-6 h-16 Z`;
+      case '1': return `M ${nx-8} ${nY(6, voice)-1} h16 v6 h-16 Z`;
+      case '2': return `M ${nx-8} ${nY(5, voice)} h16 v-6 h-16 Z`;
       case '4': return `M ${nx+3} ${mid-12} l-5 7 l7 7 l-7 10 l3 6`;
       case '8': return `M ${nx} ${mid-8} C ${nx+8} ${mid-14} ${nx+10} ${mid-4} ${nx+2} ${mid} L ${nx-3} ${mid+12}`;
       case '16': return `M ${nx} ${mid-8} C ${nx+8} ${mid-14} ${nx+10} ${mid-4} ${nx+2} ${mid} L ${nx+1} ${mid+5} C ${nx+9} ${mid} ${nx+11} ${mid+10} ${nx+3} ${mid+14} L ${nx-2} ${mid+18}`;
@@ -144,8 +179,13 @@
     }
   }
 
-  function restDotY(): number {
-    return nY(5);
+  function restDotY(voice: 1 | 2): number {
+    return nY(5, voice);
+  }
+
+  function keySigSteps(clef: 'treble' | 'bass', isSharp: boolean): number[] {
+    if (isSharp) return clef === 'treble' ? SHARP_STEPS_TREBLE : SHARP_STEPS_BASS;
+    return clef === 'treble' ? FLAT_STEPS_TREBLE : FLAT_STEPS_BASS;
   }
 
   function handleNoteKeydown(e: KeyboardEvent, measureId: string, noteId: string) {
@@ -153,6 +193,80 @@
     e.preventDefault();
     e.stopPropagation();
     onNoteClick?.(staff.id, measureId, noteId);
+  }
+
+  function handleNoteClick(e: MouseEvent, measureId: string, noteId: string) {
+    e.stopPropagation();
+    if (suppressClickNoteId) {
+      const suppress = suppressClickNoteId;
+      suppressClickNoteId = null;
+      if (suppress === noteId) return;
+    }
+    onNoteClick?.(staff.id, measureId, noteId);
+  }
+
+  function handleNotePointerDown(e: PointerEvent, measureId: string, note: Note, step: number) {
+    if (note.isRest) return;
+    e.stopPropagation();
+    const target = e.currentTarget as SVGGElement;
+    target.setPointerCapture(e.pointerId);
+    noteDrag = {
+      pointerId: e.pointerId,
+      measureId,
+      noteId: note.id,
+      voice: displayVoice(note),
+      startY: e.clientY,
+      baseStep: step,
+      lastStep: step,
+      accidental: note.accidental === '#' || note.accidental === 'b' ? note.accidental : '',
+      dragging: false,
+    };
+  }
+
+  function handleNotePointerMove(e: PointerEvent) {
+    const drag = noteDrag;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+
+    const targetStep = drag.baseStep + Math.round((drag.startY - e.clientY) / HS);
+    if (!drag.dragging) {
+      if (targetStep === drag.baseStep) return;
+      e.preventDefault();
+      if (app.activeStaffId !== staff.id || app.selectedNoteId !== drag.noteId) {
+        app.selectNote(staff.id, drag.measureId, drag.noteId);
+      }
+      app.beginHistoryBatch();
+      noteDrag = { ...drag, dragging: true };
+    } else {
+      e.preventDefault();
+    }
+
+    const activeDrag = noteDrag;
+    if (!activeDrag || targetStep === activeDrag.lastStep) return;
+    const pitch = staffStepToNote(targetStep, voiceClef(activeDrag.voice));
+    app.setNotePitch(staff.id, activeDrag.measureId, activeDrag.noteId, pitch.name, activeDrag.accidental, pitch.octave);
+    playMidi(noteToMidiInKey(pitch.name, activeDrag.accidental, pitch.octave, sheet.keySignature), 0.45);
+    noteDrag = { ...activeDrag, lastStep: targetStep };
+  }
+
+  function finishNoteDrag(e: PointerEvent) {
+    const drag = noteDrag;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const target = e.currentTarget as SVGGElement;
+    if (target.hasPointerCapture(e.pointerId)) target.releasePointerCapture(e.pointerId);
+    if (drag.dragging) {
+      app.endHistoryBatch();
+      suppressClickNoteId = drag.noteId;
+    }
+    noteDrag = null;
+  }
+
+  function cancelNoteDrag(e: PointerEvent) {
+    const drag = noteDrag;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const target = e.currentTarget as SVGGElement;
+    if (target.hasPointerCapture(e.pointerId)) target.releasePointerCapture(e.pointerId);
+    if (drag.dragging) app.endHistoryBatch();
+    noteDrag = null;
   }
 
   function cursorX(measure: Measure, mLeft: number, firstM: boolean): number {
@@ -235,7 +349,7 @@
       const prepared = current.map((item) => {
         const x = noteX(measure, item.index, mLeft, firstM);
         const step = noteToStaffStep(item.note.noteName, item.note.octave, staff.clef);
-        const y = nY(step);
+        const y = nY(step, 1);
         return {
           item,
           x,
@@ -325,28 +439,29 @@
   height={STAFF_H}
   style="display: block; cursor: pointer; overflow: visible;"
   role="img"
-  aria-label="{staff.clef} clef staff"
+  aria-label={hasGrandStaff ? 'Grand staff' : `${staff.clef} clef staff`}
 >
   {#snippet renderSheetPreview(px: number)}
+    {@const previewVoice = activeDisplayVoice()}
     <g class="sheet-preview" opacity="0.42" pointer-events="none">
       {#if previewNote?.rest}
-        {@const rp = restPath(app.selectedDuration, px, 4)}
+        {@const rp = restPath(app.selectedDuration, px, previewVoice)}
         {#if rp}
           {#if app.selectedDuration === '4' || app.selectedDuration === '8' || app.selectedDuration === '16'}
             <path d={rp} fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round"/>
           {:else}
-            <path d={rp} fill="var(--accent)"/>
+              <path d={rp} fill="var(--accent)"/>
           {/if}
         {/if}
         {#if app.isDotted}
-          <circle cx={px+NRX+7} cy={restDotY()} r={2} fill="var(--accent)"/>
+          <circle cx={px+NRX+7} cy={restDotY(previewVoice)} r={2} fill="var(--accent)"/>
         {/if}
       {:else if previewNote?.note}
-        {@const pStep = noteToStaffStep(previewNote.note.name, previewNote.note.octave, staff.clef)}
-        {@const py = nY(pStep)}
-        {@const pUp = up(pStep)}
+        {@const pStep = noteToStaffStep(previewNote.note.name, previewNote.note.octave, voiceClef(previewVoice))}
+        {@const py = nY(pStep, previewVoice)}
+        {@const pUp = previewVoice === 2 ? false : up(pStep)}
         {#each ledgerLines(pStep) as ls}
-          <line x1={px - LW/2} y1={nY(ls)} x2={px + LW/2} y2={nY(ls)}
+          <line x1={px - LW/2} y1={nY(ls, previewVoice)} x2={px + LW/2} y2={nY(ls, previewVoice)}
             stroke="var(--accent)" stroke-width="1.4"/>
         {/each}
         {@const previewAcc = displayAccidental({ noteName: previewNote.note.name, accidental: previewNote.note.accidental, octave: previewNote.note.octave })}
@@ -376,18 +491,20 @@
   {/snippet}
 
   <!-- 5 staff lines -->
-  {#each [0,1,2,3,4] as li}
-    <line x1={0} y1={lY(li)} x2={totalW} y2={lY(li)}
-      stroke="var(--staff-line)" stroke-width="0.9"
-      vector-effect="non-scaling-stroke"/>
+  {#each [1, ...(hasGrandStaff ? [2] : [])] as staffVoice}
+    {#each [0,1,2,3,4] as li}
+      <line x1={0} y1={lY(li, staffVoice as 1 | 2)} x2={totalW} y2={lY(li, staffVoice as 1 | 2)}
+        stroke="var(--staff-line)" stroke-width="0.9"
+        vector-effect="non-scaling-stroke"/>
+    {/each}
   {/each}
 
   <!-- Clef on first measure. Bravura SMuFL font anchors clef baseline on its referenced staff line. -->
   {#if isFirst}
-    {#if staff.clef === 'treble'}
+    {#if voiceClef(1) === 'treble'}
       <!-- SMuFL U+E050: G-clef. Baseline on G4 = lY(3). -->
       <text
-        x={6} y={lY(3)}
+        x={6} y={lY(3, 1)}
         font-size={4 * LS}
         font-family="Bravura, 'Bravura Text', BravuraText, 'Times New Roman', serif"
         fill="var(--ink)"
@@ -396,7 +513,7 @@
     {:else}
       <!-- SMuFL U+E062: F-clef. Baseline on F3 = lY(1). -->
       <text
-        x={6} y={lY(1)}
+        x={6} y={lY(1, 1)}
         font-size={4 * LS}
         font-family="Bravura, 'Bravura Text', BravuraText, 'Times New Roman', serif"
         fill="var(--ink)"
@@ -404,17 +521,35 @@
       >&#xE062;</text>
     {/if}
 
+    {#if hasGrandStaff}
+      {#if voiceClef(2) === 'treble'}
+        <text
+          x={6} y={lY(3, 2)}
+          font-size={4 * LS}
+          font-family="Bravura, 'Bravura Text', BravuraText, 'Times New Roman', serif"
+          fill="var(--ink)"
+          style="user-select:none;"
+        >&#xE050;</text>
+      {:else}
+        <text
+          x={6} y={lY(1, 2)}
+          font-size={4 * LS}
+          font-family="Bravura, 'Bravura Text', BravuraText, 'Times New Roman', serif"
+          fill="var(--ink)"
+          style="user-select:none;"
+        >&#xE062;</text>
+      {/if}
+    {/if}
+
     <!-- Key signature: SMuFL U+E262 sharp / U+E260 flat. Baseline sits on the relevant staff step. -->
     {#if sheet.keySignature !== 0}
       {@const count = Math.abs(sheet.keySignature)}
       {@const isSharp = sheet.keySignature > 0}
-      {@const steps = isSharp
-        ? (staff.clef === 'treble' ? SHARP_STEPS_TREBLE : SHARP_STEPS_BASS)
-        : (staff.clef === 'treble' ? FLAT_STEPS_TREBLE  : FLAT_STEPS_BASS)}
+      {@const topSteps = keySigSteps(voiceClef(1), isSharp)}
       {#each Array(count) as _, i}
         <text
           x={CLEF_END_X + i * KS_W + KS_W * 0.5}
-          y={nY(steps[i])}
+          y={nY(topSteps[i], 1)}
           font-size={4 * LS}
           fill="var(--ink)"
           text-anchor="middle"
@@ -422,19 +557,43 @@
           style="user-select: none;"
         >{isSharp ? '\u{E262}' : '\u{E260}'}</text>
       {/each}
+      {#if hasGrandStaff}
+        {@const bottomSteps = keySigSteps(voiceClef(2), isSharp)}
+        {#each Array(count) as _, i}
+          <text
+            x={CLEF_END_X + i * KS_W + KS_W * 0.5}
+            y={nY(bottomSteps[i], 2)}
+            font-size={4 * LS}
+            fill="var(--ink)"
+            text-anchor="middle"
+            font-family="Bravura, 'Bravura Text', BravuraText, serif"
+            style="user-select: none;"
+          >{isSharp ? '\u{E262}' : '\u{E260}'}</text>
+        {/each}
+      {/if}
     {/if}
 
     <!-- Time signature: SMuFL U+E080..U+E089. Top digit on B4 (lY(2) - LS), bottom on D4 (lY(2) + LS). -->
     {@const tsNum = sheet.timeSignature[0]}
     {@const tsDen = sheet.timeSignature[1]}
-    <text x={TIME_X} y={lY(1)}
+    <text x={TIME_X} y={lY(1, 1)}
       font-size={4 * LS} fill="var(--ink)"
       font-family="Bravura, 'Bravura Text', BravuraText, serif" text-anchor="middle"
       style="user-select:none;">{String.fromCodePoint(0xE080 + tsNum)}</text>
-    <text x={TIME_X} y={lY(3)}
+    <text x={TIME_X} y={lY(3, 1)}
       font-size={4 * LS} fill="var(--ink)"
       font-family="Bravura, 'Bravura Text', BravuraText, serif" text-anchor="middle"
       style="user-select:none;">{String.fromCodePoint(0xE080 + tsDen)}</text>
+    {#if hasGrandStaff}
+      <text x={TIME_X} y={lY(1, 2)}
+        font-size={4 * LS} fill="var(--ink)"
+        font-family="Bravura, 'Bravura Text', BravuraText, serif" text-anchor="middle"
+        style="user-select:none;">{String.fromCodePoint(0xE080 + tsNum)}</text>
+      <text x={TIME_X} y={lY(3, 2)}
+        font-size={4 * LS} fill="var(--ink)"
+        font-family="Bravura, 'Bravura Text', BravuraText, serif" text-anchor="middle"
+        style="user-select:none;">{String.fromCodePoint(0xE080 + tsDen)}</text>
+    {/if}
   {/if}
 
   <!-- Measures -->
@@ -445,7 +604,7 @@
 
     <!-- Barline (not before very first measure) -->
     {#if (mi > 0 || !isFirst) && !prevMeasure?.repeatEnd && !measure.repeatStart}
-      <line x1={mLeft} y1={lY(0)} x2={mLeft} y2={lY(4)}
+      <line x1={mLeft} y1={systemTopY()} x2={mLeft} y2={systemBottomY()}
         stroke="var(--ink)" stroke-width="1.2"
         vector-effect="non-scaling-stroke"/>
     {/if}
@@ -458,10 +617,14 @@
     {#if measure.repeatStart}
       {@const rx = repeatStartX(mLeft, firstM)}
       <g aria-label="Start repeat">
-        <line x1={rx} y1={lY(0)} x2={rx} y2={lY(4)} stroke="var(--ink)" stroke-width="3" vector-effect="non-scaling-stroke"/>
-        <line x1={rx + 4} y1={lY(0)} x2={rx + 4} y2={lY(4)} stroke="var(--ink)" stroke-width="1.1" vector-effect="non-scaling-stroke"/>
-        <circle cx={rx + 8.5} cy={nY(5)} r={1.8} fill="var(--ink)"/>
-        <circle cx={rx + 8.5} cy={nY(3)} r={1.8} fill="var(--ink)"/>
+        <line x1={rx} y1={systemTopY()} x2={rx} y2={systemBottomY()} stroke="var(--ink)" stroke-width="3" vector-effect="non-scaling-stroke"/>
+        <line x1={rx + 4} y1={systemTopY()} x2={rx + 4} y2={systemBottomY()} stroke="var(--ink)" stroke-width="1.1" vector-effect="non-scaling-stroke"/>
+        <circle cx={rx + 8.5} cy={nY(5, 1)} r={1.8} fill="var(--ink)"/>
+        <circle cx={rx + 8.5} cy={nY(3, 1)} r={1.8} fill="var(--ink)"/>
+        {#if hasGrandStaff}
+          <circle cx={rx + 8.5} cy={nY(5, 2)} r={1.8} fill="var(--ink)"/>
+          <circle cx={rx + 8.5} cy={nY(3, 2)} r={1.8} fill="var(--ink)"/>
+        {/if}
       </g>
     {/if}
 
@@ -469,9 +632,9 @@
       role="button"
       tabindex="0"
       x={measureBodyX}
-      y={lY(0) - (compact ? 7 : 9)}
+      y={systemTopY() - (compact ? 7 : 9)}
       width={measureBodyW}
-      height={4 * LS + (compact ? 14 : 18)}
+      height={(systemBottomY() - systemTopY()) + (compact ? 14 : 18)}
       rx={compact ? 4 : 6}
       class="measure-hit"
       class:measure-selected={measureSelected}
@@ -489,10 +652,10 @@
     {@const beamLayout = buildBeamLayout(measure, mLeft, firstM)}
     {#each measure.notes as note, ni}
       {@const nx = noteX(measure, ni, mLeft, firstM)}
-      {@const step = noteToStaffStep(note.noteName, note.octave, staff.clef)}
-      {@const noteYv = nY(step)}
-      {@const noteVoice = (note.voice ?? 1) as 1 | 2}
-      {@const hitY = note.isRest ? nY(4) : noteYv}
+      {@const noteVoice = displayVoice(note)}
+      {@const step = noteToStaffStep(note.noteName, note.octave, voiceClef(noteVoice))}
+      {@const noteYv = nY(step, noteVoice)}
+      {@const hitY = note.isRest ? nY(4, noteVoice) : noteYv}
       {@const beamStem = beamLayout.stems.get(note.id)}
       {@const stemUp = noteVoice === 2 ? false : (beamStem?.stemUp ?? up(step))}
       {@const sel = app.selectedNoteId === note.id}
@@ -504,14 +667,18 @@
       <g
         role="button"
         tabindex="0"
-        onclick={(e) => { e.stopPropagation(); onNoteClick?.(staff.id, measure.id, note.id); }}
+        onclick={(e) => handleNoteClick(e, measure.id, note.id)}
         onkeydown={(e) => handleNoteKeydown(e, measure.id, note.id)}
-        style="cursor: pointer;"
+        onpointerdown={(e) => handleNotePointerDown(e, measure.id, note, step)}
+        onpointermove={handleNotePointerMove}
+        onpointerup={finishNoteDrag}
+        onpointercancel={cancelNoteDrag}
+        style="cursor: pointer; touch-action: none;"
         aria-label={note.isRest ? 'Rest' : `${note.noteName}${note.accidental}${note.octave}`}
         class:playing={playing && !sel}
       >
         {#if note.isRest}
-          {@const rp = restPath(note.duration, nx, step)}
+          {@const rp = restPath(note.duration, nx, noteVoice)}
           {#if rp}
             {#if note.duration === '4' || note.duration === '8' || note.duration === '16'}
               <path d={rp} fill="none" stroke={col} stroke-width="1.8" stroke-linecap="round"/>
@@ -520,12 +687,12 @@
             {/if}
           {/if}
           {#if note.dotted}
-            <circle cx={nx+NRX+7} cy={restDotY()} r={2} fill={col}/>
+            <circle cx={nx+NRX+7} cy={restDotY(noteVoice)} r={2} fill={col}/>
           {/if}
         {:else}
           <!-- Ledger lines -->
           {#each ledgerLines(step) as ls}
-            <line x1={nx - LW/2} y1={nY(ls)} x2={nx + LW/2} y2={nY(ls)}
+            <line x1={nx - LW/2} y1={nY(ls, noteVoice)} x2={nx + LW/2} y2={nY(ls, noteVoice)}
               stroke={col} stroke-width="1.4"/>
           {/each}
 
@@ -613,17 +780,22 @@
     {#if measure.repeatEnd}
       {@const rx = repeatEndX(measureRight)}
       <g aria-label="End repeat">
-        <circle cx={rx - 4.5} cy={nY(5)} r={1.8} fill="var(--ink)"/>
-        <circle cx={rx - 4.5} cy={nY(3)} r={1.8} fill="var(--ink)"/>
-        <line x1={rx} y1={lY(0)} x2={rx} y2={lY(4)} stroke="var(--ink)" stroke-width="1.1" vector-effect="non-scaling-stroke"/>
-        <line x1={rx + 4} y1={lY(0)} x2={rx + 4} y2={lY(4)} stroke="var(--ink)" stroke-width="3" vector-effect="non-scaling-stroke"/>
+        <circle cx={rx - 4.5} cy={nY(5, 1)} r={1.8} fill="var(--ink)"/>
+        <circle cx={rx - 4.5} cy={nY(3, 1)} r={1.8} fill="var(--ink)"/>
+        {#if hasGrandStaff}
+          <circle cx={rx - 4.5} cy={nY(5, 2)} r={1.8} fill="var(--ink)"/>
+          <circle cx={rx - 4.5} cy={nY(3, 2)} r={1.8} fill="var(--ink)"/>
+        {/if}
+        <line x1={rx} y1={systemTopY()} x2={rx} y2={systemBottomY()} stroke="var(--ink)" stroke-width="1.1" vector-effect="non-scaling-stroke"/>
+        <line x1={rx + 4} y1={systemTopY()} x2={rx + 4} y2={systemBottomY()} stroke="var(--ink)" stroke-width="3" vector-effect="non-scaling-stroke"/>
       </g>
     {/if}
 
     <!-- Cursor (blinking line at selected insertion point) -->
     {#if measure.id === cursorMeasureId}
       {@const cx = previewAddsMeasure() ? virtualPreviewX() : cursorX(measure, mLeft, firstM)}
-      <line x1={cx} y1={lY(0)-4} x2={cx} y2={lY(4)+4}
+      {@const cursorVoice = activeDisplayVoice()}
+      <line x1={cx} y1={lY(0, cursorVoice)-4} x2={cx} y2={lY(4, cursorVoice)+4}
         stroke="var(--accent)" stroke-width="2" opacity="0.75" class="cursor-blink"
         style="filter: drop-shadow(0 0 4px color-mix(in oklch, var(--accent) 35%, transparent));"/>
       {#if previewNote && !previewAddsMeasure()}
@@ -634,7 +806,7 @@
 
   {#if previewAddsMeasure()}
     {@const nextLeft = previewMeasureLeft()}
-    <line x1={nextLeft} y1={lY(0)} x2={nextLeft} y2={lY(4)}
+    <line x1={nextLeft} y1={systemTopY()} x2={nextLeft} y2={systemBottomY()}
       stroke="var(--ink)" stroke-width="1.2"
       vector-effect="non-scaling-stroke"/>
     {#if previewNote}
@@ -644,9 +816,9 @@
 
   <!-- Final double barline -->
   {#if !staff.measures[staff.measures.length - 1]?.repeatEnd}
-    <line x1={endX} y1={lY(0)} x2={endX} y2={lY(4)} stroke="var(--ink)" stroke-width="1.1"
+    <line x1={endX} y1={systemTopY()} x2={endX} y2={systemBottomY()} stroke="var(--ink)" stroke-width="1.1"
       vector-effect="non-scaling-stroke"/>
-    <line x1={endX+4} y1={lY(0)} x2={endX+4} y2={lY(4)} stroke="var(--ink)" stroke-width="3"
+    <line x1={endX+4} y1={systemTopY()} x2={endX+4} y2={systemBottomY()} stroke="var(--ink)" stroke-width="3"
       vector-effect="non-scaling-stroke"/>
   {/if}
 

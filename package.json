@@ -24,6 +24,7 @@
   "dependencies": {
     "@lucide/svelte": "^1.16.0",
     "jspdf": "^4.2.1",
+    "opensheetmusicdisplay": "^1.9.9",
     "tone": "^15.1.22"
   }
 }

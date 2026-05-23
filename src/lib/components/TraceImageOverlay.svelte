@@ -1,6 +1,6 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
-  import { durationToBeats, genId, getMeasureCapacity, noteToMidiInKey, type Accidental, type Clef, type Duration, type Measure, type Note, type NoteName } from '$lib/music';
+  import { durationToBeats, genId, getMeasureCapacity, noteToMidiInKey, staffStepToNote, type Accidental, type Clef, type Duration, type Measure, type Note, type NoteName } from '$lib/music';
   import { ensureAudioReady, playMidi, playSequence } from '$lib/audio';
   import StaffRenderer from '$lib/components/StaffRenderer.svelte';
   import type { ImageOmrDebug, ImageOmrDebugStaff } from '$lib/image-omr';
@@ -10,7 +10,6 @@
   import ZoomOut from '@lucide/svelte/icons/zoom-out';
   import X from '@lucide/svelte/icons/x';
 
-  const NOTE_ORDER: NoteName[] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
   const DURATIONS: Array<{ value: Duration; label: string }> = [
     { value: '1', label: 'Whole' },
     { value: '2', label: 'Half' },
@@ -33,6 +32,7 @@
   };
 
   let imgEl = $state<HTMLImageElement | null>(null);
+  let overlaySvgEl = $state<SVGSVGElement | null>(null);
   let lastLabel = $state('');
   let marks = $state<TraceMark[]>([]);
   let sourceStaffIndex = $state(0);
@@ -43,6 +43,12 @@
   let selectedMarkId = $state<string | null>(null);
   let showDebugDetails = $state(false);
   let clefOverrides = $state<Record<number, Clef>>({});
+  let suppressMarkClickId = $state<string | null>(null);
+  let traceDrag = $state<null | {
+    pointerId: number;
+    markId: string;
+    moved: boolean;
+  }>(null);
 
   function getStaffClef(staffIndex: number): Clef {
     return clefOverrides[staffIndex] ?? debug?.staves.find(s => s.index === staffIndex)?.clef ?? 'treble';
@@ -151,13 +157,6 @@
     return staff.lines[4];
   }
 
-  function stepToNote(step: number, clef: Clef): { name: NoteName; octave: number } {
-    const diatonic = (clef === 'bass' ? 18 : 30) + step;
-    const name = NOTE_ORDER[((diatonic % 7) + 7) % 7];
-    const octave = Math.floor(diatonic / 7);
-    return { name, octave };
-  }
-
   function nearestStaff(x: number, y: number): ImageOmrDebugStaff | null {
     if (!debug?.staves.length) return null;
     return debug.staves.reduce((best, staff) => {
@@ -171,11 +170,44 @@
     }, null as null | { staff: ImageOmrDebugStaff; score: number })?.staff ?? null;
   }
 
+  function overlayPointFromEvent(event: PointerEvent | MouseEvent): { x: number; y: number } | null {
+    if (!debug || !overlaySvgEl) return null;
+    const rect = overlaySvgEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: (event.clientX - rect.left) * (debug.width / rect.width),
+      y: (event.clientY - rect.top) * (debug.height / rect.height),
+    };
+  }
+
+  function setMarkFromPosition(mark: TraceMark, x: number, y: number, play = false): void {
+    const staff = nearestStaff(x, y);
+    if (!staff) return;
+
+    mark.staffIndex = staff.index;
+    mark.x = Math.max(staff.x1, Math.min(staff.x2, x));
+    if (mark.isRest) {
+      mark.y = staff.lines[2];
+      mark.label = 'R';
+      lastLabel = `Moved rest → Staff ${staff.index + 1}`;
+      return;
+    }
+
+    const step = Math.round((staffBottom(staff) - y) / (staff.spacing / 2));
+    const pitch = staffStepToNote(step, getStaffClef(staff.index));
+    mark.y = staffBottom(staff) - step * (staff.spacing / 2);
+    mark.name = pitch.name;
+    mark.octave = pitch.octave;
+    mark.label = `${pitch.name}${pitch.octave}`;
+    lastLabel = `Moved note to ${pitch.name}${pitch.octave} → Staff ${staff.index + 1}`;
+    if (play) void playTraceMark(mark);
+  }
+
   function handleClick(event: MouseEvent): void {
     if (!imgEl || !debug) return;
-    const rect = imgEl.getBoundingClientRect();
-    const x = (event.clientX - rect.left) * (debug.width / rect.width);
-    const y = (event.clientY - rect.top) * (debug.height / rect.height);
+    const point = overlayPointFromEvent(event);
+    if (!point) return;
+    const { x, y } = point;
     const staff = nearestStaff(x, y);
     if (!staff) return;
     if (staff.index !== sourceStaffIndex) {
@@ -184,7 +216,7 @@
     }
 
     const step = Math.round((staffBottom(staff) - y) / (staff.spacing / 2));
-    const pitch = stepToNote(step, getStaffClef(staff.index));
+    const pitch = staffStepToNote(step, getStaffClef(staff.index));
     const markY = traceRestMode ? staff.lines[2] : y;
 
     // Click-to-select check
@@ -259,7 +291,7 @@
     const currentStep = Math.round((staffBottom(staff) - mark.y) / (staff.spacing / 2));
     const newStep = currentStep + dir;
     mark.y = staffBottom(staff) - newStep * (staff.spacing / 2);
-    const pitch = stepToNote(newStep, staff.clef);
+    const pitch = staffStepToNote(newStep, getStaffClef(mark.staffIndex));
     mark.name = pitch.name;
     mark.octave = pitch.octave;
     mark.label = `${pitch.name}${pitch.octave}`;
@@ -283,7 +315,7 @@
       let name = note.noteName;
       let octave = note.octave;
       if (needsRecompute) {
-        const pitch = stepToNote(note.step, effectiveClef);
+        const pitch = staffStepToNote(note.step, effectiveClef);
         name = pitch.name;
         octave = pitch.octave;
       }
@@ -385,6 +417,54 @@
 
   function zoomBy(delta: number): void {
     zoom = Math.max(0.75, Math.min(3, Math.round((zoom + delta) * 100) / 100));
+  }
+
+  function handleMarkPointerDown(event: PointerEvent, mark: TraceMark): void {
+    event.stopPropagation();
+    selectedMarkId = mark.id;
+    lastLabel = `Selected ${mark.isRest ? 'Rest' : `${mark.name}${mark.octave}`} · drag to refine`;
+    const target = event.currentTarget as SVGGElement;
+    target.setPointerCapture(event.pointerId);
+    traceDrag = { pointerId: event.pointerId, markId: mark.id, moved: false };
+  }
+
+  function handleMarkPointerMove(event: PointerEvent): void {
+    const drag = traceDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const mark = marks.find(candidate => candidate.id === drag.markId);
+    if (!mark) return;
+    const point = overlayPointFromEvent(event);
+    if (!point) return;
+    event.preventDefault();
+    setMarkFromPosition(mark, point.x, point.y, false);
+    traceDrag = { ...drag, moved: true };
+  }
+
+  function finishMarkDrag(event: PointerEvent): void {
+    const drag = traceDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const mark = marks.find(candidate => candidate.id === drag.markId);
+    const target = event.currentTarget as SVGGElement;
+    if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
+    traceDrag = null;
+    if (drag.moved) suppressMarkClickId = drag.markId;
+    if (drag.moved && mark && !mark.isRest) void playTraceMark(mark);
+  }
+
+  function handleMarkClick(event: MouseEvent, mark: TraceMark): void {
+    event.stopPropagation();
+    if (suppressMarkClickId) {
+      const suppress = suppressMarkClickId;
+      suppressMarkClickId = null;
+      if (suppress === mark.id) return;
+    }
+    selectMark(mark);
+  }
+
+  function selectMark(mark: TraceMark): void {
+    selectedMarkId = mark.id;
+    lastLabel = `Selected ${mark.isRest ? 'Rest' : `${mark.name}${mark.octave}`} · drag to refine`;
+    if (!mark.isRest) void playTraceMark(mark);
   }
 
   async function playTracePreview(): Promise<void> {
@@ -549,6 +629,11 @@
 
         <!-- Status -->
         <span class="tbar-status">{lastLabel || `→ ${activeStaffLabel}`}</span>
+        {#if selectedMark}
+          <span class="tbar-counts">
+            {selectedMark.isRest ? 'Rest' : `${selectedMark.label}${selectedMark.dotted ? '.' : ''}`} · drag to move
+          </span>
+        {/if}
 
         <div class="tbar-divider"></div>
 
@@ -638,7 +723,7 @@
             </div>
           {/if}
 
-          <svg viewBox={`0 0 ${debug.width} ${debug.height}`} preserveAspectRatio="xMidYMin meet">
+          <svg bind:this={overlaySvgEl} viewBox={`0 0 ${debug.width} ${debug.height}`} preserveAspectRatio="xMidYMin meet">
             {#each debug.staves as staff}
               <!-- Extra dashed reference line above -->
               <line
@@ -661,7 +746,22 @@
               />
             {/each}
             {#each marks as mark}
-              <g>
+              <g
+                class="trace-mark"
+                role="button"
+                tabindex="0"
+                onclick={(event) => handleMarkClick(event, mark)}
+                onkeydown={(event) => {
+                  if (event.key !== 'Enter' && event.key !== ' ') return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  selectMark(mark);
+                }}
+                onpointerdown={(event) => handleMarkPointerDown(event, mark)}
+                onpointermove={handleMarkPointerMove}
+                onpointerup={finishMarkDrag}
+                onpointercancel={finishMarkDrag}
+              >
                 {#if mark.isRest}
                   <rect x={mark.x - 7} y={mark.y - 6} width="14" height="12" class="trace-rest" class:selected={mark.id === selectedMarkId} />
                 {:else}
@@ -953,7 +1053,7 @@
   .trace-stage svg {
     position: absolute;
     inset: 0;
-    pointer-events: none;
+    pointer-events: auto;
   }
 
   .trace-stage svg,
@@ -994,6 +1094,15 @@
 
   .trace-stage .staff-extra.staff-active {
     stroke: rgb(245 65 65 / 0.45);
+  }
+
+  .trace-stage .trace-mark {
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .trace-stage .trace-mark:active {
+    cursor: grabbing;
   }
 
   .trace-stage .trace-note {

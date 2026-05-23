@@ -48,6 +48,12 @@
     <button class:active={app.playbackMode === 'all'} onclick={() => { app.playbackMode = 'all'; }} title="Play all staves">All</button>
   </div>
 
+  <div class="play-scope" aria-label="Playback voice">
+    <button class:active={app.playbackVoiceMode === 'all'} onclick={() => { app.playbackVoiceMode = 'all'; }} title="Play all voices">Both</button>
+    <button class:active={app.playbackVoiceMode === 1} onclick={() => { app.playbackVoiceMode = 1; }} title="Play only Voice 1">V1</button>
+    <button class:active={app.playbackVoiceMode === 2} onclick={() => { app.playbackVoiceMode = 2; }} title="Play only Voice 2">V2</button>
+  </div>
+
   <div class="inline-flex items-center text-[11px] text-[var(--ink-3)] font-['JetBrains_Mono',monospace] bg-[color-mix(in_oklch,_var(--surface-2)_72%,_transparent)] border border-[color-mix(in_oklch,_var(--line)_76%,_transparent)] rounded-full px-[10px] py-[3px] whitespace-nowrap max-[620px]:hidden">
     {playbackCount} staff{playbackCount === 1 ? '' : 's'}
   </div>
