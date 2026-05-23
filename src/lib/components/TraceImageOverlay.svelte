@@ -597,6 +597,7 @@
       <div
         class="trace-canvas"
         onclick={handleClick}
+        ondragstart={(event) => event.preventDefault()}
         onkeydown={(event) => { if (event.key === 'Escape') app.closeTraceImage(); }}
         role="button"
         tabindex="0"
@@ -937,6 +938,8 @@
   .trace-stage {
     position: relative;
     min-width: 100%;
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   .trace-stage img,
@@ -944,12 +947,22 @@
     display: block;
     width: 100%;
     height: auto;
+    -webkit-user-drag: none;
   }
 
   .trace-stage svg {
     position: absolute;
     inset: 0;
     pointer-events: none;
+  }
+
+  .trace-stage svg,
+  .trace-stage svg *,
+  .note-popup,
+  .note-popup * {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-user-drag: none;
   }
 
   /* Staff lines — scoped to trace-stage to avoid bleeding into note icons */
