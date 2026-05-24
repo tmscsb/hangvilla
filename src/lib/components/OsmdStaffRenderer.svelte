@@ -3,12 +3,16 @@
   import { app } from '$lib/state.svelte';
   import { buildStaffMusicXml } from '$lib/musicxml';
   import {
+    createEmptyMeasure,
     durationToBeats,
     getMeasureCapacity,
+    measureUsedBeatsForVoice,
+    midiToNoteInKey,
     noteToStaffStep,
     noteToMidiInKey,
     staffStepToNote,
     type Duration,
+    type Measure,
     type Note,
     type Sheet,
     type Staff,
@@ -37,8 +41,10 @@
 
   type MeasureOverlay = {
     id: string;
+    measureId: string;
     measureIndex: number;
     rect: DomRectBox;
+    virtual: boolean;
   };
 
   type NoteOverlay = {
@@ -56,6 +62,12 @@
     onset: number;
     notes: Note[];
     padding?: boolean;
+  };
+
+  type RenderMeasure = {
+    measure: Measure;
+    sourceMeasureId: string;
+    virtual: boolean;
   };
 
   type NoteDragState = {
@@ -88,6 +100,14 @@
   let noteOverlays = $state<NoteOverlay[]>([]);
   let noteDrag = $state<NoteDragState | null>(null);
   let suppressClickNoteId = $state<string | null>(null);
+  let hoverMeasure = $state<MeasureOverlay | null>(null);
+  let renderedMeasures: RenderMeasure[] = [];
+  const previewNote = $derived.by(() => {
+    if (app.activeStaffId !== staff.id && !hoverMeasure) return null;
+    if (app.isRest) return { rest: true as const, note: null };
+    if (app.hoveredMidi === null) return null;
+    return { rest: false as const, note: midiToNoteInKey(app.hoveredMidi, sheet.keySignature) };
+  });
 
   let osmd: any = null;
   let resizeObserver: ResizeObserver | null = null;
@@ -111,6 +131,10 @@
     timeSignature: sheet.timeSignature,
     tempo: sheet.tempo,
     staff,
+    activeStaffId: app.activeStaffId,
+    selectedDuration: app.selectedDuration,
+    selectedVoice: app.selectedVoice,
+    isDotted: app.isDotted,
   }));
 
   $effect(() => {
@@ -149,7 +173,9 @@
 
     try {
       const { OpenSheetMusicDisplay } = await import('opensheetmusicdisplay');
-      const renderData = buildStaffMusicXml(sheet, staff);
+      renderedMeasures = buildRenderMeasures(staff);
+      const renderStaff = { ...staff, measures: renderedMeasures.map((entry) => entry.measure) };
+      const renderData = buildStaffMusicXml(sheet, renderStaff);
 
       if (!osmd) {
         osmd = new OpenSheetMusicDisplay(hostEl, {
@@ -182,7 +208,7 @@
         svgEl.classList.add('osmd-svg');
       }
 
-      updateOverlayLayout(renderData.measureIds);
+      updateOverlayLayout(renderedMeasures);
       loading = false;
     } catch (error) {
       if (currentVersion !== renderVersion) return;
@@ -193,7 +219,7 @@
     }
   }
 
-  function updateOverlayLayout(measureIds = staff.measures.map((measure) => measure.id)): void {
+  function updateOverlayLayout(renderEntries = renderedMeasures.length ? renderedMeasures : buildRenderMeasures(staff)): void {
     if (!wrapperEl || !hostEl || !osmd?.GraphicSheet) return;
 
     const svgEl = hostEl.querySelector('svg');
@@ -210,12 +236,13 @@
     const nextMeasures: MeasureOverlay[] = [];
     const nextNotes: NoteOverlay[] = [];
 
-    for (let measureIndex = 0; measureIndex < measureIds.length; measureIndex++) {
+    for (let measureIndex = 0; measureIndex < renderEntries.length; measureIndex++) {
       const graphicalMeasure = measureList[measureIndex]?.[0];
-      const measureId = measureIds[measureIndex];
-      if (!graphicalMeasure || !measureId) continue;
+      const renderEntry = renderEntries[measureIndex];
+      if (!graphicalMeasure || !renderEntry) continue;
+      const measureEl = svgEl.querySelector(`.vf-measure[id="${measureIndex + 1}"]`);
 
-      const measureRect = toDomRect(
+      const graphicMeasureRect = toDomRect(
         graphicalMeasure.PositionAndShape?.BoundingRectangle,
         wrapperRect,
         svgRect,
@@ -223,12 +250,19 @@
         scaleX,
         scaleY,
       );
+      const domMeasureRect = measureEl ? domNodeToOverlayRect(measureEl, wrapperRect) : null;
+      const measureRect = domMeasureRect ?? graphicMeasureRect;
       if (measureRect) {
-        nextMeasures.push({ id: measureId, measureIndex, rect: expandRect(measureRect, 4, 8, 6) });
+        nextMeasures.push({
+          id: `${renderEntry.sourceMeasureId}:${measureIndex}`,
+          measureId: renderEntry.sourceMeasureId,
+          measureIndex,
+          rect: expandRect(measureRect, 4, 8, 6),
+          virtual: renderEntry.virtual,
+        });
       }
 
-      const sourceMeasure = staff.measures[measureIndex];
-      const measureEl = svgEl.querySelector(`.vf-measure[id="${measureIndex + 1}"]`);
+      const sourceMeasure = renderEntry.measure;
       const renderedGroups = measureEl ? Array.from(measureEl.querySelectorAll<SVGGElement>('.vf-stavenote')) : [];
       const displayGroups = sourceMeasure ? buildRenderedMeasureGroups(sourceMeasure) : [];
 
@@ -246,7 +280,7 @@
           if (!rect) continue;
           nextNotes.push({
             id: onlyNote.id,
-            measureId,
+            measureId: renderEntry.sourceMeasureId,
             measureIndex,
             voice: group.voice,
             isRest: onlyNote.isRest,
@@ -272,7 +306,7 @@
             if (!note || !notehead) continue;
             nextNotes.push({
               id: note.id,
-              measureId,
+              measureId: renderEntry.sourceMeasureId,
               measureIndex,
               voice: group.voice,
               isRest: note.isRest,
@@ -288,7 +322,7 @@
         for (const note of group.notes) {
           nextNotes.push({
             id: note.id,
-            measureId,
+            measureId: renderEntry.sourceMeasureId,
             measureIndex,
             voice: group.voice,
             isRest: note.isRest,
@@ -357,8 +391,96 @@
     return staff.clef;
   }
 
-  function handleMeasureSelect(measureId: string): void {
-    onMeasureClick?.(staff.id, measureId);
+  function shouldRenderTrailingMeasure(targetStaff = staff): boolean {
+    if (app.activeStaffId !== targetStaff.id) return false;
+    if (app.selectedNoteId || app.selectedMeasureExplicit) return false;
+    const lastMeasure = targetStaff.measures[targetStaff.measures.length - 1];
+    if (!lastMeasure) return false;
+    const used = measureUsedBeatsForVoice(lastMeasure.notes, app.selectedVoice);
+    const need = durationToBeats(app.selectedDuration, app.isDotted);
+    return used > 0 && used + need > getMeasureCapacity(sheet.timeSignature) + 0.001;
+  }
+
+  function buildRenderMeasures(targetStaff: Staff): RenderMeasure[] {
+    const entries = targetStaff.measures.map((measure) => ({
+      measure,
+      sourceMeasureId: measure.id,
+      virtual: false,
+    }));
+    const lastMeasure = targetStaff.measures[targetStaff.measures.length - 1];
+    if (lastMeasure && shouldRenderTrailingMeasure(targetStaff)) {
+      entries.push({
+        measure: createEmptyMeasure(),
+        sourceMeasureId: lastMeasure.id,
+        virtual: true,
+      });
+    }
+    return entries;
+  }
+
+  function midiForMeasureClick(clientY: number, overlay: MeasureOverlay): number | null {
+    if (!wrapperEl) return null;
+
+    const localY = clientY - wrapperEl.getBoundingClientRect().top;
+    const lineInset = Math.min(12, Math.max(6, overlay.rect.height * 0.14));
+    const topLineY = overlay.rect.top + lineInset;
+    const bottomLineY = overlay.rect.top + overlay.rect.height - lineInset;
+    const halfStepPx = Math.max(4, (bottomLineY - topLineY) / 8);
+    const step = Math.round((bottomLineY - localY) / halfStepPx);
+    const pitch = staffStepToNote(step, effectiveClef(overlay.measureIndex));
+    return noteToMidiInKey(pitch.name, '', pitch.octave, sheet.keySignature);
+  }
+
+  function handleMeasureSelect(event: MouseEvent, overlay: MeasureOverlay): void {
+    event.stopPropagation();
+    if (!app.recordMode) {
+      onMeasureClick?.(staff.id, overlay.measureId);
+      return;
+    }
+
+    app.selectMeasure(staff.id, overlay.measureId);
+    if (app.isRest) {
+      app.addRest(staff.id);
+      return;
+    }
+
+    const midi = midiForMeasureClick(event.clientY, overlay);
+    if (midi === null) return;
+    app.recordNoteByMidi(staff.id, midi, performance.now(), { replaceSelection: false });
+    playMidi(midi, 0.45);
+  }
+
+  function displayAccidental(note: { name: string; accidental: '#' | 'b' | '' | 'n'; octave: number }): '#' | 'b' | '' | 'n' {
+    const writtenPitch = noteToMidiInKey(note.name as Note['noteName'], note.accidental, note.octave, sheet.keySignature);
+    const keyPitch = noteToMidiInKey(note.name as Note['noteName'], '', note.octave, sheet.keySignature);
+    if (writtenPitch === keyPitch) return '';
+    return note.accidental;
+  }
+
+  function accText(acc: string): string {
+    return acc === '#' ? '♯' : acc === 'b' ? '♭' : acc === 'n' ? '♮' : '';
+  }
+
+  function ledgerLines(step: number): number[] {
+    const lines: number[] = [];
+    for (let s = 10; s <= step; s += 2) lines.push(s);
+    for (let s = -2; s >= step; s -= 2) lines.push(s);
+    return lines;
+  }
+
+  function measureLineMetrics(rect: DomRectBox): { bottomLineY: number; halfStepPx: number } {
+    const lineInset = Math.min(12, Math.max(6, rect.height * 0.14));
+    const topLineY = rect.top + lineInset;
+    const bottomLineY = rect.top + rect.height - lineInset;
+    return {
+      bottomLineY,
+      halfStepPx: Math.max(4, (bottomLineY - topLineY) / 8),
+    };
+  }
+
+  function noteYForStep(rect: DomRectBox, step: number): number {
+    const metrics = measureLineMetrics(rect);
+    return metrics.bottomLineY - step * metrics.halfStepPx;
   }
 
   function handleNoteClick(event: MouseEvent, overlay: NoteOverlay): void {
@@ -469,11 +591,32 @@
   }
 
   function measureOverlayClass(overlay: MeasureOverlay): string {
-    const selected = app.activeStaffId === staff.id && app.selectedMeasureExplicit && app.selectedMeasureId === overlay.id && !app.selectedNoteId;
+    const insertionMeasureId = app.activeMeasureId && staff.measures.some((measure) => measure.id === app.activeMeasureId)
+      ? app.activeMeasureId
+      : staff.measures[staff.measures.length - 1]?.id;
+    const usesTrailing = shouldRenderTrailingMeasure(staff);
+    const selected =
+      (
+        !overlay.virtual
+        &&
+        app.activeStaffId === staff.id
+        && app.selectedMeasureExplicit
+        && app.selectedMeasureId === overlay.measureId
+        && !app.selectedNoteId
+      )
+      || (app.recordMode && hoverMeasure?.id === overlay.id)
+      || (
+        app.recordMode
+        && app.activeStaffId === staff.id
+        && !app.selectedNoteId
+        && insertionMeasureId === overlay.measureId
+        && overlay.virtual === usesTrailing
+      );
     return ['osmd-measure-hit', selected ? 'selected' : ''].filter(Boolean).join(' ');
   }
 
   function currentCursorOverlay(): NoteOverlay | MeasureOverlay | null {
+    if (app.recordMode && hoverMeasure) return hoverMeasure;
     if (app.activeStaffId !== staff.id) return null;
     if (app.selectedNoteId) {
       return noteOverlays.find((overlay) => overlay.id === app.selectedNoteId) ?? null;
@@ -483,7 +626,10 @@
       ? app.activeMeasureId
       : staff.measures[staff.measures.length - 1]?.id;
     if (!measureId) return null;
-    return measureOverlays.find((overlay) => overlay.id === measureId) ?? null;
+    const useTrailing = shouldRenderTrailingMeasure(staff);
+    return measureOverlays.find((overlay) => overlay.measureId === measureId && overlay.virtual === useTrailing)
+      ?? measureOverlays.find((overlay) => overlay.measureId === measureId)
+      ?? null;
   }
 
   function currentPlaybackCursor(): { x: number; top: number; height: number } | null {
@@ -520,6 +666,52 @@
   function noteheadRectForGroup(group: Element, wrapperRect: DOMRect): DomRectBox | null {
     const notehead = group.querySelector<SVGGElement>('.vf-notehead');
     return notehead ? domNodeToOverlayRect(notehead, wrapperRect) : null;
+  }
+
+  function currentPreviewAnchor(): { x: number; measureRect: DomRectBox; measureIndex: number } | null {
+    if (app.recordMode && hoverMeasure) {
+      const x = hoverMeasure.virtual ? measureCursorBounds(hoverMeasure).startX : hoverMeasure.rect.centerX;
+      return { x, measureRect: hoverMeasure.rect, measureIndex: hoverMeasure.measureIndex };
+    }
+    if (app.activeStaffId !== staff.id) return null;
+    if (app.selectedNoteId) {
+      const noteOverlay = noteOverlays.find((overlay) => overlay.id === app.selectedNoteId);
+      if (!noteOverlay) return null;
+      const measureOverlay = measureOverlays.find((overlay) => overlay.measureId === noteOverlay.measureId && !overlay.virtual);
+      if (!measureOverlay) return null;
+      return { x: noteOverlay.timingX, measureRect: measureOverlay.rect, measureIndex: noteOverlay.measureIndex };
+    }
+
+    const measureId = app.activeMeasureId && staff.measures.some((measure) => measure.id === app.activeMeasureId)
+      ? app.activeMeasureId
+      : staff.measures[staff.measures.length - 1]?.id;
+    if (!measureId) return null;
+    const useTrailing = shouldRenderTrailingMeasure(staff);
+    const measureOverlay = measureOverlays.find((overlay) => overlay.measureId === measureId && overlay.virtual === useTrailing)
+      ?? measureOverlays.find((overlay) => overlay.measureId === measureId);
+    if (!measureOverlay) return null;
+    const x = measureOverlay.virtual ? measureCursorBounds(measureOverlay).startX : measureOverlay.rect.centerX;
+    return { x, measureRect: measureOverlay.rect, measureIndex: measureOverlay.measureIndex };
+  }
+
+  function measureCursorBounds(measure: MeasureOverlay): { startX: number; endX: number } {
+    const horizontalPadding = Math.min(16, Math.max(10, measure.rect.width * 0.08));
+    return {
+      startX: measure.rect.left + horizontalPadding,
+      endX: measure.rect.left + measure.rect.width - horizontalPadding,
+    };
+  }
+
+  function handleMeasureHover(event: PointerEvent, overlay: MeasureOverlay): void {
+    if (!app.recordMode) return;
+    hoverMeasure = overlay;
+    const midi = midiForMeasureClick(event.clientY, overlay);
+    if (midi !== null) app.hoveredMidi = midi;
+  }
+
+  function clearMeasureHover(overlay: MeasureOverlay): void {
+    if (hoverMeasure?.id === overlay.id) hoverMeasure = null;
+    if (app.recordMode) app.hoveredMidi = null;
   }
 
   function buildRenderedMeasureGroups(measure: { notes: Note[] }): RenderedMeasureGroup[] {
@@ -588,15 +780,68 @@
 
     {#if !loading}
       <div class="osmd-overlay">
+        {#if previewNote && currentPreviewAnchor()}
+          {@const anchor = currentPreviewAnchor()!}
+          <svg class="osmd-preview-overlay" aria-hidden="true">
+            {#if previewNote.rest}
+              {@const restY = anchor.measureRect.centerY}
+              <rect x={anchor.x - 7} y={restY - 4} width="14" height="8" rx="1.5" fill="var(--accent)" opacity="0.45" />
+              {#if app.isDotted}
+                <circle cx={anchor.x + 11} cy={restY - 1} r="2" fill="var(--accent)" opacity="0.5" />
+              {/if}
+            {:else if previewNote.note}
+              {@const step = noteToStaffStep(previewNote.note.name, previewNote.note.octave, effectiveClef(anchor.measureIndex))}
+              {@const py = noteYForStep(anchor.measureRect, step)}
+              {@const stemUp = step < 4}
+              {@const previewAcc = displayAccidental(previewNote.note)}
+              {#each ledgerLines(step) as lineStep}
+                <line
+                  x1={anchor.x - 8}
+                  y1={noteYForStep(anchor.measureRect, lineStep)}
+                  x2={anchor.x + 8}
+                  y2={noteYForStep(anchor.measureRect, lineStep)}
+                  stroke="var(--accent)"
+                  stroke-width="1.35"
+                  opacity="0.5"
+                />
+              {/each}
+              {#if previewAcc}
+                <text x={anchor.x - 14} y={py + 3} fill="var(--accent)" font-size="11" text-anchor="middle" font-family="'Times New Roman', serif" opacity="0.55">{accText(previewAcc)}</text>
+              {/if}
+              <ellipse
+                cx={anchor.x}
+                cy={py}
+                rx="6.1"
+                ry="3.35"
+                transform={`rotate(-20,${anchor.x},${py})`}
+                fill={app.selectedDuration === '1' || app.selectedDuration === '2' ? 'var(--surface)' : 'var(--accent)'}
+                stroke="var(--accent)"
+                stroke-width="1.35"
+                opacity="0.5"
+              />
+              {#if app.selectedDuration !== '1'}
+                {@const stemX = stemUp ? anchor.x + 5 : anchor.x - 5}
+                <line x1={stemX} y1={py} x2={stemX} y2={stemUp ? py - 30 : py + 30} stroke="var(--accent)" stroke-width="1.25" opacity="0.5" />
+              {/if}
+              {#if app.isDotted}
+                <circle cx={anchor.x + 11} cy={py - 1.5} r="2" fill="var(--accent)" opacity="0.5" />
+              {/if}
+            {/if}
+          </svg>
+        {/if}
+
         {#each measureOverlays as overlay (overlay.id)}
           <button
             class={measureOverlayClass(overlay)}
-            style={`left:${overlay.rect.left}px;top:${overlay.rect.top}px;width:${overlay.rect.width}px;height:${overlay.rect.height}px;`}
-            title="Select measure"
-            aria-label={`Select measure ${overlay.measureIndex + 1}`}
-            onclick={() => handleMeasureSelect(overlay.id)}
-          ></button>
-        {/each}
+          style={`left:${overlay.rect.left}px;top:${overlay.rect.top}px;width:${overlay.rect.width}px;height:${overlay.rect.height}px;`}
+          title="Select measure"
+          aria-label={`Select measure ${overlay.measureIndex + 1}`}
+          onclick={(event) => handleMeasureSelect(event, overlay)}
+          onpointerenter={(event) => handleMeasureHover(event, overlay)}
+          onpointermove={(event) => handleMeasureHover(event, overlay)}
+          onpointerleave={() => clearMeasureHover(overlay)}
+        ></button>
+      {/each}
 
         {#each noteOverlays as overlay (overlay.id)}
           <button
@@ -619,11 +864,11 @@
             class="osmd-cursor playing"
             style={`left:${cursor.x}px;top:${cursor.top}px;height:${cursor.height}px;`}
           ></div>
-        {:else if currentCursorOverlay()}
-          {@const cursor = currentCursorOverlay()!}
+        {:else if currentPreviewAnchor()}
+          {@const cursor = currentPreviewAnchor()!}
           <div
             class="osmd-cursor"
-            style={`left:${cursor.rect.centerX}px;top:${cursor.rect.top + 6}px;height:${Math.max(20, cursor.rect.height - 12)}px;`}
+            style={`left:${cursor.x}px;top:${cursor.measureRect.top + 6}px;height:${Math.max(20, cursor.measureRect.height - 12)}px;`}
           ></div>
         {/if}
       </div>
@@ -710,5 +955,14 @@
   .osmd-cursor.playing {
     background: color-mix(in oklch, oklch(78% 0.14 78) 72%, white);
     opacity: 0.95;
+  }
+
+  .osmd-preview-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
   }
 </style>

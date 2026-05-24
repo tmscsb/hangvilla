@@ -52,6 +52,7 @@ const BEAT_EPS = 1e-6;
 export interface MusicXmlOptions {
   title?: string;
   composer?: string;
+  includeTempoMarking?: boolean;
 }
 
 export interface StaffRenderMusicXml {
@@ -76,7 +77,7 @@ export function buildStaffMusicXml(sheet: Sheet, staff: Staff): StaffRenderMusic
     xml: buildMusicXmlDocument(
       sheet,
       [{ id: 'P1', name: sheet.title || 'Staff', staves: [staff] }],
-      {},
+      { includeTempoMarking: false },
       noteIdsByVoice,
     ),
     noteIdsByVoice,
@@ -90,7 +91,7 @@ export function buildStavesMusicXml(sheet: Sheet, staves: Staff[]): StaffRenderM
     xml: buildMusicXmlDocument(
       sheet,
       [{ id: 'P1', name: sheet.title || 'Linked staves', staves }],
-      {},
+      { includeTempoMarking: false },
       noteIdsByVoice,
     ),
     noteIdsByVoice,
@@ -315,7 +316,7 @@ function buildMusicXmlDocument(
   xml.push('  </part-list>');
 
   parts.forEach((part, partIndex) => {
-    xml.push(...buildPartXml(sheet, part, partIndex, renderedNoteIds));
+    xml.push(...buildPartXml(sheet, part, partIndex, options, renderedNoteIds));
   });
 
   xml.push('</score-partwise>');
@@ -326,6 +327,7 @@ function buildPartXml(
   sheet: Sheet,
   part: MusicXmlPart,
   partIndex: number,
+  options: MusicXmlOptions,
   renderedNoteIds?: Record<1 | 2, string[]>,
 ): string[] {
   const measureCount = Math.max(...part.staves.map((staff) => staff.measures.length), 1);
@@ -343,7 +345,7 @@ function buildPartXml(
       out.push('      </attributes>');
     }
 
-    if (measureIndex === 0) {
+    if (measureIndex === 0 && options.includeTempoMarking !== false) {
       out.push(
         '      <direction placement="above">',
         '        <direction-type>',

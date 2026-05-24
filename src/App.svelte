@@ -28,6 +28,8 @@
   import Link2Off from '@lucide/svelte/icons/link-2-off';
   import Merge from '@lucide/svelte/icons/merge';
   import FileUp from '@lucide/svelte/icons/file-up';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronUp from '@lucide/svelte/icons/chevron-up';
 
   const urlParam = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('s') : null;
   const urlSheet = loadSheetFromUrl();
@@ -54,11 +56,19 @@
   const isMobile = $derived(screenSize === 'mobile');
   let pianoRange = $state<'low' | 'mid' | 'full'>('full');
   let pianoHeight = $state(150);
+  let pianoHidden = $state(
+    typeof localStorage !== 'undefined' && localStorage.getItem('hangvilla-piano-hidden') === '1'
+  );
 
   $effect(() => {
     function onResize() { viewportW = window.innerWidth; }
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
+  });
+
+  $effect(() => {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem('hangvilla-piano-hidden', pianoHidden ? '1' : '0');
   });
 
   $effect(() => {
@@ -573,6 +583,20 @@
         <NotePreview embedded />
         <div class="flex-1 min-w-0"></div>
         <button
+          class="piano-visibility-btn"
+          onclick={() => { pianoHidden = !pianoHidden; }}
+          aria-pressed={pianoHidden}
+          title={pianoHidden ? 'Show piano keyboard' : 'Hide piano keyboard'}
+        >
+          {#if pianoHidden}
+            <ChevronUp size={15} strokeWidth={1.9} />
+            <span>Show keys</span>
+          {:else}
+            <ChevronDown size={15} strokeWidth={1.9} />
+            <span>Hide keys</span>
+          {/if}
+        </button>
+        <button
           class="btn record-toggle max-[699px]:hidden"
           class:active={app.recordMode}
           onclick={() => { app.setRecordMode(!app.recordMode); }}
@@ -582,11 +606,13 @@
           {app.recordMode ? 'Record' : 'Play'}
         </button>
       </div>
-      <div class="relative z-[3] h-0 pointer-events-none bg-transparent"></div>
-      <div class="pb-1">
-        <PianoKeyboard onKeyPress={handleKeyPress} range={pianoRange} height={isMobile ? null : pianoHeight} />
-      </div>
-      <div class="h-1 border-t border-[var(--line)] bg-[var(--surface-2)]"></div>
+      {#if !pianoHidden}
+        <div class="relative z-[3] h-0 pointer-events-none bg-transparent"></div>
+        <div class="pb-1">
+          <PianoKeyboard onKeyPress={handleKeyPress} range={pianoRange} height={isMobile ? null : pianoHeight} />
+        </div>
+        <div class="h-1 border-t border-[var(--line)] bg-[var(--surface-2)]"></div>
+      {/if}
     </section>
   </div>
 </div>
@@ -664,8 +690,11 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 34px;
-    margin: 0;
+    min-height: 42px;
+    margin: 6px 0 10px;
+    padding: 0 10px;
+    border-radius: 10px;
+    background: linear-gradient(180deg, color-mix(in oklch, var(--surface) 78%, white), color-mix(in oklch, var(--surface) 92%, var(--bg)));
   }
 
   .staff-connector::before {
@@ -678,10 +707,11 @@
   }
 
   .staff-connector.conn-linked {
-    min-height: 20px;
+    min-height: 36px;
     justify-content: flex-start;
-    padding-left: 11px;
+    padding: 8px 12px;
     border-left: 3px solid color-mix(in oklch, var(--accent) 76%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--accent) 10%, transparent);
   }
 
   .staff-connector.conn-linked::before {
@@ -821,6 +851,28 @@
     background: var(--accent);
     opacity: 1;
     box-shadow: none;
+  }
+
+  .piano-visibility-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 11px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: color-mix(in oklch, var(--surface-2) 50%, transparent);
+    color: var(--ink-3);
+    cursor: pointer;
+    font: 600 11px/1 "JetBrains Mono", ui-monospace, monospace;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .piano-visibility-btn:hover {
+    border-color: color-mix(in oklch, var(--accent) 34%, var(--line));
+    color: var(--accent);
   }
 
   .range-seg {
