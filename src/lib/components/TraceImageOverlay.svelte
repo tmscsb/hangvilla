@@ -986,6 +986,10 @@
     flex-wrap: wrap;
   }
 
+  .tbar-row:first-child {
+    padding-right: 46px;
+  }
+
   .tbar-row--debug {
     border-top: 1px solid color-mix(in oklch, var(--line) 50%, transparent);
     min-height: 32px;

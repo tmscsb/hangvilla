@@ -66,6 +66,38 @@ function syntheticTwoStaffPage(): { mask: Uint8Array; width: number; height: num
   return { mask, width, height };
 }
 
+function syntheticEarlyFirstNote(): { mask: Uint8Array; width: number; height: number } {
+  const width = 360;
+  const height = 130;
+  const mask = new Uint8Array(width * height);
+  const spacing = 12;
+  const x1 = 24;
+  const x2 = 340;
+  const bottom = 82;
+  for (let x = x1; x <= x2; x++) {
+    for (let line = 0; line < 5; line++) set(mask, width, height, x, bottom - (4 - line) * spacing);
+  }
+  const noteX = x1 + spacing * 6.7;
+  ellipse(mask, width, height, noteX, bottom - spacing / 2, 7, 4.5);
+  for (let y = bottom - spacing / 2 - 28; y <= bottom - spacing / 2; y++) set(mask, width, height, noteX + 7, y);
+  return { mask, width, height };
+}
+
+function syntheticStaffWithLyricLoops(): { mask: Uint8Array; width: number; height: number } {
+  const width = 420;
+  const height = 180;
+  const mask = new Uint8Array(width * height);
+  const spacing = 12;
+  const bottom = 82;
+  for (let x = 20; x <= 400; x++) {
+    for (let line = 0; line < 5; line++) set(mask, width, height, x, bottom - (4 - line) * spacing);
+  }
+  ellipse(mask, width, height, 140, bottom - spacing, 7, 4.5);
+  for (let y = bottom - spacing - 28; y <= bottom - spacing; y++) set(mask, width, height, 147, y);
+  for (const x of [230, 280, 330]) hollowEllipse(mask, width, height, x, bottom + spacing * 3.5, 7, 5);
+  return { mask, width, height };
+}
+
 describe('image OMR curved staff pipeline', () => {
   test('tracks local staff curvature', () => {
     const fixture = syntheticCurvedStaff();
@@ -89,7 +121,24 @@ describe('image OMR curved staff pipeline', () => {
   test('finds a hollow oval notehead without requiring a stem', () => {
     const fixture = syntheticCurvedStaff();
     const result = recognizeBinaryMask(fixture.mask, fixture.width, fixture.height);
-    expect(result.debug.notes.filter(note => note.step === 4).map(note => note.duration)).toContain('1');
+    const note = result.debug.notes.find(candidate => Math.abs(candidate.x - 360) < 12);
+    expect(note?.duration).toBe('1');
+  });
+
+  test('finds a stemless hollow notehead centered on a staff line', () => {
+    const width = 420;
+    const height = 140;
+    const mask = new Uint8Array(width * height);
+    const spacing = 12;
+    const bottom = 86;
+    for (let x = 20; x <= 400; x++) {
+      for (let line = 0; line < 5; line++) set(mask, width, height, x, bottom - (4 - line) * spacing);
+    }
+    hollowEllipse(mask, width, height, 320, bottom - spacing * 2, 8, 5);
+
+    const result = recognizeBinaryMask(mask, width, height);
+    const note = result.debug.notes.find(candidate => Math.abs(candidate.x - 320) < 12);
+    expect(note?.duration).toBe('1');
   });
 
   test('preserves adjacent pitch steps in a chord', () => {
@@ -122,5 +171,27 @@ describe('image OMR curved staff pipeline', () => {
         expect(Math.abs(lower.paths![2][point].y - lower.paths![2][point - 1].y)).toBeLessThan(4);
       }
     }
+  });
+
+  test('finds first note immediately after clef and time signature area', () => {
+    const fixture = syntheticEarlyFirstNote();
+    const result = recognizeBinaryMask(fixture.mask, fixture.width, fixture.height);
+    expect(result.debug.notes.length).toBeGreaterThan(0);
+  });
+
+  test('provides every heuristic debug overlay', () => {
+    const fixture = syntheticCurvedStaff();
+    const stages = recognizeBinaryMask(fixture.mask, fixture.width, fixture.height).debug.omrStages;
+    expect(stages?.staffPred).not.toBeNull();
+    expect(stages?.symbolPred).not.toBeNull();
+    expect(stages?.noteheadPred).not.toBeNull();
+    expect(stages?.stemsRestsPred).not.toBeNull();
+    expect(stages?.clefsKeysPred).not.toBeNull();
+  });
+
+  test('does not detect lyric loops below the staff as hollow notes', () => {
+    const fixture = syntheticStaffWithLyricLoops();
+    const result = recognizeBinaryMask(fixture.mask, fixture.width, fixture.height);
+    expect(result.debug.notes.every(note => note.y < 110)).toBe(true);
   });
 });
