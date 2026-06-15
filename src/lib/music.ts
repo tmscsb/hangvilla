@@ -266,6 +266,73 @@ export function normalizeChordFlags(notes: Note[]): Note[] {
   });
 }
 
+type ReflowGroup = {
+  onset: number;
+  duration: number;
+  notes: Note[];
+};
+
+function voiceGroups(notes: Note[], voice: 1 | 2): ReflowGroup[] {
+  const voiceNotes = notes.filter(note => (note.voice ?? 1) === voice);
+  const groups: ReflowGroup[] = [];
+
+  for (let index = 0; index < voiceNotes.length; index++) {
+    const root = voiceNotes[index];
+    if (!root || root.chord) continue;
+
+    const group = [root];
+    while (voiceNotes[index + 1]?.chord) {
+      group.push(voiceNotes[index + 1]);
+      index++;
+    }
+    groups.push({ onset: 0, duration: noteDurationBeats(root), notes: group });
+  }
+
+  return groups;
+}
+
+function packReflowGroups(groups: ReflowGroup[], capacity: number): ReflowGroup[][] {
+  const packed: ReflowGroup[][] = [];
+  let current: ReflowGroup[] = [];
+  let used = 0;
+
+  for (const group of groups) {
+    if (current.length > 0 && used + group.duration > capacity + BEAT_EPS) {
+      packed.push(current);
+      current = [];
+      used = 0;
+    }
+    current.push({ ...group, onset: used });
+    used += group.duration;
+  }
+
+  if (current.length > 0) packed.push(current);
+  return packed;
+}
+
+export function reflowMeasuresForTimeSignature(
+  measures: Measure[],
+  timeSignature: [number, number],
+): Measure[] {
+  const capacity = getMeasureCapacity(timeSignature);
+  const voice1 = packReflowGroups(measures.flatMap(measure => voiceGroups(measure.notes, 1)), capacity);
+  const voice2 = packReflowGroups(measures.flatMap(measure => voiceGroups(measure.notes, 2)), capacity);
+  const measureCount = Math.max(voice1.length, voice2.length, 1);
+
+  return Array.from({ length: measureCount }, (_, index) => {
+    const template = measures[index] ?? createEmptyMeasure();
+    const entries = [
+      ...(voice1[index] ?? []).map(group => ({ ...group, voice: 1 as const })),
+      ...(voice2[index] ?? []).map(group => ({ ...group, voice: 2 as const })),
+    ];
+    const notes = entries
+      .sort((a, b) => (a.onset - b.onset) || (a.voice - b.voice))
+      .flatMap(entry => entry.notes);
+
+    return { ...template, notes: normalizeChordFlags(notes) };
+  });
+}
+
 export function durationLabel(d: Duration): string {
   return { '1': 'Whole', '2': 'Half', '4': 'Quarter', '8': 'Eighth', '16': '16th' }[d];
 }

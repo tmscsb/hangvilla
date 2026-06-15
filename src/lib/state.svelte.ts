@@ -2,7 +2,7 @@ import {
   type Sheet, type Note, type Staff, type Measure, type Clef, type Duration, type Accidental, type NoteName,
   createNewSheet, createEmptyMeasure, createEmptyStaff, genId,
   getMeasureCapacity, durationToBeats, noteDurationBeats, measureUsedBeats, measureUsedBeatsForVoice, BEAT_EPS,
-  getChordRange, noteToMidiInKey, midiToNoteInKey, normalizeChordFlags,
+  getChordRange, noteToMidiInKey, midiToNoteInKey, normalizeChordFlags, reflowMeasuresForTimeSignature,
 } from '$lib/music';
 import type { ImageOmrDebug } from '$lib/image-omr';
 
@@ -444,7 +444,20 @@ class AppState {
   }
 
   setTimeSignature(ts: [number, number]): void {
-    this.mutCurrent(s => ({ ...s, timeSignature: ts }));
+    this.mutCurrent(sheet => ({
+      ...sheet,
+      timeSignature: ts,
+      staves: sheet.staves.map(staff => ({
+        ...staff,
+        measures: reflowMeasuresForTimeSignature(staff.measures, ts),
+      })),
+    }));
+
+    const selected = this.getSelectedNoteLocation();
+    if (selected) {
+      if ((selected.note.voice ?? 1) === 2) this.selectedMeasureIdV2 = selected.measure.id;
+      else this.selectedMeasureId = selected.measure.id;
+    }
   }
 
   setKeySignature(ks: number): void {
