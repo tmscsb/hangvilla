@@ -28,6 +28,8 @@
   import Link2Off from '@lucide/svelte/icons/link-2-off';
   import Merge from '@lucide/svelte/icons/merge';
   import FileUp from '@lucide/svelte/icons/file-up';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronUp from '@lucide/svelte/icons/chevron-up';
 
   const urlParam = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('s') : null;
   const urlSheet = loadSheetFromUrl();
@@ -54,11 +56,19 @@
   const isMobile = $derived(screenSize === 'mobile');
   let pianoRange = $state<'low' | 'mid' | 'full'>('full');
   let pianoHeight = $state(150);
+  let pianoHidden = $state(
+    typeof localStorage !== 'undefined' && localStorage.getItem('hangvilla-piano-hidden') === '1'
+  );
 
   $effect(() => {
     function onResize() { viewportW = window.innerWidth; }
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
+  });
+
+  $effect(() => {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem('hangvilla-piano-hidden', pianoHidden ? '1' : '0');
   });
 
   $effect(() => {
@@ -148,6 +158,15 @@
     const a = staves[staffIdx];
     const b = staves[staffIdx + 1];
     return !!a.groupId && a.groupId === b.groupId;
+  }
+
+  function staffOrdinal(staffId: string): string {
+    const idx = staves.findIndex(staff => staff.id === staffId);
+    return idx >= 0 ? String(idx + 1) : '?';
+  }
+
+  function staffPairLabel(a: string, b: string): string {
+    return `${staffOrdinal(a)} / ${staffOrdinal(b)}`;
   }
 
   function registerStaffScroll(node: HTMLDivElement, staffId: string) {
@@ -428,57 +447,92 @@
             {@const connToPrev = si > 0 && isConnectedToNext(si - 1)}
             {@const nextStaff = si < staves.length - 1 ? staves[si + 1] : null}
             {@const canLink = !!nextStaff && (!staff.groupId || staff.groupId !== nextStaff.groupId)}
-            {@const canMerge = !!nextStaff && !connToNext}
+            {@const canMerge = !!nextStaff}
+            {@const linkedStaves = staff.groupId ? staves.filter(s => s.groupId === staff.groupId) : []}
 
-            <StaffCard
-              {staff}
-              {sheet}
-              {screenSize}
-              staffCount={staves.length}
-              hasNextStaff={!!nextStaff}
-              {connToPrev}
-              {connToNext}
-              {registerStaffScroll}
-              onStaffScroll={syncLinkedStaffScroll}
-            />
+            {#if !connToPrev}
+              <StaffCard
+                {staff}
+                {sheet}
+                staffCount={staves.length}
+                hasNextStaff={!!nextStaff}
+                {connToPrev}
+                {connToNext}
+                linkedStaves={connToNext ? linkedStaves : []}
+                {registerStaffScroll}
+                onStaffScroll={syncLinkedStaffScroll}
+              />
 
-            {#if nextStaff}
-              <div
-                class="staff-connector"
-                class:conn-linked={connToNext}
-              >
-                {#if connToNext}
-                  <button
-                    class="staff-connector-btn linked"
-                    onclick={() => app.disconnectStaves(staff.id, nextStaff.id)}
-                    title="Unlink these two staves"
-                  >
-                    <Link2Off size={12} strokeWidth={1.8} />
-                    Linked staves
-                  </button>
-                {:else}
-                  {#if canLink}
-                    <button
-                      class="staff-connector-btn"
-                      onclick={() => app.connectStaves(staff.id, nextStaff.id)}
-                      title="Link this staff with the next staff"
-                    >
-                      <Link size={12} strokeWidth={1.8} />
-                      Link staves
-                    </button>
+              {#if nextStaff}
+                <div
+                  class="staff-connector"
+                  class:conn-linked={connToNext}
+                >
+                  {#if connToNext}
+                    <div class="staff-connector-actions">
+                      <span class="staff-connector-status linked">
+                        <Link size={12} strokeWidth={1.8} />
+                        Linked {linkedStaves.map(linkedStaff => staffOrdinal(linkedStaff.id)).join(' / ')}
+                      </span>
+                      {#each linkedStaves.slice(0, -1) as linkedStaff, linkIndex (linkedStaff.id)}
+                        {@const linkedNext = linkedStaves[linkIndex + 1]}
+                        <button
+                          class="staff-connector-btn unlink"
+                          onclick={() => app.disconnectStaves(linkedStaff.id, linkedNext.id)}
+                          title={`Split link between staff ${staffOrdinal(linkedStaff.id)} and staff ${staffOrdinal(linkedNext.id)}`}
+                          aria-label={`Split link between staff ${staffOrdinal(linkedStaff.id)} and staff ${staffOrdinal(linkedNext.id)}`}
+                        >
+                          <Link2Off size={12} strokeWidth={1.8} />
+                          Split {staffPairLabel(linkedStaff.id, linkedNext.id)}
+                        </button>
+                      {/each}
+                      <button
+                        class="staff-connector-btn unlink"
+                        onclick={() => app.disconnectStaffGroup(staff.id)}
+                        title="Unlink every staff in this linked system"
+                        aria-label="Unlink every staff in this linked system"
+                      >
+                        <Link2Off size={12} strokeWidth={1.8} />
+                        Unlink all
+                      </button>
+                      {#if canMerge}
+                        <button
+                          class="staff-connector-btn"
+                          onclick={() => app.mergeStavesAsVoices(staff.id, nextStaff.id)}
+                          title={`Merge staff ${staffOrdinal(staff.id)} as Voice 1 with staff ${staffOrdinal(nextStaff.id)} as Voice 2`}
+                          aria-label={`Merge staff ${staffOrdinal(staff.id)} as Voice 1 with staff ${staffOrdinal(nextStaff.id)} as Voice 2`}
+                        >
+                          <Merge size={12} strokeWidth={1.8} />
+                          Merge {staffPairLabel(staff.id, nextStaff.id)}
+                        </button>
+                      {/if}
+                    </div>
+                  {:else}
+                    {#if canLink}
+                      <button
+                        class="staff-connector-btn"
+                        onclick={() => app.connectStaves(staff.id, nextStaff.id)}
+                        title={`Link staff ${staffOrdinal(staff.id)} with staff ${staffOrdinal(nextStaff.id)}`}
+                        aria-label={`Link staff ${staffOrdinal(staff.id)} with staff ${staffOrdinal(nextStaff.id)}`}
+                      >
+                        <Link size={12} strokeWidth={1.8} />
+                        Link {staffPairLabel(staff.id, nextStaff.id)}
+                      </button>
+                    {/if}
+                    {#if canMerge}
+                      <button
+                        class="staff-connector-btn"
+                        onclick={() => app.mergeStavesAsVoices(staff.id, nextStaff.id)}
+                        title={`Merge staff ${staffOrdinal(staff.id)} as Voice 1 with staff ${staffOrdinal(nextStaff.id)} as Voice 2`}
+                        aria-label={`Merge staff ${staffOrdinal(staff.id)} as Voice 1 with staff ${staffOrdinal(nextStaff.id)} as Voice 2`}
+                      >
+                        <Merge size={12} strokeWidth={1.8} />
+                        Merge {staffPairLabel(staff.id, nextStaff.id)}
+                      </button>
+                    {/if}
                   {/if}
-                  {#if canMerge}
-                    <button
-                      class="staff-connector-btn"
-                      onclick={() => app.mergeStavesAsVoices(staff.id, nextStaff.id)}
-                      title="Merge staves: staff 1 → Voice 1, staff 2 → Voice 2"
-                    >
-                      <Merge size={12} strokeWidth={1.8} />
-                      Merge staves
-                    </button>
-                  {/if}
-                {/if}
-              </div>
+                </div>
+              {/if}
             {/if}
           {/each}
 
@@ -528,6 +582,20 @@
         <NotePreview embedded />
         <div class="flex-1 min-w-0"></div>
         <button
+          class="piano-visibility-btn"
+          onclick={() => { pianoHidden = !pianoHidden; }}
+          aria-pressed={pianoHidden}
+          title={pianoHidden ? 'Show piano keyboard' : 'Hide piano keyboard'}
+        >
+          {#if pianoHidden}
+            <ChevronUp size={15} strokeWidth={1.9} />
+            <span>Show keys</span>
+          {:else}
+            <ChevronDown size={15} strokeWidth={1.9} />
+            <span>Hide keys</span>
+          {/if}
+        </button>
+        <button
           class="btn record-toggle max-[699px]:hidden"
           class:active={app.recordMode}
           onclick={() => { app.setRecordMode(!app.recordMode); }}
@@ -537,11 +605,13 @@
           {app.recordMode ? 'Record' : 'Play'}
         </button>
       </div>
-      <div class="relative z-[3] h-0 pointer-events-none bg-transparent"></div>
-      <div class="pb-1">
-        <PianoKeyboard onKeyPress={handleKeyPress} range={pianoRange} height={isMobile ? null : pianoHeight} />
-      </div>
-      <div class="h-1 border-t border-[var(--line)] bg-[var(--surface-2)]"></div>
+      {#if !pianoHidden}
+        <div class="relative z-[3] h-0 pointer-events-none bg-transparent"></div>
+        <div class="pb-1">
+          <PianoKeyboard onKeyPress={handleKeyPress} range={pianoRange} height={isMobile ? null : pianoHeight} />
+        </div>
+        <div class="h-1 border-t border-[var(--line)] bg-[var(--surface-2)]"></div>
+      {/if}
     </section>
   </div>
 </div>
@@ -619,8 +689,11 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 34px;
-    margin: 0;
+    min-height: 42px;
+    margin: 6px 0 10px;
+    padding: 0 10px;
+    border-radius: 10px;
+    background: linear-gradient(180deg, color-mix(in oklch, var(--surface) 78%, white), color-mix(in oklch, var(--surface) 92%, var(--bg)));
   }
 
   .staff-connector::before {
@@ -633,10 +706,11 @@
   }
 
   .staff-connector.conn-linked {
-    min-height: 20px;
+    min-height: 36px;
     justify-content: flex-start;
-    padding-left: 11px;
+    padding: 8px 12px;
     border-left: 3px solid color-mix(in oklch, var(--accent) 76%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--accent) 10%, transparent);
   }
 
   .staff-connector.conn-linked::before {
@@ -666,16 +740,49 @@
     text-transform: uppercase;
   }
 
+  .staff-connector-actions {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
   .staff-connector-btn:hover {
     border-color: color-mix(in oklch, var(--accent) 46%, var(--line));
     color: var(--accent);
   }
 
-  .staff-connector-btn.linked {
+  .staff-connector-status {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 20px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--ink-3);
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 9px;
+    line-height: 1;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .staff-connector-status.linked {
     height: 20px;
     border-color: color-mix(in oklch, var(--accent) 28%, var(--line));
     background: color-mix(in oklch, var(--accent) 7%, var(--surface));
     color: color-mix(in oklch, var(--accent) 72%, var(--ink-2));
+    font-size: 9px;
+  }
+
+  .staff-connector-btn.unlink {
+    height: 20px;
     font-size: 9px;
   }
 
@@ -743,6 +850,28 @@
     background: var(--accent);
     opacity: 1;
     box-shadow: none;
+  }
+
+  .piano-visibility-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 11px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: color-mix(in oklch, var(--surface-2) 50%, transparent);
+    color: var(--ink-3);
+    cursor: pointer;
+    font: 600 11px/1 "JetBrains Mono", ui-monospace, monospace;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .piano-visibility-btn:hover {
+    border-color: color-mix(in oklch, var(--accent) 34%, var(--line));
+    color: var(--accent);
   }
 
   .range-seg {

@@ -7,6 +7,8 @@ import {
   type NoteName,
   genId,
 } from './music';
+import { recognize as omrRecognize } from './omr/pipeline';
+import type { OmrDebug } from './omr/types';
 
 export interface RasterImage {
   width: number;
@@ -54,6 +56,14 @@ export interface ImageOmrDebug {
   candidates?: ImageOmrDebugCandidate[];
   components?: ImageOmrDebugComponent[];
   omrCounts?: { raw: number; afterNms: number; final: number; maxNcc: number; beamRej: number; gateRej: number; shapeRej: number; bands: [number, number, number] };
+  omrStages?: {
+    staffPred: Uint8Array | null;
+    symbolPred: Uint8Array | null;
+    noteheadPred: Uint8Array | null;
+    stemsRestsPred: Uint8Array | null;
+    clefsKeysPred: Uint8Array | null;
+    rawComponents: ImageOmrDebugComponent[] | null;
+  };
 }
 
 export interface ImageOmrDebugStaff {
@@ -61,6 +71,7 @@ export interface ImageOmrDebugStaff {
   clef: Clef;
   lines: number[];
   slopes: number[];
+  paths?: Array<Array<{ x: number; y: number; confidence?: number }>>;
   spacing: number;
   x1: number;
   x2: number;
@@ -152,10 +163,86 @@ export async function importImageFile(file: File): Promise<ImageOmrResult> {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const result = recognizeImageData(image, file.name.replace(/\.[^.]+$/, '') || 'Imported scan');
+  const title = file.name.replace(/\.[^.]+$/, '') || 'Imported scan';
+
+  // Try NN-based OMR pipeline first, fall back to heuristic.
+  try {
+    const omrResult = await omrRecognize(
+      { width: canvas.width, height: canvas.height, data: image.data },
+      title,
+    );
+    const debugOverlayUrl = await createDebugOverlayUrl(
+      canvas,
+      convertOmrDebug(omrResult.debug),
+    );
+    return {
+      stats: omrResult.stats,
+      debug: convertOmrDebug(omrResult.debug),
+      debugOverlayUrl,
+      sourceImageUrl: canvas.toDataURL('image/png'),
+    };
+  } catch (err) {
+    console.warn('NN OMR pipeline unavailable, using heuristic:', err);
+  }
+
+  const result = recognizeImageData(image, title);
   result.debugOverlayUrl = await createDebugOverlayUrl(canvas, result.debug);
   result.sourceImageUrl = canvas.toDataURL('image/png');
   return result;
+}
+
+function convertOmrDebug(omrDebug: OmrDebug): ImageOmrDebug {
+  return {
+    width: omrDebug.width,
+    height: omrDebug.height,
+    staves: omrDebug.staffs.map((s) => ({
+      index: s.index,
+      clef: s.clef as Clef,
+      lines: s.lines.slice(),
+      slopes: s.slopes?.length ? s.slopes.slice() : s.lines.map(() => 0),
+      paths: s.paths ?? undefined,
+      spacing: s.spacing,
+      x1: s.x1,
+      x2: s.x2,
+    })),
+    measures: omrDebug.measures.map((m) => ({
+      staffIndex: m.staffIndex,
+      measureIndex: m.measureIndex,
+      x1: m.x1,
+      x2: m.x2,
+      y1: m.y1,
+      y2: m.y2,
+    })),
+    notes: omrDebug.notes.map((n) => ({
+      staffIndex: n.staffIndex,
+      measureIndex: n.measureIndex,
+      x: n.x,
+      y: n.y,
+      label: n.label,
+      score: n.score,
+      chord: n.chord,
+      noteName: n.noteName as NoteName,
+      accidental: n.accidental as Accidental,
+      octave: n.octave,
+      duration: n.duration as Duration,
+      dotted: n.dotted,
+      isRest: n.isRest,
+      step: n.step,
+    })),
+    omrStages: omrDebug.stages ? {
+      staffPred: omrDebug.stages.staffPred,
+      symbolPred: omrDebug.stages.symbolPred,
+      noteheadPred: omrDebug.stages.noteheadPred,
+      stemsRestsPred: omrDebug.stages.stemsRestsPred,
+      clefsKeysPred: omrDebug.stages.clefsKeysPred,
+      rawComponents: omrDebug.stages.rawComponents
+        ? omrDebug.stages.rawComponents.map((c) => ({
+            staffIndex: c.staffIndex,
+            x: c.x, y: c.y, w: c.w, h: c.h, hasStem: c.hasStem,
+          }))
+        : null,
+    } : undefined,
+  };
 }
 
 export function recognizeImageData(image: RasterImage, title = 'Imported scan'): ImageOmrResult {
@@ -207,6 +294,15 @@ async function createDebugOverlayUrl(sourceCanvas: HTMLCanvasElement, debug: Ima
   return blob ? URL.createObjectURL(blob) : canvas.toDataURL('image/png');
 }
 
+type ComponentLike = { x: number; y: number; w: number; h: number; area: number; cx: number; cy: number };
+
+function connectedComponentsFromMask(
+  mask: Uint8Array, width: number, height: number,
+  x1: number, y1: number, x2: number, y2: number,
+): ComponentLike[] {
+  return connectedComponents(mask, width, height, { x1: Math.round(x1), x2: Math.round(x2), y1: Math.round(y1), y2: Math.round(y2) });
+}
+
 export function recognizeBinaryMask(mask: Uint8Array, width: number, height: number, title = 'Imported scan'): ImageOmrResult {
   const warnings: string[] = [];
   const debug: ImageOmrDebug = { width, height, staves: [], measures: [], notes: [], candidates: [], components: [], omrCounts: { raw: 0, afterNms: 0, final: 0, maxNcc: 0, beamRej: 0, gateRej: 0, shapeRej: 0, bands: [0, 0, 0] } };
@@ -214,6 +310,24 @@ export function recognizeBinaryMask(mask: Uint8Array, width: number, height: num
 
   if (staffLines.length === 0) {
     warnings.push('No staff lines were detected.');
+  }
+
+  // Build intermediate debug stages from heuristic pipeline
+  const rawComponents: ImageOmrDebugComponent[] = [];
+  for (let si = 0; si < staffLines.length; si++) {
+    const staff = staffLines[si];
+    const spacing = staff.spacing;
+    const y1 = Math.max(0, staff.lines[0] - spacing * 4);
+    const y2 = Math.min(height - 1, staff.lines[4] + spacing * 4);
+    const comps = connectedComponentsFromMask(mask, width, height, staff.x1, y1, staff.x2, y2);
+    for (const c of comps) {
+      if (c.area < spacing * 2) continue;
+      rawComponents.push({
+        staffIndex: si,
+        x: c.x, y: c.y, w: c.w, h: c.h,
+        hasStem: c.h > c.w * 1.5 || c.w > c.h * 1.5,
+      });
+    }
   }
 
   const clefs = staffLines.map(rowLines => detectClef(mask, width, height, rowLines));
@@ -237,6 +351,7 @@ export function recognizeBinaryMask(mask: Uint8Array, width: number, height: num
   });
 
   const allMeasures = rows.flatMap(row => row.measures);
+  debug.omrStages = buildHeuristicDebugStages(mask, width, height, staffLines, debug.notes, rawComponents);
   const bassRows = rows.filter(row => row.clef === 'bass').length;
   if (bassRows > 0) {
     warnings.push(`Detected ${bassRows} bass clef ${bassRows === 1 ? 'staff' : 'staves'}.`);
@@ -252,6 +367,66 @@ export function recognizeBinaryMask(mask: Uint8Array, width: number, height: num
     },
     debug,
   };
+}
+
+function buildHeuristicDebugStages(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  staves: StaffLines[],
+  notes: ImageOmrDebugNote[],
+  rawComponents: ImageOmrDebugComponent[],
+): NonNullable<ImageOmrDebug['omrStages']> {
+  const staffPred = new Uint8Array(mask.length);
+  const symbolPred = new Uint8Array(mask);
+  const noteheadPred = new Uint8Array(mask.length);
+  const stemsRestsPred = new Uint8Array(mask.length);
+  const clefsKeysPred = new Uint8Array(mask.length);
+
+  for (const staff of staves) {
+    const radius = Math.max(1, Math.round(staff.spacing * 0.12));
+    for (let x = clamp(Math.round(staff.x1), 0, width - 1); x <= clamp(Math.round(staff.x2), 0, width - 1); x++) {
+      for (let line = 0; line < 5; line++) {
+        const y = Math.round(staffLineAtX(staff, line, x));
+        for (let dy = -radius; dy <= radius; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= height) continue;
+          const index = yy * width + x;
+          if (!mask[index]) continue;
+          staffPred[index] = 1;
+          symbolPred[index] = 0;
+        }
+      }
+    }
+
+    const clefX2 = clamp(Math.round(staff.x1 + staff.spacing * 6), 0, width - 1);
+    const clefY1 = clamp(Math.round(staff.lines[0] - staff.spacing * 2), 0, height - 1);
+    const clefY2 = clamp(Math.round(staff.lines[4] + staff.spacing * 2), 0, height - 1);
+    for (let y = clefY1; y <= clefY2; y++) {
+      for (let x = clamp(Math.round(staff.x1), 0, width - 1); x <= clefX2; x++) {
+        const index = y * width + x;
+        if (symbolPred[index]) clefsKeysPred[index] = 1;
+      }
+    }
+  }
+
+  for (const note of notes) {
+    const spacing = staves[note.staffIndex]?.spacing ?? 10;
+    const rx = spacing * 0.72;
+    const ry = spacing * 0.52;
+    for (let y = clamp(Math.floor(note.y - ry), 0, height - 1); y <= clamp(Math.ceil(note.y + ry), 0, height - 1); y++) {
+      for (let x = clamp(Math.floor(note.x - rx), 0, width - 1); x <= clamp(Math.ceil(note.x + rx), 0, width - 1); x++) {
+        const index = y * width + x;
+        if (symbolPred[index]) noteheadPred[index] = 1;
+      }
+    }
+  }
+
+  for (let i = 0; i < symbolPred.length; i++) {
+    if (symbolPred[i] && !noteheadPred[i] && !clefsKeysPred[i]) stemsRestsPred[i] = 1;
+  }
+
+  return { staffPred, symbolPred, noteheadPred, stemsRestsPred, clefsKeysPred, rawComponents };
 }
 
 function thresholdImage(image: RasterImage): Uint8Array {
@@ -931,17 +1106,69 @@ function annulusFill(mask: Uint8Array, width: number, height: number, cx: number
   return total ? ink / total : 0;
 }
 
-// Context-free shape test. A filled head is a solid disk; a hollow head is a ring.
-// Stems, beams, rests, flags fail both. Local measurement, unaffected by nearby ink.
-function looksLikeNotehead(mask: Uint8Array, width: number, height: number, cx: number, cy: number, spacing: number, hollow: boolean): boolean {
-  const core = diskFill(mask, width, height, cx, cy, spacing * 0.34);
-  if (hollow) {
-    // TUNE: hollow head = open center + inked rim.
-    const ring = annulusFill(mask, width, height, cx, cy, spacing * 0.38, spacing * 0.6);
-    return core < 0.55 && ring > 0.38;
+function rectFill(mask: Uint8Array, width: number, height: number, x1: number, y1: number, x2: number, y2: number): number {
+  let ink = 0;
+  let total = 0;
+  for (let y = clamp(Math.round(y1), 0, height - 1); y <= clamp(Math.round(y2), 0, height - 1); y++) {
+    for (let x = clamp(Math.round(x1), 0, width - 1); x <= clamp(Math.round(x2), 0, width - 1); x++) {
+      total++;
+      ink += mask[y * width + x];
+    }
   }
-  // TUNE: filled head = solid core. Lower (0.5) to keep faint/cut heads; raise to cut false positives.
-  return core > 0.58;
+  return total ? ink / total : 0;
+}
+
+function hasCompleteOvalRim(mask: Uint8Array, width: number, height: number, cx: number, cy: number, spacing: number): boolean {
+  const top = rectFill(mask, width, height, cx - spacing * 0.48, cy - spacing * 0.62, cx + spacing * 0.48, cy - spacing * 0.26);
+  const bottom = rectFill(mask, width, height, cx - spacing * 0.48, cy + spacing * 0.26, cx + spacing * 0.48, cy + spacing * 0.62);
+  const left = rectFill(mask, width, height, cx - spacing * 0.76, cy - spacing * 0.30, cx - spacing * 0.42, cy + spacing * 0.30);
+  const right = rectFill(mask, width, height, cx + spacing * 0.42, cy - spacing * 0.30, cx + spacing * 0.76, cy + spacing * 0.30);
+  return top > 0.10 && bottom > 0.10 && left > 0.10 && right > 0.10;
+}
+
+// Classify against both masks. Original preserves the rim; cleaned reveals the open
+// center of hollow heads that sit directly on a staff line.
+function classifyNoteheadShape(
+  original: Uint8Array,
+  cleaned: Uint8Array,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  spacing: number,
+): 'filled' | 'hollow' | null {
+  const originalCore = diskFill(original, width, height, cx, cy, spacing * 0.34);
+  const cleanedCore = diskFill(cleaned, width, height, cx, cy, spacing * 0.34);
+  const originalRing = annulusFill(original, width, height, cx, cy, spacing * 0.38, spacing * 0.64);
+  const cleanedRing = annulusFill(cleaned, width, height, cx, cy, spacing * 0.38, spacing * 0.64);
+
+  if (cleanedCore < 0.48 && Math.max(originalRing, cleanedRing) > 0.16) return 'hollow';
+  if (originalCore > 0.58 || cleanedCore > 0.58) return 'filled';
+  return null;
+}
+
+function hasVerticalStem(mask: Uint8Array, width: number, height: number, cx: number, cy: number, spacing: number): boolean {
+  const headRadius = spacing * 0.55;
+  const xRadius = Math.max(1, Math.round(spacing * 0.22));
+  const minRun = Math.max(3, Math.round(spacing * 1.15));
+  for (const side of [-1, 1]) {
+    const centerX = Math.round(cx + side * headRadius);
+    for (let x = centerX - xRadius; x <= centerX + xRadius; x++) {
+      let run = 0;
+      let longest = 0;
+      for (let y = Math.max(0, Math.round(cy - spacing * 3)); y <= Math.min(height - 1, Math.round(cy + spacing * 3)); y++) {
+        if (Math.abs(y - cy) <= spacing * 0.55) continue;
+        if (x >= 0 && x < width && mask[y * width + x]) {
+          run++;
+          longest = Math.max(longest, run);
+        } else {
+          run = 0;
+        }
+      }
+      if (longest >= minRun) return true;
+    }
+  }
+  return false;
 }
 
 function detectNoteheadsTemplate(
@@ -953,7 +1180,7 @@ function detectNoteheadsTemplate(
   bounds: MeasureBounds,
   staffIndex: number,
   debug: ImageOmrDebug,
-): { x: number; y: number; step: number; score: number; hollow: boolean }[] {
+): { x: number; y: number; step: number; score: number; hollow: boolean; hasStem: boolean }[] {
   const spacing = staff.spacing;
   const { filled, hollow } = getNoteheadTemplates(spacing);
 
@@ -970,11 +1197,13 @@ function detectNoteheadsTemplate(
   const nmsX = spacing * 0.85;
   const nmsY = spacing * 0.55;
 
-  const clefEnd = staff.x1 + spacing * 9;
+  // Clefs and time signatures usually end within six staff spaces. A wider fixed
+  // exclusion drops valid first notes in compact or cropped images.
+  const clefEnd = staff.x1 + spacing * 6;
   const xStart = Math.max(bounds.x1, clefEnd) + spacing * 0.4;
   const xEnd = bounds.x2 - spacing * 0.4;
 
-  type Cand = { x: number; y: number; step: number; score: number; hollow: boolean };
+  type Cand = { x: number; y: number; step: number; score: number; hollow: boolean; forcedWhole?: boolean };
   const raw: Cand[] = [];
 
   // No vertical-coverage column skip: a below/above-staff note's stem runs through
@@ -989,6 +1218,16 @@ function detectNoteheadsTemplate(
       const isHollow = sh > sf;
       const score = isHollow ? sh : sf;
       if (debug.omrCounts && score > debug.omrCounts.maxNcc) debug.omrCounts.maxNcc = score;
+      const insideStaffBand = step >= -1 && step <= 9;
+      if (
+        insideStaffBand
+        && sh >= 0.15
+        && !hasVerticalStem(original, width, height, x, y, spacing)
+        && hasCompleteOvalRim(cleaned, width, height, x, y, spacing)
+      ) {
+        raw.push({ x, y, step, score: Math.max(score, HOLLOW_MIN), hollow: true, forcedWhole: true });
+        continue;
+      }
       const gate = isHollow ? HOLLOW_MIN : FILLED_MIN;
       if (score < gate) {
         // near-miss: scored decently but below gate
@@ -1009,10 +1248,15 @@ function detectNoteheadsTemplate(
     if (nmsKept.some(k => Math.abs(k.x - c.x) <= nmsX && Math.abs(k.y - c.y) <= nmsY)) continue;
     nmsKept.push(c);
   }
-  // Shape verifier on the ORIGINAL mask (staff lines present): an on-line head reads
-  // solid, while text/rests/staff-only spots still aren't disks. Fixes on-line heads
-  // dropped by cleaning, and rejects non-disk false positives.
-  const kept = nmsKept.filter(c => looksLikeNotehead(original, width, height, c.x, c.y, spacing, c.hollow));
+  const kept = nmsKept.flatMap(c => {
+    const shape = c.forcedWhole ? 'hollow' : classifyNoteheadShape(original, cleaned, width, height, c.x, c.y, spacing);
+    if (!shape) return [];
+    return [{
+      ...c,
+      hollow: shape === 'hollow',
+      hasStem: hasVerticalStem(original, width, height, c.x, c.y, spacing),
+    }];
+  });
   if (debug.omrCounts) debug.omrCounts.shapeRej += nmsKept.length - kept.length;
 
   if (debug.omrCounts) {
@@ -1059,7 +1303,7 @@ function recognizeMeasure(
       noteName: pitch.name,
       accidental: '' as Accidental,
       octave: pitch.octave,
-      duration: head.hollow ? '2' : '4',
+      duration: head.hollow ? (head.hasStem ? '2' : '1') : '4',
       dotted: hasDotAt(components, x, y, staff),
       isRest: false,
       chord: false,

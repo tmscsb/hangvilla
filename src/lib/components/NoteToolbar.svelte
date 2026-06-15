@@ -1,6 +1,6 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
-  import { TIME_SIGNATURES, KEY_SIGNATURES } from '$lib/music';
+  import { TIME_SIGNATURES, KEY_SIGNATURES, noteLabelFull, noteToMidiInKey } from '$lib/music';
   import type { Duration } from '$lib/music';
   import Settings from '@lucide/svelte/icons/settings';
   import Plus from '@lucide/svelte/icons/plus';
@@ -25,6 +25,17 @@
     return sheet.staves
       .find(staff => staff.id === app.activeStaffId)
       ?.measures.find(measure => measure.id === app.selectedMeasureId) ?? null;
+  });
+
+  const selectedNote = $derived.by(() => {
+    if (!sheet || !app.activeStaffId || !app.selectedNoteId) return null;
+    const staff = sheet.staves.find(candidate => candidate.id === app.activeStaffId);
+    if (!staff) return null;
+    for (const measure of staff.measures) {
+      const note = measure.notes.find(candidate => candidate.id === app.selectedNoteId);
+      if (note) return note;
+    }
+    return null;
   });
 
   // Width-based layout breakpoints
@@ -326,6 +337,18 @@
 
     {#if app.selectedNoteId}
       <div class="toolbar-group toolbar-group--inline gap-[8px]">
+        {#if selectedNote}
+          <span class="tag tag-accent">
+            {#if selectedNote.isRest}
+              Rest
+            {:else}
+              {noteLabelFull(selectedNote)} · MIDI {noteToMidiInKey(selectedNote.noteName, selectedNote.accidental, selectedNote.octave, sheet.keySignature)}
+            {/if}
+          </span>
+          {#if !selectedNote.isRest}
+            <span class="group-label">drag note up/down</span>
+          {/if}
+        {/if}
         <button
           class="icon-btn flex-row gap-1.25 px-3.5 py-1 min-w-[unset]"
           class:active={app.replaceMode}

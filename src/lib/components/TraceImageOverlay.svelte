@@ -1,16 +1,23 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
-  import { durationToBeats, genId, getMeasureCapacity, noteToMidiInKey, type Accidental, type Clef, type Duration, type Measure, type Note, type NoteName } from '$lib/music';
+  import { durationToBeats, genId, getMeasureCapacity, noteToMidiInKey, staffStepToNote, type Accidental, type Clef, type Duration, type Measure, type Note, type NoteName } from '$lib/music';
   import { ensureAudioReady, playMidi, playSequence } from '$lib/audio';
-  import StaffRenderer from '$lib/components/StaffRenderer.svelte';
+  import OsmdStaffRenderer from '$lib/components/OsmdStaffRenderer.svelte';
   import type { ImageOmrDebug, ImageOmrDebugStaff } from '$lib/image-omr';
+  import {
+    nearestStaffStepAt,
+    staffEnvelopeAt,
+    staffLineYAt,
+    staffLocalSpacingAt,
+    staffStepPathPoints,
+    staffStepYAt,
+  } from '$lib/image-omr-geometry';
   import Play from '@lucide/svelte/icons/play';
   import Undo2 from '@lucide/svelte/icons/undo-2';
   import ZoomIn from '@lucide/svelte/icons/zoom-in';
   import ZoomOut from '@lucide/svelte/icons/zoom-out';
   import X from '@lucide/svelte/icons/x';
 
-  const NOTE_ORDER: NoteName[] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
   const DURATIONS: Array<{ value: Duration; label: string }> = [
     { value: '1', label: 'Whole' },
     { value: '2', label: 'Half' },
@@ -33,16 +40,75 @@
   };
 
   let imgEl = $state<HTMLImageElement | null>(null);
+  let overlaySvgEl = $state<SVGSVGElement | null>(null);
   let lastLabel = $state('');
   let marks = $state<TraceMark[]>([]);
   let sourceStaffIndex = $state(0);
   let traceKey = $state('');
   let traceRestMode = $state(false);
-  let zoom = $state(1.0);
+  let zoom = $state(0.75);
   let tracePlaying = $state(false);
   let selectedMarkId = $state<string | null>(null);
   let showDebugDetails = $state(false);
+  let showStaffPred = $state(false);
+  let showSymbolPred = $state(false);
+  let showNoteheadPred = $state(false);
+  let showStemsRestsPred = $state(false);
+  let showClefsKeysPred = $state(false);
+  let showRawComponents = $state(false);
+  let debugMapUrls = $state<Record<string, string>>({});
   let clefOverrides = $state<Record<number, Clef>>({});
+
+  function makeOverlayImageUrl(pred: Uint8Array | null, width: number, height: number, color: string): string | null {
+    if (!pred) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const imgData = ctx.createImageData(width, height);
+    for (let i = 0; i < pred.length; i++) {
+      if (pred[i]) {
+        imgData.data[i * 4] = parseInt(color.slice(1, 3), 16);
+        imgData.data[i * 4 + 1] = parseInt(color.slice(3, 5), 16);
+        imgData.data[i * 4 + 2] = parseInt(color.slice(5, 7), 16);
+        imgData.data[i * 4 + 3] = 180;
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return canvas.toDataURL('image/png');
+  }
+
+  function updatePredictionOverlays(): void {
+    if (!debug) return;
+    const { width, height } = debug;
+    const stages = debug.omrStages;
+    const urls: Record<string, string> = {};
+    if (showStaffPred && stages?.staffPred) {
+      urls.staffPred = makeOverlayImageUrl(stages.staffPred, width, height, '#ff4444') ?? '';
+    }
+    if (showSymbolPred && stages?.symbolPred) {
+      urls.symbolPred = makeOverlayImageUrl(stages.symbolPred, width, height, '#4444ff') ?? '';
+    }
+    if (showNoteheadPred && stages?.noteheadPred) {
+      urls.noteheadPred = makeOverlayImageUrl(stages.noteheadPred, width, height, '#44ff44') ?? '';
+    }
+    if (showStemsRestsPred && stages?.stemsRestsPred) {
+      urls.stemsRestsPred = makeOverlayImageUrl(stages.stemsRestsPred, width, height, '#ffaa00') ?? '';
+    }
+    if (showClefsKeysPred && stages?.clefsKeysPred) {
+      urls.clefsKeysPred = makeOverlayImageUrl(stages.clefsKeysPred, width, height, '#aa44ff') ?? '';
+    }
+    debugMapUrls = urls;
+  }
+
+  $effect(() => { updatePredictionOverlays(); });
+  let suppressMarkClickId = $state<string | null>(null);
+  let traceDrag = $state<null | {
+    pointerId: number;
+    markId: string;
+    moved: boolean;
+  }>(null);
 
   function getStaffClef(staffIndex: number): Clef {
     return clefOverrides[staffIndex] ?? debug?.staves.find(s => s.index === staffIndex)?.clef ?? 'treble';
@@ -147,22 +213,11 @@
     return () => document.removeEventListener('keydown', onKey, { capture: true });
   });
 
-  function staffBottom(staff: ImageOmrDebugStaff): number {
-    return staff.lines[4];
-  }
-
-  function stepToNote(step: number, clef: Clef): { name: NoteName; octave: number } {
-    const diatonic = (clef === 'bass' ? 18 : 30) + step;
-    const name = NOTE_ORDER[((diatonic % 7) + 7) % 7];
-    const octave = Math.floor(diatonic / 7);
-    return { name, octave };
-  }
-
   function nearestStaff(x: number, y: number): ImageOmrDebugStaff | null {
     if (!debug?.staves.length) return null;
     return debug.staves.reduce((best, staff) => {
-      const top = staff.lines[0];
-      const bottom = staff.lines[4];
+      const localX = Math.max(staff.x1, Math.min(staff.x2, x));
+      const { top, bottom } = staffEnvelopeAt(staff, localX);
       const yDistance = y < top ? top - y : y > bottom ? y - bottom : 0;
       const xDistance = x < staff.x1 ? staff.x1 - x : x > staff.x2 ? x - staff.x2 : 0;
       const score = yDistance + xDistance * 0.2;
@@ -171,11 +226,45 @@
     }, null as null | { staff: ImageOmrDebugStaff; score: number })?.staff ?? null;
   }
 
+  function overlayPointFromEvent(event: PointerEvent | MouseEvent): { x: number; y: number } | null {
+    if (!debug || !overlaySvgEl) return null;
+    const rect = overlaySvgEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: (event.clientX - rect.left) * (debug.width / rect.width),
+      y: (event.clientY - rect.top) * (debug.height / rect.height),
+    };
+  }
+
+  function setMarkFromPosition(mark: TraceMark, x: number, y: number, play = false): void {
+    const staff = nearestStaff(x, y);
+    if (!staff) return;
+
+    mark.staffIndex = staff.index;
+    mark.x = Math.max(staff.x1, Math.min(staff.x2, x));
+    if (mark.isRest) {
+      mark.y = staffLineYAt(staff, 2, mark.x);
+      mark.label = 'R';
+      lastLabel = `Moved rest → Staff ${staff.index + 1}`;
+      return;
+    }
+
+    const snapped = nearestStaffStepAt(staff, mark.x, y);
+    const step = snapped.step;
+    const pitch = staffStepToNote(step, getStaffClef(staff.index));
+    mark.y = snapped.y;
+    mark.name = pitch.name;
+    mark.octave = pitch.octave;
+    mark.label = `${pitch.name}${pitch.octave}`;
+    lastLabel = `Moved note to ${pitch.name}${pitch.octave} → Staff ${staff.index + 1}`;
+    if (play) void playTraceMark(mark);
+  }
+
   function handleClick(event: MouseEvent): void {
     if (!imgEl || !debug) return;
-    const rect = imgEl.getBoundingClientRect();
-    const x = (event.clientX - rect.left) * (debug.width / rect.width);
-    const y = (event.clientY - rect.top) * (debug.height / rect.height);
+    const point = overlayPointFromEvent(event);
+    if (!point) return;
+    const { x, y } = point;
     const staff = nearestStaff(x, y);
     if (!staff) return;
     if (staff.index !== sourceStaffIndex) {
@@ -183,12 +272,13 @@
       return;
     }
 
-    const step = Math.round((staffBottom(staff) - y) / (staff.spacing / 2));
-    const pitch = stepToNote(step, getStaffClef(staff.index));
-    const markY = traceRestMode ? staff.lines[2] : y;
+    const snapped = nearestStaffStepAt(staff, x, y);
+    const step = snapped.step;
+    const pitch = staffStepToNote(step, getStaffClef(staff.index));
+    const markY = traceRestMode ? staffLineYAt(staff, 2, x) : snapped.y;
 
     // Click-to-select check
-    const tolerance = staff.spacing * 0.8;
+    const tolerance = staffLocalSpacingAt(staff, x) * 0.8;
     const nearby = marks.find(m =>
       m.staffIndex === staff.index &&
       Math.abs(m.x - x) <= tolerance &&
@@ -256,10 +346,10 @@
   function shiftPitch(mark: TraceMark, dir: number): void {
     const staff = debug?.staves.find(s => s.index === mark.staffIndex);
     if (!staff) return;
-    const currentStep = Math.round((staffBottom(staff) - mark.y) / (staff.spacing / 2));
+    const currentStep = nearestStaffStepAt(staff, mark.x, mark.y).step;
     const newStep = currentStep + dir;
-    mark.y = staffBottom(staff) - newStep * (staff.spacing / 2);
-    const pitch = stepToNote(newStep, staff.clef);
+    mark.y = staffStepYAt(staff, newStep, mark.x);
+    const pitch = staffStepToNote(newStep, getStaffClef(mark.staffIndex));
     mark.name = pitch.name;
     mark.octave = pitch.octave;
     mark.label = `${pitch.name}${pitch.octave}`;
@@ -283,7 +373,7 @@
       let name = note.noteName;
       let octave = note.octave;
       if (needsRecompute) {
-        const pitch = stepToNote(note.step, effectiveClef);
+        const pitch = staffStepToNote(note.step, effectiveClef);
         name = pitch.name;
         octave = pitch.octave;
       }
@@ -387,6 +477,54 @@
     zoom = Math.max(0.75, Math.min(3, Math.round((zoom + delta) * 100) / 100));
   }
 
+  function handleMarkPointerDown(event: PointerEvent, mark: TraceMark): void {
+    event.stopPropagation();
+    selectedMarkId = mark.id;
+    lastLabel = `Selected ${mark.isRest ? 'Rest' : `${mark.name}${mark.octave}`} · drag to refine`;
+    const target = event.currentTarget as SVGGElement;
+    target.setPointerCapture(event.pointerId);
+    traceDrag = { pointerId: event.pointerId, markId: mark.id, moved: false };
+  }
+
+  function handleMarkPointerMove(event: PointerEvent): void {
+    const drag = traceDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const mark = marks.find(candidate => candidate.id === drag.markId);
+    if (!mark) return;
+    const point = overlayPointFromEvent(event);
+    if (!point) return;
+    event.preventDefault();
+    setMarkFromPosition(mark, point.x, point.y, false);
+    traceDrag = { ...drag, moved: true };
+  }
+
+  function finishMarkDrag(event: PointerEvent): void {
+    const drag = traceDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const mark = marks.find(candidate => candidate.id === drag.markId);
+    const target = event.currentTarget as SVGGElement;
+    if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
+    traceDrag = null;
+    if (drag.moved) suppressMarkClickId = drag.markId;
+    if (drag.moved && mark && !mark.isRest) void playTraceMark(mark);
+  }
+
+  function handleMarkClick(event: MouseEvent, mark: TraceMark): void {
+    event.stopPropagation();
+    if (suppressMarkClickId) {
+      const suppress = suppressMarkClickId;
+      suppressMarkClickId = null;
+      if (suppress === mark.id) return;
+    }
+    selectMark(mark);
+  }
+
+  function selectMark(mark: TraceMark): void {
+    selectedMarkId = mark.id;
+    lastLabel = `Selected ${mark.isRest ? 'Rest' : `${mark.name}${mark.octave}`} · drag to refine`;
+    if (!mark.isRest) void playTraceMark(mark);
+  }
+
   async function playTracePreview(): Promise<void> {
     if (tracePlaying || previewMeasures.length === 0) return;
     tracePlaying = true;
@@ -458,121 +596,160 @@
   <div class="trace-backdrop">
     <div class="trace-panel">
       <div class="trace-toolbar">
-        <!-- Duration buttons -->
-        {#each DURATIONS as duration, i}
+        <!-- Row 1: Duration, source/target, debug toggles, zoom -->
+        <div class="tbar-row">
+          <!-- Duration buttons -->
+          {#each DURATIONS as duration, i}
+            <button
+              class="tbar-btn"
+              class:active={app.selectedDuration === duration.value && !traceRestMode}
+              onclick={() => updateSelectedDuration(duration.value)}
+              title="{duration.label} ({i + 1})"
+              aria-label={duration.label}
+              aria-pressed={app.selectedDuration === duration.value && !traceRestMode}
+            >
+              {@render noteIcon(duration.value)}
+            </button>
+          {/each}
+
+          <!-- Dot -->
           <button
             class="tbar-btn"
-            class:active={app.selectedDuration === duration.value && !traceRestMode}
-            onclick={() => updateSelectedDuration(duration.value)}
-            title="{duration.label} ({i + 1})"
-            aria-label={duration.label}
-            aria-pressed={app.selectedDuration === duration.value && !traceRestMode}
+            class:active={app.isDotted}
+            onclick={() => toggleSelectedDotted()}
+            title="Dotted (D)"
+            aria-label="Toggle dotted"
+            aria-pressed={app.isDotted}
           >
-            {@render noteIcon(duration.value)}
+            <svg width="16" height="18" viewBox="0 0 24 30" aria-hidden="true" style="display:block">
+              <circle cx="12" cy="15" r="3.5" fill="currentColor"/>
+            </svg>
           </button>
-        {/each}
 
-        <!-- Dot -->
-        <button
-          class="tbar-btn"
-          class:active={app.isDotted}
-          onclick={() => toggleSelectedDotted()}
-          title="Dotted (D)"
-          aria-label="Toggle dotted"
-          aria-pressed={app.isDotted}
-        >
-          <svg width="16" height="18" viewBox="0 0 24 30" aria-hidden="true" style="display:block">
-            <circle cx="12" cy="15" r="3.5" fill="currentColor"/>
-          </svg>
-        </button>
-
-        <!-- Rest mode -->
-        <button
-          class="tbar-btn tbar-btn--wide"
-          class:active={traceRestMode}
-          onclick={() => toggleSelectedRest()}
-          title="Rest mode (R)"
-          aria-label="Toggle rest mode"
-          aria-pressed={traceRestMode}
-        >
-          <svg width="10" height="16" viewBox="0 0 14 22" fill="none" aria-hidden="true" style="display:block">
-            <path d="M3 3 L8 9 L4 12 L9 18 L5 21" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-          <span>Rest</span>
-        </button>
-
-        <div class="tbar-divider"></div>
-
-        <!-- Source staff -->
-        <select class="tbar-select" bind:value={sourceStaffIndex} aria-label="Trace source staff">
-          {#each debug.staves as staff}
-            <option value={staff.index}>Image {staff.index + 1} ({staff.clef})</option>
-          {/each}
-        </select>
-
-        <!-- Clef override for source staff -->
-        <select
-          class="tbar-select"
-          value={getStaffClef(sourceStaffIndex)}
-          onchange={(e) => { clefOverrides[sourceStaffIndex] = e.currentTarget.value as Clef; }}
-          aria-label="Clef override"
-          title="Override detected clef for this staff"
-        >
-          <option value="treble">Treble</option>
-          <option value="bass">Bass</option>
-        </select>
-
-        <button
-          class="tbar-btn tbar-btn--wide"
-          onclick={autoMatch}
-          title="Auto-detect notes for this staff"
-          aria-label="Auto detect notes"
-        >
-          Auto Match
-        </button>
-
-        <label class="tbar-checkbox-label" title="Inspect OMR: teal dot=template-matched notehead, cyan crosshair=final note">
-          <input type="checkbox" bind:checked={showDebugDetails} />
-          <span>Inspect OMR</span>
-        </label>
-
-        {#if showDebugDetails && debug.omrCounts}
-          <span class="tbar-counts" title="Detection stages: raw NCC candidates → after 2D non-max suppression → final notes (after chord cap)">
-            raw {debug.omrCounts.raw} → nms {debug.omrCounts.afterNms} → final {debug.omrCounts.final} · maxNCC {debug.omrCounts.maxNcc.toFixed(2)} · shapeRej {debug.omrCounts.shapeRej} · bands={debug.omrCounts.bands[0]}/{debug.omrCounts.bands[1]}/{debug.omrCounts.bands[2]}
-          </span>
-        {/if}
-
-        <!-- Zoom -->
-        <button class="tbar-btn" onclick={() => zoomBy(-0.25)} aria-label="Zoom out" title="Zoom out"><ZoomOut size={14} /></button>
-        <span class="tbar-zoom">{Math.round(zoom * 100)}%</span>
-        <button class="tbar-btn" onclick={() => zoomBy(0.25)} aria-label="Zoom in" title="Zoom in"><ZoomIn size={14} /></button>
-
-        <!-- Status -->
-        <span class="tbar-status">{lastLabel || `→ ${activeStaffLabel}`}</span>
-
-        <div class="tbar-divider"></div>
-
-        <!-- Actions -->
-        {#if selectedMark}
+          <!-- Rest mode -->
           <button
             class="tbar-btn tbar-btn--wide"
-            style="color: #ef4444; border-color: #fca5a5; background: #fee2e2"
-            onclick={() => {
-              marks = marks.filter(m => m.id !== selectedMarkId);
-              selectedMarkId = null;
-              lastLabel = 'Deleted note';
-            }}
-            title="Delete selected note"
-            aria-label="Delete selected note"
+            class:active={traceRestMode}
+            onclick={() => toggleSelectedRest()}
+            title="Rest mode (R)"
+            aria-label="Toggle rest mode"
+            aria-pressed={traceRestMode}
           >
-            Delete Note
+            <svg width="10" height="16" viewBox="0 0 14 22" fill="none" aria-hidden="true" style="display:block">
+              <path d="M3 3 L8 9 L4 12 L9 18 L5 21" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>Rest</span>
           </button>
-        {/if}
-        <button class="tbar-btn" onclick={undoTraceMark} disabled={marks.length === 0} aria-label="Undo last mark" title="Undo (Ctrl+Z)"><Undo2 size={14} /></button>
-        <button class="tbar-btn" onclick={playTracePreview} disabled={previewMeasures.length === 0 || tracePlaying} aria-label="Play traced notes" title="Play"><Play size={14} /></button>
-        <button class="tbar-btn tbar-btn--wide" onclick={clearMarks} disabled={marks.length === 0} aria-label="Clear marks">Clear</button>
-        <button class="tbar-btn tbar-btn--wide tbar-btn--primary" onclick={saveTrace} aria-label="Save to active staff">Save</button>
-        <button class="tbar-btn" onclick={() => app.closeTraceImage()} aria-label="Close trace image" title="Close"><X size={14} /></button>
+
+          <div class="tbar-divider"></div>
+
+          <!-- Source staff -->
+          <select class="tbar-select" bind:value={sourceStaffIndex} aria-label="Trace source staff">
+            {#each debug.staves as staff}
+              <option value={staff.index}>Image {staff.index + 1} ({staff.clef})</option>
+            {/each}
+          </select>
+
+          <!-- Clef override for source staff -->
+          <select
+            class="tbar-select"
+            value={getStaffClef(sourceStaffIndex)}
+            onchange={(e) => { clefOverrides[sourceStaffIndex] = e.currentTarget.value as Clef; }}
+            aria-label="Clef override"
+            title="Override detected clef for this staff"
+          >
+            <option value="treble">Treble</option>
+            <option value="bass">Bass</option>
+          </select>
+
+          <button
+            class="tbar-btn tbar-btn--wide"
+            onclick={autoMatch}
+            title="Auto-detect notes for this staff"
+            aria-label="Auto detect notes"
+          >
+            Auto Match
+          </button>
+
+          <label class="tbar-checkbox-label" title="Inspect OMR: teal dot=template-matched notehead, cyan crosshair=final note">
+            <input type="checkbox" bind:checked={showDebugDetails} />
+            <span>Inspect OMR</span>
+          </label>
+
+          <!-- Zoom -->
+          <button class="tbar-btn" onclick={() => zoomBy(-0.25)} aria-label="Zoom out" title="Zoom out"><ZoomOut size={14} /></button>
+          <span class="tbar-zoom">{Math.round(zoom * 100)}%</span>
+          <button class="tbar-btn" onclick={() => zoomBy(0.25)} aria-label="Zoom in" title="Zoom in"><ZoomIn size={14} /></button>
+
+          <div class="tbar-spacer"></div>
+
+          <!-- Actions -->
+          {#if selectedMark}
+            <button
+              class="tbar-btn tbar-btn--wide"
+              style="color: #ef4444; border-color: #fca5a5; background: #fee2e2"
+              onclick={() => {
+                marks = marks.filter(m => m.id !== selectedMarkId);
+                selectedMarkId = null;
+                lastLabel = 'Deleted note';
+              }}
+              title="Delete selected note"
+              aria-label="Delete selected note"
+            >
+              Delete Note
+            </button>
+          {/if}
+          <button class="tbar-btn" onclick={undoTraceMark} disabled={marks.length === 0} aria-label="Undo last mark" title="Undo (Ctrl+Z)"><Undo2 size={14} /></button>
+          <button class="tbar-btn" onclick={playTracePreview} disabled={previewMeasures.length === 0 || tracePlaying} aria-label="Play traced notes" title="Play"><Play size={14} /></button>
+          <button class="tbar-btn tbar-btn--wide" onclick={clearMarks} disabled={marks.length === 0} aria-label="Clear marks">Clear</button>
+          <button class="tbar-btn tbar-btn--wide tbar-btn--primary" onclick={saveTrace} aria-label="Save to active staff">Save</button>
+        </div>
+
+        <!-- Row 2: Debug overlays + counts + status -->
+        <div class="tbar-row tbar-row--debug">
+          {#if showDebugDetails && debug.omrCounts}
+            <span class="tbar-counts" title="Detection stages: raw NCC candidates → after 2D non-max suppression → final notes (after chord cap)">
+              raw {debug.omrCounts.raw} → nms {debug.omrCounts.afterNms} → final {debug.omrCounts.final} · maxNCC {debug.omrCounts.maxNcc.toFixed(2)} · shapeRej {debug.omrCounts.shapeRej}
+            </span>
+          {/if}
+
+          {#if debug.omrStages}
+            <label class="tbar-checkbox-label" title="Staff prediction overlay (red)">
+              <input type="checkbox" bind:checked={showStaffPred} />
+              <span style="color:#ff4444">Staff</span>
+            </label>
+            <label class="tbar-checkbox-label" title="Symbol prediction overlay (blue)">
+              <input type="checkbox" bind:checked={showSymbolPred} disabled={!debug.omrStages?.symbolPred} />
+              <span style="color:#4444ff" class:opacity-40={!debug.omrStages?.symbolPred}>Sym</span>
+            </label>
+            <label class="tbar-checkbox-label" title="Notehead prediction overlay (green)">
+              <input type="checkbox" bind:checked={showNoteheadPred} disabled={!debug.omrStages?.noteheadPred} />
+              <span style="color:#44ff44" class:opacity-40={!debug.omrStages?.noteheadPred}>Note</span>
+            </label>
+            <label class="tbar-checkbox-label" title="Stems/rests prediction overlay (orange)">
+              <input type="checkbox" bind:checked={showStemsRestsPred} disabled={!debug.omrStages?.stemsRestsPred} />
+              <span style="color:#ffaa00" class:opacity-40={!debug.omrStages?.stemsRestsPred}>Stem/Rest</span>
+            </label>
+            <label class="tbar-checkbox-label" title="Clefs/keys prediction overlay (purple)">
+              <input type="checkbox" bind:checked={showClefsKeysPred} disabled={!debug.omrStages?.clefsKeysPred} />
+              <span style="color:#aa44ff" class:opacity-40={!debug.omrStages?.clefsKeysPred}>Clef/Key</span>
+            </label>
+            <label class="tbar-checkbox-label" title="Raw connected components">
+              <input type="checkbox" bind:checked={showRawComponents} disabled={!debug.omrStages?.rawComponents} />
+              <span class:opacity-40={!debug.omrStages?.rawComponents}>Components</span>
+            </label>
+          {/if}
+
+          <div class="tbar-spacer"></div>
+          <span class="tbar-status">{lastLabel || `→ ${activeStaffLabel}`}</span>
+          {#if selectedMark}
+            <span class="tbar-counts">
+              {selectedMark.isRest ? 'Rest' : `${selectedMark.label}${selectedMark.dotted ? '.' : ''}`} · drag to move
+            </span>
+          {/if}
+        </div>
+
+        <button class="tbar-btn tbar-btn--close" onclick={() => app.closeTraceImage()} aria-label="Close trace image" title="Close"><X size={16} /></button>
       </div>
 
       {#if previewStaff}
@@ -583,12 +760,9 @@
             <span>{previewMeasures.length} {previewMeasures.length === 1 ? 'segment' : 'segments'}</span>
           </div>
           <div class="trace-preview-scroll">
-            <StaffRenderer
+            <OsmdStaffRenderer
               staff={previewStaff}
               sheet={previewSheet}
-              isFirst={true}
-              compact={true}
-              screenSize="desktop"
             />
           </div>
         </div>
@@ -638,30 +812,52 @@
             </div>
           {/if}
 
-          <svg viewBox={`0 0 ${debug.width} ${debug.height}`} preserveAspectRatio="xMidYMin meet">
+          <svg bind:this={overlaySvgEl} viewBox={`0 0 ${debug.width} ${debug.height}`} preserveAspectRatio="xMidYMin meet">
+            <!-- Prediction map overlays -->
+            {#each Object.entries(debugMapUrls) as [key, url]}
+              {#if url}
+                <image href={url} width={debug.width} height={debug.height} style="opacity:0.5"/>
+              {/if}
+            {/each}
+
             {#each debug.staves as staff}
               <!-- Extra dashed reference line above -->
-              <line
-                x1={staff.x1} x2={staff.x2} y1={staff.lines[0] - staff.spacing} y2={staff.lines[0] - staff.spacing}
+              <polyline
+                points={staffStepPathPoints(staff, 10)}
                 class="staff-extra"
                 class:staff-active={staff.index === sourceStaffIndex}
               />
-              {#each staff.lines as y}
-                <line
-                  x1={staff.x1} x2={staff.x2} y1={y} y2={y}
+              {#each staff.lines as _, lineIndex}
+                <polyline
+                  points={staffStepPathPoints(staff, 8 - lineIndex * 2)}
                   class:staff-bass={staff.clef === 'bass'}
                   class:staff-active={staff.index === sourceStaffIndex}
                 />
               {/each}
               <!-- Extra dashed reference line below -->
-              <line
-                x1={staff.x1} x2={staff.x2} y1={staff.lines[4] + staff.spacing} y2={staff.lines[4] + staff.spacing}
+              <polyline
+                points={staffStepPathPoints(staff, -2)}
                 class="staff-extra"
                 class:staff-active={staff.index === sourceStaffIndex}
               />
             {/each}
             {#each marks as mark}
-              <g>
+              <g
+                class="trace-mark"
+                role="button"
+                tabindex="0"
+                onclick={(event) => handleMarkClick(event, mark)}
+                onkeydown={(event) => {
+                  if (event.key !== 'Enter' && event.key !== ' ') return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  selectMark(mark);
+                }}
+                onpointerdown={(event) => handleMarkPointerDown(event, mark)}
+                onpointermove={handleMarkPointerMove}
+                onpointerup={finishMarkDrag}
+                onpointercancel={finishMarkDrag}
+              >
                 {#if mark.isRest}
                   <rect x={mark.x - 7} y={mark.y - 6} width="14" height="12" class="trace-rest" class:selected={mark.id === selectedMarkId} />
                 {:else}
@@ -671,6 +867,26 @@
                 <text x={mark.x + 11} y={mark.y - 8}>{mark.label}{mark.dotted ? '.' : ''}</text>
               </g>
             {/each}
+
+            {#if showRawComponents && debug.omrStages?.rawComponents}
+              {#each debug.omrStages.rawComponents as comp}
+                {#if comp.staffIndex === sourceStaffIndex}
+                  <rect
+                    x={comp.x}
+                    y={comp.y}
+                    width={comp.w}
+                    height={comp.h}
+                    fill="none"
+                    stroke={comp.hasStem ? '#f59e0b' : '#8b5cf6'}
+                    stroke-width="1"
+                    stroke-dasharray="3 2"
+                    opacity="0.8"
+                  >
+                    <title>Component ({comp.w}x{comp.h})</title>
+                  </rect>
+                {/if}
+              {/each}
+            {/if}
 
             {#if showDebugDetails && debug.components}
               {#each debug.components as comp}
@@ -742,25 +958,48 @@
   }
 
   .trace-panel {
-    width: min(98vw, 1500px);
-    max-height: 96vh;
+    position: relative;
+    width: min(98vw, 1800px);
+    height: min(98vh, 1600px);
     overflow: hidden;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--surface);
     box-shadow: 0 24px 70px rgb(0 0 0 / 0.28);
+    display: grid;
+    grid-template-rows: auto auto 1fr;
   }
 
   /* ── Toolbar ── */
   .trace-toolbar {
+    border-bottom: 1px solid var(--line);
+    flex-shrink: 0;
+    position: relative;
+  }
+
+  .tbar-row {
     display: flex;
     align-items: center;
     gap: 4px;
-    min-height: 46px;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--line);
-    flex-shrink: 0;
-    overflow-x: auto;
+    min-height: 38px;
+    padding: 4px 10px;
+    flex-wrap: wrap;
+  }
+
+  .tbar-row:first-child {
+    padding-right: 46px;
+  }
+
+  .tbar-row--debug {
+    border-top: 1px solid color-mix(in oklch, var(--line) 50%, transparent);
+    min-height: 32px;
+    padding: 2px 10px;
+    background: color-mix(in oklch, var(--surface-2) 30%, var(--surface));
+  }
+
+  .tbar-spacer {
+    flex: 1;
+    min-width: 8px;
   }
 
   .tbar-btn {
@@ -930,9 +1169,24 @@
   /* ── Canvas ── */
   .trace-canvas {
     position: relative;
-    max-height: calc(94vh - 142px);
     overflow: auto;
     cursor: crosshair;
+  }
+
+  .tbar-btn--close {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    z-index: 5;
+    border: none;
+    background: transparent;
+    color: var(--ink-3);
+    min-width: 28px;
+    min-height: 28px;
+  }
+  .tbar-btn--close:hover {
+    background: color-mix(in oklch, var(--ink-3) 12%, transparent);
+    color: var(--ink-1);
   }
 
   .trace-stage {
@@ -953,7 +1207,7 @@
   .trace-stage svg {
     position: absolute;
     inset: 0;
-    pointer-events: none;
+    pointer-events: auto;
   }
 
   .trace-stage svg,
@@ -966,7 +1220,8 @@
   }
 
   /* Staff lines — scoped to trace-stage to avoid bleeding into note icons */
-  .trace-stage line {
+  .trace-stage polyline {
+    fill: none;
     stroke: rgb(245 65 65 / 0.28);
     stroke-width: 1.4;
     vector-effect: non-scaling-stroke;
@@ -994,6 +1249,15 @@
 
   .trace-stage .staff-extra.staff-active {
     stroke: rgb(245 65 65 / 0.45);
+  }
+
+  .trace-stage .trace-mark {
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .trace-stage .trace-mark:active {
+    cursor: grabbing;
   }
 
   .trace-stage .trace-note {

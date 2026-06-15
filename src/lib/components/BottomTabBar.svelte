@@ -305,6 +305,25 @@
     <div class="h-px bg-(--line) my-3"></div>
 
     <div class="mb-1">
+      <div class="btb-field-label mb-2">Playback</div>
+      <div class="grid gap-2">
+        <div class="btb-seg" role="group" aria-label="Playback scope">
+          <button class:active={app.playbackMode === 'active'} onclick={() => { app.playbackMode = 'active'; }}>One</button>
+          <button class:active={app.playbackMode === 'linked'} onclick={() => { app.playbackMode = 'linked'; }}>Linked</button>
+          <button class:active={app.playbackMode === 'selected'} onclick={() => { app.playbackMode = 'selected'; }}>Selected</button>
+          <button class:active={app.playbackMode === 'all'} onclick={() => { app.playbackMode = 'all'; }}>All</button>
+        </div>
+        <div class="btb-seg" role="group" aria-label="Playback voice">
+          <button class:active={app.playbackVoiceMode === 'all'} onclick={() => { app.playbackVoiceMode = 'all'; }}>Both</button>
+          <button class:active={app.playbackVoiceMode === 1} onclick={() => { app.playbackVoiceMode = 1; }}>V1</button>
+          <button class:active={app.playbackVoiceMode === 2} onclick={() => { app.playbackVoiceMode = 2; }}>V2</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="h-px bg-(--line) my-3"></div>
+
+    <div class="mb-1">
       <div class="btb-field-label mb-2">Add Staff</div>
       <div class="flex gap-2 items-center">
         <button
@@ -558,6 +577,31 @@
     border-color: color-mix(in oklch, var(--accent) 76%, black);
     color: var(--key-white);
     box-shadow: 0 3px 10px color-mix(in oklch, var(--accent) 28%, transparent);
+  }
+
+  .btb-seg {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+
+  .btb-seg button {
+    flex: 1;
+    height: 34px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-3);
+    cursor: pointer;
+    font: 700 12px/1 Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .btb-seg button.active {
+    background: var(--accent);
+    color: var(--key-white);
   }
 
   /* Select/input with focus color-mix */

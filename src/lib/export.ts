@@ -7,8 +7,9 @@ import {
   type Sheet,
   type Staff,
 } from './music';
+import { sheetToMusicXml } from './musicxml';
 
-export type ExportFormat = 'pdf' | 'png' | 'svg' | 'midi';
+export type ExportFormat = 'pdf' | 'png' | 'svg' | 'midi' | 'musicxml';
 export type PaperSize = 'a4' | 'letter';
 
 const PAGE_DIMS_MM: Record<PaperSize, [number, number]> = {
@@ -183,13 +184,7 @@ function shouldOmitFromExport(el: Element): boolean {
   return exportOnlyClasses.some(cls => el.classList?.contains(cls));
 }
 
-const exportOnlyClasses = [
-  'cursor-blink',
-  'measure-hit',
-  'note-hit',
-  'selection-halo',
-  'sheet-preview',
-];
+const exportOnlyClasses: string[] = [];
 
 function removeExportOnlyElements(el: Element): void {
   for (const cls of exportOnlyClasses) {
@@ -255,6 +250,12 @@ function sanitizeFilename(s: string): string {
 
 export async function exportSheet(sheet: Sheet, opts: ExportOptions): Promise<void> {
   const base = sanitizeFilename(opts.title || sheet.title);
+
+  if (opts.format === 'musicxml') {
+    const xml = sheetToMusicXml(sheet, { title: opts.title, composer: opts.composer });
+    downloadBlob(new Blob([xml], { type: 'application/vnd.recordare.musicxml+xml' }), `${base}.musicxml`);
+    return;
+  }
 
   if (opts.format === 'midi') {
     downloadBlob(buildMidiBlob(sheet, opts), `${base}.mid`);

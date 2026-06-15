@@ -74,6 +74,17 @@ export function keySignatureAccidentalFor(name: NoteName, keySignature: number):
   return '';
 }
 
+export function normalizeAccidentalForKey(
+  name: NoteName,
+  accidental: Accidental,
+  keySignature: number,
+): Accidental {
+  const keyAccidental = keySignatureAccidentalFor(name, keySignature);
+  if (accidental === keyAccidental) return '';
+  if (accidental === 'n' && keyAccidental === '') return '';
+  return accidental;
+}
+
 export function noteToMidiInKey(
   name: NoteName,
   accidental: Accidental,
@@ -97,13 +108,24 @@ export function midiToNoteInKey(midi: number, keySignature: number): { name: Not
   const keyCandidates = NOTE_ORDER
     .map(name => noteCandidateForMidi(midi, name, keySignatureAccidentalFor(name, keySignature), keySignature))
     .filter((note): note is { name: NoteName; accidental: Accidental; octave: number } => !!note);
-  if (keyCandidates.length > 0) return keyCandidates[0];
+  if (keyCandidates.length > 0) {
+    const note = keyCandidates[0];
+    return {
+      ...note,
+      accidental: normalizeAccidentalForKey(note.name, note.accidental, keySignature),
+    };
+  }
 
   const accidentalOrder: Accidental[] = ['n', keySignature < 0 ? 'b' : '#', keySignature < 0 ? '#' : 'b'];
   for (const accidental of accidentalOrder) {
     for (const name of NOTE_ORDER) {
       const note = noteCandidateForMidi(midi, name, accidental, keySignature);
-      if (note) return note;
+      if (note) {
+        return {
+          ...note,
+          accidental: normalizeAccidentalForKey(note.name, note.accidental, keySignature),
+        };
+      }
     }
   }
 
@@ -136,6 +158,14 @@ export function noteToStaffStep(name: NoteName, octave: number, clef: Clef): num
   // bass:   G2 = 2*7+4 = 18 = step 0 (bottom line)
   const ref = clef === 'treble' ? 30 : 18;
   return diatonic - ref;
+}
+
+export function staffStepToNote(step: number, clef: Clef): { name: NoteName; octave: number } {
+  const ref = clef === 'treble' ? 30 : 18;
+  const diatonic = ref + step;
+  const octave = Math.floor(diatonic / 7);
+  const index = ((diatonic % 7) + 7) % 7;
+  return { name: NOTE_ORDER[index], octave };
 }
 
 export function durationToBeats(duration: Duration, dotted: boolean): number {
@@ -233,6 +263,73 @@ export function normalizeChordFlags(notes: Note[]): Note[] {
     if (prev.isRest || note.isRest) return { ...note, chord: undefined };
     if ((prev.voice ?? 1) !== (note.voice ?? 1)) return { ...note, chord: undefined };
     return note;
+  });
+}
+
+type ReflowGroup = {
+  onset: number;
+  duration: number;
+  notes: Note[];
+};
+
+function voiceGroups(notes: Note[], voice: 1 | 2): ReflowGroup[] {
+  const voiceNotes = notes.filter(note => (note.voice ?? 1) === voice);
+  const groups: ReflowGroup[] = [];
+
+  for (let index = 0; index < voiceNotes.length; index++) {
+    const root = voiceNotes[index];
+    if (!root || root.chord) continue;
+
+    const group = [root];
+    while (voiceNotes[index + 1]?.chord) {
+      group.push(voiceNotes[index + 1]);
+      index++;
+    }
+    groups.push({ onset: 0, duration: noteDurationBeats(root), notes: group });
+  }
+
+  return groups;
+}
+
+function packReflowGroups(groups: ReflowGroup[], capacity: number): ReflowGroup[][] {
+  const packed: ReflowGroup[][] = [];
+  let current: ReflowGroup[] = [];
+  let used = 0;
+
+  for (const group of groups) {
+    if (current.length > 0 && used + group.duration > capacity + BEAT_EPS) {
+      packed.push(current);
+      current = [];
+      used = 0;
+    }
+    current.push({ ...group, onset: used });
+    used += group.duration;
+  }
+
+  if (current.length > 0) packed.push(current);
+  return packed;
+}
+
+export function reflowMeasuresForTimeSignature(
+  measures: Measure[],
+  timeSignature: [number, number],
+): Measure[] {
+  const capacity = getMeasureCapacity(timeSignature);
+  const voice1 = packReflowGroups(measures.flatMap(measure => voiceGroups(measure.notes, 1)), capacity);
+  const voice2 = packReflowGroups(measures.flatMap(measure => voiceGroups(measure.notes, 2)), capacity);
+  const measureCount = Math.max(voice1.length, voice2.length, 1);
+
+  return Array.from({ length: measureCount }, (_, index) => {
+    const template = measures[index] ?? createEmptyMeasure();
+    const entries = [
+      ...(voice1[index] ?? []).map(group => ({ ...group, voice: 1 as const })),
+      ...(voice2[index] ?? []).map(group => ({ ...group, voice: 2 as const })),
+    ];
+    const notes = entries
+      .sort((a, b) => (a.onset - b.onset) || (a.voice - b.voice))
+      .flatMap(entry => entry.notes);
+
+    return { ...template, notes: normalizeChordFlags(notes) };
   });
 }
 

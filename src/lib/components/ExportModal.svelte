@@ -100,12 +100,13 @@
       <!-- Format -->
       <div class="flex flex-col gap-1.5">
         <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Format</span>
-        <div class="grid grid-cols-4 gap-2">
+        <div class="grid grid-cols-5 gap-2">
           {#each [
             { v: 'pdf' as const, label: 'PDF', Icon: FileDown },
             { v: 'png' as const, label: 'PNG', Icon: FileImage },
             { v: 'svg' as const, label: 'SVG', Icon: FileCode },
             { v: 'midi' as const, label: 'MIDI', Icon: Music },
+            { v: 'musicxml' as const, label: 'XML', Icon: FileCode },
           ] as opt}
             {@const active = format === opt.v}
             <button

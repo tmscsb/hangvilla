@@ -1,8 +1,8 @@
 import {
   type Sheet, type Note, type Staff, type Measure, type Clef, type Duration, type Accidental, type NoteName,
   createNewSheet, createEmptyMeasure, createEmptyStaff, genId,
-  getMeasureCapacity, durationToBeats, measureUsedBeats, measureUsedBeatsForVoice, BEAT_EPS,
-  getChordRange, noteToMidiInKey, midiToNoteInKey, normalizeChordFlags,
+  getMeasureCapacity, durationToBeats, noteDurationBeats, measureUsedBeats, measureUsedBeatsForVoice, BEAT_EPS,
+  getChordRange, noteToMidiInKey, midiToNoteInKey, normalizeChordFlags, reflowMeasuresForTimeSignature,
 } from '$lib/music';
 import type { ImageOmrDebug } from '$lib/image-omr';
 
@@ -25,6 +25,7 @@ type HistorySnapshot = {
   replaceMode: boolean;
   selectedVoice: 1 | 2;
   playbackMode: 'active' | 'linked' | 'selected' | 'all';
+  playbackVoiceMode: 'all' | 1 | 2;
   selectedPlaybackStaffIds: string[];
   recordMode: boolean;
 };
@@ -33,6 +34,78 @@ type AddedNoteResult = {
   noteId: string;
   measureId: string;
 } | null;
+
+type TimedNoteGroup = {
+  onset: number;
+  duration: number;
+  notes: Note[];
+};
+
+type MergeEntry = {
+  onset: number;
+  lane: 1 | 2;
+  notes: Note[];
+};
+
+function timedMeasureGroups(notes: Note[]): TimedNoteGroup[] {
+  const groups: TimedNoteGroup[] = [];
+  let onset = 0;
+
+  for (let i = 0; i < notes.length; i++) {
+    const note = notes[i];
+    if (!note || note.chord) continue;
+
+    const group: Note[] = [note];
+    let cursor = i + 1;
+    while (cursor < notes.length && notes[cursor]?.chord) {
+      group.push(notes[cursor]);
+      cursor += 1;
+    }
+
+    const duration = noteDurationBeats(note);
+    groups.push({ onset, duration, notes: group });
+    onset += duration;
+  }
+
+  return groups;
+}
+
+function mergeMeasuresByTiming(
+  measure1: Measure | undefined,
+  measure2: Measure | undefined,
+): Measure {
+  const mergedEntries: MergeEntry[] = [
+    ...timedMeasureGroups(measure1?.notes ?? []).map((group1): MergeEntry => ({
+      onset: group1.onset,
+      lane: 1,
+      notes: group1.notes.map((note, noteIndex) => ({
+        ...note,
+        voice: undefined,
+        chord: noteIndex === 0 ? undefined : true,
+      })),
+    })),
+    ...timedMeasureGroups(measure2?.notes ?? []).map((group2): MergeEntry => ({
+      onset: group2.onset,
+      lane: 2,
+      notes: group2.notes.map((note, noteIndex) => ({
+        ...note,
+        voice: 2 as const,
+        chord: noteIndex === 0 ? undefined : true,
+      })),
+    })),
+  ];
+
+  const notes = mergedEntries
+    .sort((a, b) => (a.onset - b.onset) || (a.lane - b.lane))
+    .flatMap((entry) => entry.notes);
+
+  return {
+    id: measure1?.id ?? genId(),
+    notes: normalizeChordFlags(notes),
+    repeatStart: measure1?.repeatStart ?? measure2?.repeatStart,
+    repeatEnd: measure1?.repeatEnd ?? measure2?.repeatEnd,
+  };
+}
 
 function loadSheets(): Sheet[] {
   if (typeof localStorage === 'undefined') return [createNewSheet('First Sheet')];
@@ -75,6 +148,7 @@ class AppState {
   playingNoteId = $state<string | null>(null);
   playingNoteIds = $state<string[]>([]);
   playbackMode = $state<'active' | 'linked' | 'selected' | 'all'>('all');
+  playbackVoiceMode = $state<'all' | 1 | 2>('all');
   selectedPlaybackStaffIds = $state<string[]>([]);
 
   hoveredMidi = $state<number | null>(null);
@@ -155,6 +229,7 @@ class AppState {
       replaceMode: this.replaceMode,
       selectedVoice: this.selectedVoice,
       playbackMode: this.playbackMode,
+      playbackVoiceMode: this.playbackVoiceMode,
       selectedPlaybackStaffIds: [...this.selectedPlaybackStaffIds],
       recordMode: this.recordMode,
     };
@@ -175,6 +250,7 @@ class AppState {
     this.replaceMode = snapshot.replaceMode;
     this.selectedVoice = snapshot.selectedVoice ?? 1;
     this.playbackMode = snapshot.playbackMode;
+    this.playbackVoiceMode = snapshot.playbackVoiceMode ?? 'all';
     this.selectedPlaybackStaffIds = [...snapshot.selectedPlaybackStaffIds];
     this.recordMode = snapshot.recordMode;
     this.recordLast = null;
@@ -208,6 +284,26 @@ class AppState {
         this.historyBefore = null;
         this.historyChanged = false;
       }
+    }
+  }
+
+  beginHistoryBatch(): void {
+    if (this.historyDepth === 0) {
+      this.historyBefore = this.createSnapshot();
+      this.historyChanged = false;
+    }
+    this.historyDepth += 1;
+  }
+
+  endHistoryBatch(): void {
+    if (this.historyDepth <= 0) return;
+    this.historyDepth -= 1;
+    if (this.historyDepth === 0) {
+      if (this.historyChanged && this.historyBefore) {
+        this.pushUndo(this.historyBefore);
+      }
+      this.historyBefore = null;
+      this.historyChanged = false;
     }
   }
 
@@ -348,7 +444,20 @@ class AppState {
   }
 
   setTimeSignature(ts: [number, number]): void {
-    this.mutCurrent(s => ({ ...s, timeSignature: ts }));
+    this.mutCurrent(sheet => ({
+      ...sheet,
+      timeSignature: ts,
+      staves: sheet.staves.map(staff => ({
+        ...staff,
+        measures: reflowMeasuresForTimeSignature(staff.measures, ts),
+      })),
+    }));
+
+    const selected = this.getSelectedNoteLocation();
+    if (selected) {
+      if ((selected.note.voice ?? 1) === 2) this.selectedMeasureIdV2 = selected.measure.id;
+      else this.selectedMeasureId = selected.measure.id;
+    }
   }
 
   setKeySignature(ks: number): void {
@@ -398,10 +507,16 @@ class AppState {
 
   removeStaff(staffId: string): void {
     this.mutCurrent(sheet => {
-      if (sheet.staves.length <= 1) return sheet;
       return { ...sheet, staves: sheet.staves.filter(s => s.id !== staffId) };
     });
-    if (this.activeStaffId === staffId) this.activeStaffId = null;
+    if (this.activeStaffId === staffId) {
+      this.activeStaffId = null;
+      this.selectedNoteId = null;
+      this.selectedMeasureId = null;
+      this.selectedMeasureIdV2 = null;
+      this.selectedMeasureExplicit = false;
+      this.recordLast = null;
+    }
     this.selectedPlaybackStaffIds = this.selectedPlaybackStaffIds.filter(id => id !== staffId);
   }
 
@@ -515,6 +630,19 @@ class AppState {
     });
   }
 
+  disconnectStaffGroup(staffId: string): void {
+    this.mutCurrent(sheet => {
+      const staff = sheet.staves.find(s => s.id === staffId);
+      if (!staff?.groupId) return sheet;
+      return {
+        ...sheet,
+        staves: sheet.staves.map(s =>
+          s.groupId === staff.groupId ? { ...s, groupId: undefined } : s
+        )
+      };
+    });
+  }
+
   disconnectStaves(id1: string, id2: string): void {
     this.mutCurrent(sheet => {
       const i1 = sheet.staves.findIndex(s => s.id === id1);
@@ -553,7 +681,7 @@ class AppState {
       octave,
       duration: this.selectedDuration,
       dotted: this.isDotted,
-      isRest: this.isRest,
+      isRest: false,
       ...(selected.note.voice === 2 ? { voice: 2 as const } : {}),
     });
   }
@@ -571,6 +699,7 @@ class AppState {
     const mid = selected.measure.id;
     const nid = this.selectedNoteId;
     replacement = { ...replacement, id: nid };
+    let replacementMeasureId: string | null = null;
     this.mutCurrent(sheet => {
       const staves = sheet.staves.map(staff => {
         if (staff.id !== sid) return staff;
@@ -597,19 +726,29 @@ class AppState {
         };
 
         const noteVoice = (replacement.voice ?? 1) as 1 | 2;
-        const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap, nid, noteVoice);
+        const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap, noteVoice);
         if (!reflow) return staff;
+        replacementMeasureId = reflow.measures.find(candidate =>
+          candidate.notes.some(note => note.id === nid)
+        )?.id ?? null;
         return { ...staff, measures: reflow.measures };
       });
       return { ...sheet, staves };
     });
+
+    if (replacementMeasureId) {
+      const noteVoice = (replacement.voice ?? 1) as 1 | 2;
+      if (noteVoice === 2) this.selectedMeasureIdV2 = replacementMeasureId;
+      else this.selectedMeasureId = replacementMeasureId;
+    }
+    const nextSelected = this.getSelectedNote();
+    if (nextSelected) this.syncInputFromNote(nextSelected);
   }
 
   private reflowMeasuresFrom(
     measures: Measure[],
     startIndex: number,
     cap: number,
-    anchorNoteId?: string,
     reflowVoice: 1 | 2 = 1
   ): { measures: Measure[]; insertedMeasureIndex: number | null; removedMeasureIndexes: number[] } | null {
     const otherVoice = reflowVoice === 1 ? 2 : 1;
@@ -631,7 +770,6 @@ class AppState {
 
     const nextMeasures: Measure[] = measures.slice(0, startIndex);
     let groupIndex = 0;
-    let anchorMeasureIndex: number | null = null;
     let insertedMeasureIndex: number | null = null;
 
     while (groupIndex < groups.length) {
@@ -647,9 +785,6 @@ class AppState {
         if (notes.length === 0 && measureUsedBeats(candidate) > cap + BEAT_EPS) return null;
 
         notes.push(...groups[groupIndex]);
-        if (anchorNoteId && groups[groupIndex].some(note => note.id === anchorNoteId)) {
-          anchorMeasureIndex = nextMeasures.length;
-        }
         groupIndex++;
       }
 
@@ -657,8 +792,6 @@ class AppState {
     }
 
     if (nextMeasures.length === 0) nextMeasures.push(createEmptyMeasure());
-    if (anchorNoteId && anchorMeasureIndex !== startIndex) return null;
-
     for (let i = 0; i < otherByRelIdx.length; i++) {
       const other = otherByRelIdx[i];
       if (!other || other.length === 0) continue;
@@ -668,9 +801,6 @@ class AppState {
         nextMeasures.push({ ...tmpl, notes: [] });
       }
       nextMeasures[targetIdx] = { ...nextMeasures[targetIdx], notes: normalizeChordFlags([...nextMeasures[targetIdx].notes, ...other]) };
-      if (anchorNoteId && other.some(n => n.id === anchorNoteId)) {
-        anchorMeasureIndex = targetIdx;
-      }
     }
 
     const removedMeasureIndexes: number[] = [];
@@ -684,6 +814,55 @@ class AppState {
   replaceSelectedNoteByMidi(midi: number): void {
     const { name, accidental, octave } = midiToNoteInKey(midi, this.currentSheet.keySignature);
     this.replaceSelectedNote(name, accidental, octave);
+  }
+
+  setNotePitch(
+    staffId: string,
+    measureId: string,
+    noteId: string,
+    name: NoteName,
+    accidental: Accidental,
+    octave: number
+  ): void {
+    this.withHistory(() => {
+      let nextSelected: Note | null = null;
+      this.mutCurrent(sheet => ({
+        ...sheet,
+        staves: sheet.staves.map(staff => {
+          if (staff.id !== staffId) return staff;
+          return {
+            ...staff,
+            measures: staff.measures.map(measure => {
+              if (measure.id !== measureId) return measure;
+              let changed = false;
+              const notes = measure.notes.map(note => {
+                if (note.id !== noteId || note.isRest) return note;
+                const samePitch =
+                  note.noteName === name &&
+                  note.accidental === accidental &&
+                  note.octave === octave;
+                if (samePitch) {
+                  nextSelected = note;
+                  return note;
+                }
+                changed = true;
+                nextSelected = { ...note, noteName: name, accidental, octave };
+                return nextSelected;
+              });
+              return changed ? { ...measure, notes } : measure;
+            })
+          };
+        })
+      }));
+
+      if (!nextSelected) return;
+      this.activeStaffId = staffId;
+      this.selectedNoteId = noteId;
+      this.selectedMeasureExplicit = false;
+      if ((nextSelected.voice ?? 1) === 2) this.selectedMeasureIdV2 = measureId;
+      else this.selectedMeasureId = measureId;
+      this.syncInputFromNote(nextSelected);
+    });
   }
 
   addNote(
@@ -733,12 +912,15 @@ class AppState {
             measures.push(newMeasure);
             addedMeasureId = newMeasure.id;
           } else {
-            const insertIndex = insertBeforeNoteId ? target.notes.findIndex(n => n.id === insertBeforeNoteId) : -1;
+            const selectedInsertIndex = insertBeforeNoteId ? target.notes.findIndex(n => n.id === insertBeforeNoteId) : -1;
+            const insertIndex = selectedInsertIndex >= 0
+              ? getChordRange(target.notes, selectedInsertIndex).start
+              : -1;
             if (insertIndex >= 0) {
               const notes = [...target.notes];
               notes.splice(insertIndex, 0, note);
               measures[measureIndex] = { ...target, notes: normalizeChordFlags(notes) };
-              const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap, undefined, voice);
+              const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap, voice);
               if (!reflow) return staff;
               const addedMeasure = reflow.measures.find(measure => measure.notes.some(n => n.id === note.id));
               addedMeasureId = addedMeasure?.id ?? null;
@@ -987,7 +1169,7 @@ class AppState {
             ...measure,
             notes: normalizeChordFlags(measure.notes.filter(note => note.id !== noteId))
           };
-          const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap, undefined, reflowVoice);
+          const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap, reflowVoice);
           if (!reflow) return staff;
           return { ...staff, measures: reflow.measures };
         });
@@ -1315,19 +1497,19 @@ class AppState {
       const maxLen = Math.max(s1.measures.length, s2.measures.length);
       const mergedMeasures: Measure[] = [];
       for (let i = 0; i < maxLen; i++) {
-        const m1 = s1.measures[i];
-        const m2 = s2.measures[i];
-        const v1Notes = m1 ? m1.notes : [];
-        const v2Notes = m2 ? m2.notes.map(n => ({ ...n, voice: 2 as const })) : [];
-        mergedMeasures.push({
-          id: m1?.id ?? genId(),
-          notes: normalizeChordFlags([...v1Notes, ...v2Notes]),
-          repeatStart: m1?.repeatStart,
-          repeatEnd: m1?.repeatEnd,
-        });
+        mergedMeasures.push(
+          mergeMeasuresByTiming(s1.measures[i], s2.measures[i])
+        );
       }
 
-      const merged: Staff = { ...s1, measures: mergedMeasures, voice2Clef: s2.clef };
+      const merged: Staff = {
+        ...s1,
+        groupId: undefined,
+        splitAt: undefined,
+        splitClef: undefined,
+        measures: mergedMeasures,
+        voice2Clef: s2.clef,
+      };
       return {
         ...sheet,
         staves: sheet.staves.map((s, i) => i === i1 ? merged : s).filter((_, i) => i !== i2),
@@ -1337,7 +1519,10 @@ class AppState {
     this.selectedMeasureId = null;
     this.selectedNoteId = null;
     this.selectedMeasureExplicit = false;
-    this.selectedPlaybackStaffIds = this.selectedPlaybackStaffIds.filter(id => id !== staffId2);
+    const hadSecondSelected = this.selectedPlaybackStaffIds.includes(staffId2);
+    const selectedPlayback = new Set(this.selectedPlaybackStaffIds.filter(id => id !== staffId2));
+    if (hadSecondSelected) selectedPlayback.add(staffId1);
+    this.selectedPlaybackStaffIds = [...selectedPlayback];
   }
 
   splitStaffVoices(staffId: string): void {

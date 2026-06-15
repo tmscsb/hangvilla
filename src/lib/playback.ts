@@ -4,6 +4,7 @@ import { durationToBeats, getMeasureCapacity, noteToMidiInKey } from '$lib/music
 import type { Measure, Note, Staff } from '$lib/music';
 
 let stopRef: (() => void) | null = null;
+type PlaybackVoiceMode = 'all' | 1 | 2;
 
 export async function togglePlayback(): Promise<void> {
   if (app.isPlaying) {
@@ -14,7 +15,7 @@ export async function togglePlayback(): Promise<void> {
   const sheet = app.currentSheet;
   const secPerBeat = 60 / sheet.tempo;
   const playbackStaffIds = app.resolvePlaybackStaffIds();
-  const timeline = buildPlaybackTimeline(sheet.staves, playbackStaffIds, secPerBeat);
+  const timeline = buildPlaybackTimeline(sheet.staves, playbackStaffIds, secPerBeat, app.playbackVoiceMode);
   const events = timeline.events;
   if (!events.length) return;
 
@@ -93,7 +94,12 @@ type PlaybackEvent = {
   notes: Array<{ note: Note; durationSec: number }>;
 };
 
-function buildPlaybackTimeline(staves: Staff[], staffIds: string[], secPerBeat: number): {
+function buildPlaybackTimeline(
+  staves: Staff[],
+  staffIds: string[],
+  secPerBeat: number,
+  playbackVoiceMode: PlaybackVoiceMode
+): {
   events: PlaybackEvent[];
   durationSec: number;
 } {
@@ -103,7 +109,7 @@ function buildPlaybackTimeline(staves: Staff[], staffIds: string[], secPerBeat: 
 
   for (const group of buildSequentialStaffGroups(staves, selected)) {
     if (!group.some(staffHasContent)) continue;
-    const groupTimeline = buildPlaybackEvents(group, secPerBeat, cursorBeat);
+    const groupTimeline = buildPlaybackEvents(group, secPerBeat, playbackVoiceMode, cursorBeat);
     events.push(...groupTimeline.events);
     cursorBeat += groupTimeline.durationBeat;
   }
@@ -134,12 +140,18 @@ function staffHasContent(staff: Staff): boolean {
   return staff.measures.some(measure => measure.notes.length > 0);
 }
 
-function buildPlaybackEvents(staves: Staff[], secPerBeat: number, startBeat = 0): {
+function buildPlaybackEvents(
+  staves: Staff[],
+  secPerBeat: number,
+  playbackVoiceMode: PlaybackVoiceMode,
+  startBeat = 0
+): {
   events: PlaybackEvent[];
   durationBeat: number;
 } {
   const byOffset = new Map<number, Array<{ note: Note; durationSec: number }>>();
   const measureCapacity = getMeasureCapacity(app.currentSheet.timeSignature);
+  const targetVoices: Array<1 | 2> = playbackVoiceMode === 'all' ? [1, 2] : [playbackVoiceMode];
   let durationBeat = 0;
 
   for (const staff of staves) {
@@ -154,7 +166,7 @@ function buildPlaybackEvents(staves: Staff[], secPerBeat: number, startBeat = 0)
       const measureStartBeat = staffBeat;
       let measureDuration = 0;
 
-      for (const targetVoice of [1, 2] as const) {
+      for (const targetVoice of targetVoices) {
         let beat = measureStartBeat;
         let lastOnsetBeat = measureStartBeat;
         let voiceBeats = 0;
