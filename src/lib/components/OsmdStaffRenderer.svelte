@@ -18,16 +18,12 @@
     type Staff,
   } from '$lib/music';
   import { playMidi } from '$lib/audio';
-  import LegacyStaffRenderer from '$lib/components/StaffRenderer.svelte';
 
   interface Props {
     staff: Staff;
     sheet: Sheet;
-    isFirst?: boolean;
     onNoteClick?: (staffId: string, measureId: string, noteId: string) => void;
     onMeasureClick?: (staffId: string, measureId: string) => void;
-    compact?: boolean;
-    screenSize?: 'mobile' | 'tablet' | 'desktop';
   }
 
   type DomRectBox = {
@@ -54,6 +50,13 @@
     voice: 1 | 2;
     isRest: boolean;
     rect: DomRectBox;
+    timingX: number;
+  };
+
+  type PaddingOverlay = {
+    measureId: string;
+    measureIndex: number;
+    voice: 1 | 2;
     timingX: number;
   };
 
@@ -85,11 +88,8 @@
   let {
     staff,
     sheet,
-    isFirst = false,
     onNoteClick,
     onMeasureClick,
-    compact = false,
-    screenSize = 'desktop',
   }: Props = $props();
 
   let wrapperEl = $state<HTMLDivElement | null>(null);
@@ -98,6 +98,7 @@
   let renderError = $state<string | null>(null);
   let measureOverlays = $state<MeasureOverlay[]>([]);
   let noteOverlays = $state<NoteOverlay[]>([]);
+  let paddingOverlays = $state<PaddingOverlay[]>([]);
   let noteDrag = $state<NoteDragState | null>(null);
   let suppressClickNoteId = $state<string | null>(null);
   let hoverMeasure = $state<MeasureOverlay | null>(null);
@@ -215,6 +216,7 @@
       renderError = (error as Error).message || 'OSMD render failed';
       measureOverlays = [];
       noteOverlays = [];
+      paddingOverlays = [];
       loading = false;
     }
   }
@@ -235,6 +237,7 @@
 
     const nextMeasures: MeasureOverlay[] = [];
     const nextNotes: NoteOverlay[] = [];
+    const nextPadding: PaddingOverlay[] = [];
 
     for (let measureIndex = 0; measureIndex < renderEntries.length; measureIndex++) {
       const graphicalMeasure = measureList[measureIndex]?.[0];
@@ -270,7 +273,18 @@
         const renderedGroup = renderedGroups[groupIndex];
         const group = displayGroups[groupIndex];
         if (!renderedGroup || !group) continue;
-        if (group.padding || group.notes.length === 0) continue;
+        if (group.padding || group.notes.length === 0) {
+          const rect = domNodeToOverlayRect(renderedGroup, wrapperRect);
+          if (rect) {
+            nextPadding.push({
+              measureId: renderEntry.sourceMeasureId,
+              measureIndex,
+              voice: group.voice,
+              timingX: rect.centerX,
+            });
+          }
+          continue;
+        }
 
         const onlyNote = group.notes.length === 1 ? group.notes[0] : undefined;
         if (onlyNote) {
@@ -335,6 +349,7 @@
 
     measureOverlays = nextMeasures;
     noteOverlays = nextNotes;
+    paddingOverlays = nextPadding;
   }
 
   function toDomRect(
@@ -670,7 +685,9 @@
 
   function currentPreviewAnchor(): { x: number; measureRect: DomRectBox; measureIndex: number } | null {
     if (app.recordMode && hoverMeasure) {
-      const x = hoverMeasure.virtual ? measureCursorBounds(hoverMeasure).startX : hoverMeasure.rect.centerX;
+      const x = hoverMeasure.virtual
+        ? measureCursorBounds(hoverMeasure).startX
+        : estimateInsertionX(hoverMeasure.measureId, app.selectedVoice) ?? hoverMeasure.rect.centerX;
       return { x, measureRect: hoverMeasure.rect, measureIndex: hoverMeasure.measureIndex };
     }
     if (app.activeStaffId !== staff.id) return null;
@@ -690,7 +707,9 @@
     const measureOverlay = measureOverlays.find((overlay) => overlay.measureId === measureId && overlay.virtual === useTrailing)
       ?? measureOverlays.find((overlay) => overlay.measureId === measureId);
     if (!measureOverlay) return null;
-    const x = measureOverlay.virtual ? measureCursorBounds(measureOverlay).startX : measureOverlay.rect.centerX;
+    const x = measureOverlay.virtual
+      ? measureCursorBounds(measureOverlay).startX
+      : estimateInsertionX(measureId, app.selectedVoice) ?? measureOverlay.rect.centerX;
     return { x, measureRect: measureOverlay.rect, measureIndex: measureOverlay.measureIndex };
   }
 
@@ -700,6 +719,74 @@
       startX: measure.rect.left + horizontalPadding,
       endX: measure.rect.left + measure.rect.width - horizontalPadding,
     };
+  }
+
+  function voiceMeasureGroups(
+    measureId: string,
+    voice: 1 | 2
+  ): Array<{ onset: number; noteIds: string[] }> {
+    const measure = staff.measures.find((candidate) => candidate.id === measureId);
+    if (!measure) return [];
+
+    const groups: Array<{ onset: number; noteIds: string[] }> = [];
+    let onset = 0;
+    for (let index = 0; index < measure.notes.length; index++) {
+      const note = measure.notes[index];
+      if (!note || (note.voice ?? 1) !== voice || note.chord) continue;
+
+      const noteIds = [note.id];
+      let cursor = index + 1;
+      while (cursor < measure.notes.length) {
+        const chordNote = measure.notes[cursor];
+        if (!chordNote || (chordNote.voice ?? 1) !== voice || !chordNote.chord) break;
+        noteIds.push(chordNote.id);
+        cursor += 1;
+      }
+      groups.push({ onset, noteIds });
+      onset += durationToBeats(note.duration, note.dotted);
+    }
+    return groups;
+  }
+
+  function estimateInsertionX(measureId: string, voice: 1 | 2): number | null {
+    const measureOverlay = measureOverlays.find((overlay) => overlay.measureId === measureId && !overlay.virtual);
+    const measure = staff.measures.find((candidate) => candidate.id === measureId);
+    if (!measureOverlay || !measure) return null;
+
+    const bounds = measureCursorBounds(measureOverlay);
+    const groups = voiceMeasureGroups(measureId, voice)
+      .map((group) => {
+        const overlay = group.noteIds
+          .map((id) => noteOverlays.find((candidate) => candidate.id === id))
+          .find(Boolean);
+        return overlay ? { onset: group.onset, x: overlay.timingX } : null;
+      })
+      .filter((entry): entry is { onset: number; x: number } => !!entry)
+      .sort((left, right) => left.onset - right.onset);
+
+    if (groups.length === 0) {
+      return paddingOverlays.find((overlay) => overlay.measureId === measureId && overlay.voice === voice)?.timingX
+        ?? measureOverlay.rect.centerX;
+    }
+
+    const capacity = getMeasureCapacity(sheet.timeSignature);
+    let beatWidth = Math.max(18, (bounds.endX - bounds.startX) / Math.max(capacity, 1));
+    const measuredBeatWidths: number[] = [];
+    for (let index = 1; index < groups.length; index++) {
+      const previous = groups[index - 1];
+      const next = groups[index];
+      if (!previous || !next) continue;
+      const beatDelta = next.onset - previous.onset;
+      if (beatDelta > 0.001) measuredBeatWidths.push((next.x - previous.x) / beatDelta);
+    }
+    if (measuredBeatWidths.length > 0) {
+      beatWidth = measuredBeatWidths.reduce((sum, value) => sum + value, 0) / measuredBeatWidths.length;
+    }
+
+    const startX = Math.max(bounds.startX, groups[0].x - groups[0].onset * beatWidth);
+    const usedBeats = measureUsedBeatsForVoice(measure.notes, voice);
+    const x = startX + usedBeats * beatWidth;
+    return Math.max(bounds.startX, Math.min(bounds.endX, x));
   }
 
   function handleMeasureHover(event: PointerEvent, overlay: MeasureOverlay): void {
@@ -764,18 +851,10 @@
   }
 </script>
 
-{#if renderError}
-  <LegacyStaffRenderer
-    {staff}
-    {sheet}
-    {isFirst}
-    {onNoteClick}
-    {onMeasureClick}
-    {compact}
-    {screenSize}
-  />
-{:else}
-  <div class="osmd-wrapper" bind:this={wrapperEl}>
+<div class="osmd-wrapper" bind:this={wrapperEl}>
+  {#if renderError}
+    <div class="osmd-state">{renderError}</div>
+  {:else}
     <div class="osmd-host" bind:this={hostEl}></div>
 
     {#if !loading}
@@ -785,9 +864,9 @@
           <svg class="osmd-preview-overlay" aria-hidden="true">
             {#if previewNote.rest}
               {@const restY = anchor.measureRect.centerY}
-              <rect x={anchor.x - 7} y={restY - 4} width="14" height="8" rx="1.5" fill="var(--accent)" opacity="0.45" />
+              <rect x={anchor.x - 7} y={restY - 4} width="14" height="8" rx="1.5" fill="var(--accent)" opacity="0.85" />
               {#if app.isDotted}
-                <circle cx={anchor.x + 11} cy={restY - 1} r="2" fill="var(--accent)" opacity="0.5" />
+                <circle cx={anchor.x + 11} cy={restY - 1} r="2" fill="var(--accent)" opacity="0.85" />
               {/if}
             {:else if previewNote.note}
               {@const step = noteToStaffStep(previewNote.note.name, previewNote.note.octave, effectiveClef(anchor.measureIndex))}
@@ -802,11 +881,11 @@
                   y2={noteYForStep(anchor.measureRect, lineStep)}
                   stroke="var(--accent)"
                   stroke-width="1.35"
-                  opacity="0.5"
+                  opacity="0.8"
                 />
               {/each}
               {#if previewAcc}
-                <text x={anchor.x - 14} y={py + 3} fill="var(--accent)" font-size="11" text-anchor="middle" font-family="'Times New Roman', serif" opacity="0.55">{accText(previewAcc)}</text>
+                <text x={anchor.x - 14} y={py + 3} fill="var(--accent)" font-size="11" text-anchor="middle" font-family="'Times New Roman', serif" opacity="0.85">{accText(previewAcc)}</text>
               {/if}
               <ellipse
                 cx={anchor.x}
@@ -817,14 +896,14 @@
                 fill={app.selectedDuration === '1' || app.selectedDuration === '2' ? 'var(--surface)' : 'var(--accent)'}
                 stroke="var(--accent)"
                 stroke-width="1.35"
-                opacity="0.5"
+                opacity="0.85"
               />
               {#if app.selectedDuration !== '1'}
                 {@const stemX = stemUp ? anchor.x + 5 : anchor.x - 5}
-                <line x1={stemX} y1={py} x2={stemX} y2={stemUp ? py - 30 : py + 30} stroke="var(--accent)" stroke-width="1.25" opacity="0.5" />
+                <line x1={stemX} y1={py} x2={stemX} y2={stemUp ? py - 30 : py + 30} stroke="var(--accent)" stroke-width="1.25" opacity="0.85" />
               {/if}
               {#if app.isDotted}
-                <circle cx={anchor.x + 11} cy={py - 1.5} r="2" fill="var(--accent)" opacity="0.5" />
+                <circle cx={anchor.x + 11} cy={py - 1.5} r="2" fill="var(--accent)" opacity="0.85" />
               {/if}
             {/if}
           </svg>
@@ -864,17 +943,14 @@
             class="osmd-cursor playing"
             style={`left:${cursor.x}px;top:${cursor.top}px;height:${cursor.height}px;`}
           ></div>
-        {:else if currentPreviewAnchor()}
-          {@const cursor = currentPreviewAnchor()!}
-          <div
-            class="osmd-cursor"
-            style={`left:${cursor.x}px;top:${cursor.measureRect.top + 6}px;height:${Math.max(20, cursor.measureRect.height - 12)}px;`}
-          ></div>
         {/if}
       </div>
     {/if}
-  </div>
-{/if}
+    {#if loading}
+      <div class="osmd-state">Rendering...</div>
+    {/if}
+  {/if}
+</div>
 
 <style>
   .osmd-wrapper {
@@ -964,5 +1040,12 @@
     height: 100%;
     overflow: visible;
     pointer-events: none;
+  }
+
+  .osmd-state {
+    min-width: 220px;
+    padding: 24px;
+    color: var(--muted);
+    text-align: center;
   }
 </style>

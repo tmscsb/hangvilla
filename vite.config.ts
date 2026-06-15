@@ -12,5 +12,17 @@ export default defineConfig({
     alias: {
       '$lib': path.resolve('./src/lib'),
     }
-  }
+  },
+  optimizeDeps: {
+    exclude: ['onnxruntime-web'],
+  },
+  build: {
+    target: 'esnext',
+  },
+  server: {
+    headers: {
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+    },
+  },
 });

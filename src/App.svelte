@@ -454,7 +454,6 @@
               <StaffCard
                 {staff}
                 {sheet}
-                {screenSize}
                 staffCount={staves.length}
                 hasNextStaff={!!nextStaff}
                 {connToPrev}

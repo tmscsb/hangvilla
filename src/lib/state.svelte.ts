@@ -494,10 +494,16 @@ class AppState {
 
   removeStaff(staffId: string): void {
     this.mutCurrent(sheet => {
-      if (sheet.staves.length <= 1) return sheet;
       return { ...sheet, staves: sheet.staves.filter(s => s.id !== staffId) };
     });
-    if (this.activeStaffId === staffId) this.activeStaffId = null;
+    if (this.activeStaffId === staffId) {
+      this.activeStaffId = null;
+      this.selectedNoteId = null;
+      this.selectedMeasureId = null;
+      this.selectedMeasureIdV2 = null;
+      this.selectedMeasureExplicit = false;
+      this.recordLast = null;
+    }
     this.selectedPlaybackStaffIds = this.selectedPlaybackStaffIds.filter(id => id !== staffId);
   }
 
@@ -662,7 +668,7 @@ class AppState {
       octave,
       duration: this.selectedDuration,
       dotted: this.isDotted,
-      isRest: this.isRest,
+      isRest: false,
       ...(selected.note.voice === 2 ? { voice: 2 as const } : {}),
     });
   }
@@ -680,6 +686,7 @@ class AppState {
     const mid = selected.measure.id;
     const nid = this.selectedNoteId;
     replacement = { ...replacement, id: nid };
+    let replacementMeasureId: string | null = null;
     this.mutCurrent(sheet => {
       const staves = sheet.staves.map(staff => {
         if (staff.id !== sid) return staff;
@@ -706,19 +713,29 @@ class AppState {
         };
 
         const noteVoice = (replacement.voice ?? 1) as 1 | 2;
-        const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap, nid, noteVoice);
+        const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap, noteVoice);
         if (!reflow) return staff;
+        replacementMeasureId = reflow.measures.find(candidate =>
+          candidate.notes.some(note => note.id === nid)
+        )?.id ?? null;
         return { ...staff, measures: reflow.measures };
       });
       return { ...sheet, staves };
     });
+
+    if (replacementMeasureId) {
+      const noteVoice = (replacement.voice ?? 1) as 1 | 2;
+      if (noteVoice === 2) this.selectedMeasureIdV2 = replacementMeasureId;
+      else this.selectedMeasureId = replacementMeasureId;
+    }
+    const nextSelected = this.getSelectedNote();
+    if (nextSelected) this.syncInputFromNote(nextSelected);
   }
 
   private reflowMeasuresFrom(
     measures: Measure[],
     startIndex: number,
     cap: number,
-    anchorNoteId?: string,
     reflowVoice: 1 | 2 = 1
   ): { measures: Measure[]; insertedMeasureIndex: number | null; removedMeasureIndexes: number[] } | null {
     const otherVoice = reflowVoice === 1 ? 2 : 1;
@@ -740,7 +757,6 @@ class AppState {
 
     const nextMeasures: Measure[] = measures.slice(0, startIndex);
     let groupIndex = 0;
-    let anchorMeasureIndex: number | null = null;
     let insertedMeasureIndex: number | null = null;
 
     while (groupIndex < groups.length) {
@@ -756,9 +772,6 @@ class AppState {
         if (notes.length === 0 && measureUsedBeats(candidate) > cap + BEAT_EPS) return null;
 
         notes.push(...groups[groupIndex]);
-        if (anchorNoteId && groups[groupIndex].some(note => note.id === anchorNoteId)) {
-          anchorMeasureIndex = nextMeasures.length;
-        }
         groupIndex++;
       }
 
@@ -766,8 +779,6 @@ class AppState {
     }
 
     if (nextMeasures.length === 0) nextMeasures.push(createEmptyMeasure());
-    if (anchorNoteId && anchorMeasureIndex !== startIndex) return null;
-
     for (let i = 0; i < otherByRelIdx.length; i++) {
       const other = otherByRelIdx[i];
       if (!other || other.length === 0) continue;
@@ -777,9 +788,6 @@ class AppState {
         nextMeasures.push({ ...tmpl, notes: [] });
       }
       nextMeasures[targetIdx] = { ...nextMeasures[targetIdx], notes: normalizeChordFlags([...nextMeasures[targetIdx].notes, ...other]) };
-      if (anchorNoteId && other.some(n => n.id === anchorNoteId)) {
-        anchorMeasureIndex = targetIdx;
-      }
     }
 
     const removedMeasureIndexes: number[] = [];
@@ -891,12 +899,15 @@ class AppState {
             measures.push(newMeasure);
             addedMeasureId = newMeasure.id;
           } else {
-            const insertIndex = insertBeforeNoteId ? target.notes.findIndex(n => n.id === insertBeforeNoteId) : -1;
+            const selectedInsertIndex = insertBeforeNoteId ? target.notes.findIndex(n => n.id === insertBeforeNoteId) : -1;
+            const insertIndex = selectedInsertIndex >= 0
+              ? getChordRange(target.notes, selectedInsertIndex).start
+              : -1;
             if (insertIndex >= 0) {
               const notes = [...target.notes];
               notes.splice(insertIndex, 0, note);
               measures[measureIndex] = { ...target, notes: normalizeChordFlags(notes) };
-              const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap, undefined, voice);
+              const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap, voice);
               if (!reflow) return staff;
               const addedMeasure = reflow.measures.find(measure => measure.notes.some(n => n.id === note.id));
               addedMeasureId = addedMeasure?.id ?? null;
@@ -1145,7 +1156,7 @@ class AppState {
             ...measure,
             notes: normalizeChordFlags(measure.notes.filter(note => note.id !== noteId))
           };
-          const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap, undefined, reflowVoice);
+          const reflow = this.reflowMeasuresFrom(measures, measureIndex, cap, reflowVoice);
           if (!reflow) return staff;
           return { ...staff, measures: reflow.measures };
         });

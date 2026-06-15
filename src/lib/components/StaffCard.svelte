@@ -13,7 +13,6 @@
   import Scissors from '@lucide/svelte/icons/scissors';
   import Rows2 from '@lucide/svelte/icons/rows-2';
 
-  type ScreenSize = 'mobile' | 'tablet' | 'desktop';
   type StaffScrollAction = (
     node: HTMLDivElement,
     staffId: string
@@ -22,7 +21,6 @@
   interface Props {
     staff: Staff;
     sheet: Sheet;
-    screenSize: ScreenSize;
     staffCount: number;
     hasNextStaff: boolean;
     connToPrev: boolean;
@@ -35,7 +33,6 @@
   let {
     staff,
     sheet,
-    screenSize,
     staffCount,
     hasNextStaff,
     connToPrev,
@@ -112,7 +109,6 @@
       <button
         class="staff-icon-button"
         onclick={(e) => { e.stopPropagation(); app.removeStaff(staff.id); }}
-        disabled={staffCount <= 1}
         title="Remove staff"
         aria-label="Remove staff"
       >
@@ -155,8 +151,6 @@
         <OsmdStaffRenderer
           {staff}
           {sheet}
-          {screenSize}
-          isFirst={true}
           onNoteClick={selectNote}
           onMeasureClick={(staffId, measureId) => app.selectMeasure(staffId, measureId)}
         />

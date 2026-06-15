@@ -184,13 +184,7 @@ function shouldOmitFromExport(el: Element): boolean {
   return exportOnlyClasses.some(cls => el.classList?.contains(cls));
 }
 
-const exportOnlyClasses = [
-  'cursor-blink',
-  'measure-hit',
-  'note-hit',
-  'selection-halo',
-  'sheet-preview',
-];
+const exportOnlyClasses: string[] = [];
 
 function removeExportOnlyElements(el: Element): void {
   for (const cls of exportOnlyClasses) {

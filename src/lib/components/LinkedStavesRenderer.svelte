@@ -56,6 +56,14 @@
     timingX: number;
   };
 
+  type PaddingOverlay = {
+    staffId: string;
+    measureId: string;
+    measureIndex: number;
+    voice: 1 | 2;
+    timingX: number;
+  };
+
   type RenderedMeasureGroup = {
     voice: 1 | 2;
     onset: number;
@@ -120,6 +128,7 @@
   let renderError = $state<string | null>(null);
   let measureOverlays = $state<MeasureOverlay[]>([]);
   let noteOverlays = $state<NoteOverlay[]>([]);
+  let paddingOverlays = $state<PaddingOverlay[]>([]);
   let staffLabels = $state<StaffLabel[]>([]);
   let noteDrag = $state<NoteDragState | null>(null);
   let suppressClickNoteId = $state<string | null>(null);
@@ -242,6 +251,7 @@
       renderError = (error as Error).message || 'Linked staff render failed';
       measureOverlays = [];
       noteOverlays = [];
+      paddingOverlays = [];
       loading = false;
     }
   }
@@ -267,6 +277,7 @@
 
     const nextMeasures: MeasureOverlay[] = [];
     const nextNotes: NoteOverlay[] = [];
+    const nextPadding: PaddingOverlay[] = [];
     const nextStaffLabels: StaffLabel[] = [];
     const measureMaps = Object.keys(renderedStaffMeasures).length ? renderedStaffMeasures : buildLinkedRenderStaves().measureMaps;
     const maxMeasureCount = Math.max(...staves.map((staff) => measureMaps[staff.id]?.length ?? staff.measures.length), 0);
@@ -310,7 +321,19 @@
           const renderedGroup = renderedGroups[groupIndex];
           const group = displayGroups[groupIndex];
           if (!renderedGroup || !group) continue;
-          if (group.padding || group.notes.length === 0) continue;
+          if (group.padding || group.notes.length === 0) {
+            const rect = domNodeToOverlayRect(renderedGroup, wrapperRect);
+            if (rect) {
+              nextPadding.push({
+                staffId: staff.id,
+                measureId: renderEntry.sourceMeasureId,
+                measureIndex,
+                voice: group.voice,
+                timingX: rect.centerX,
+              });
+            }
+            continue;
+          }
 
           const onlyNote = group.notes.length === 1 ? group.notes[0] : undefined;
           if (onlyNote) {
@@ -379,6 +402,7 @@
 
     measureOverlays = nextMeasures;
     noteOverlays = nextNotes;
+    paddingOverlays = nextPadding;
     staffLabels = nextStaffLabels;
   }
 
@@ -800,7 +824,10 @@
       .sort((left, right) => left.onset - right.onset);
 
     const used = measureUsedBeatsForVoice(measure.notes, voice);
-    if (groups.length === 0) return bounds.startX;
+    if (groups.length === 0) {
+      return paddingOverlays.find((overlay) => overlay.staffId === staffId && overlay.measureId === measureId && overlay.voice === voice)?.timingX
+        ?? measureOverlay.rect.centerX;
+    }
 
     const cap = getMeasureCapacity(sheet.timeSignature);
     let beatWidth = Math.max(18, (bounds.endX - bounds.startX) / Math.max(cap, 1));
@@ -1139,10 +1166,10 @@
               height="8"
               rx="1.5"
               fill="var(--accent)"
-              opacity="0.45"
+              opacity="0.85"
             />
             {#if app.isDotted}
-              <circle cx={selectionCursor.x + 11} cy={restY - 1} r="2" fill="var(--accent)" opacity="0.5" />
+              <circle cx={selectionCursor.x + 11} cy={restY - 1} r="2" fill="var(--accent)" opacity="0.85" />
             {/if}
           {:else if previewNote.note}
             {@const step = noteToStaffStep(previewNote.note.name, previewNote.note.octave, effectiveClef(getStaff(selectionCursor.staffId)!, selectionCursor.measureIndex))}
@@ -1157,7 +1184,7 @@
                 y2={noteYForStep(selectionCursor.measureRect, lineStep)}
                 stroke="var(--accent)"
                 stroke-width="1.35"
-                opacity="0.5"
+                opacity="0.8"
               />
             {/each}
             {#if previewAcc}
@@ -1168,7 +1195,7 @@
                 font-size="11"
                 text-anchor="middle"
                 font-family="'Times New Roman', serif"
-                opacity="0.55"
+                opacity="0.85"
               >{accText(previewAcc)}</text>
             {/if}
             <ellipse
@@ -1180,7 +1207,7 @@
               fill={app.selectedDuration === '1' || app.selectedDuration === '2' ? 'var(--surface)' : 'var(--accent)'}
               stroke="var(--accent)"
               stroke-width="1.35"
-              opacity="0.5"
+              opacity="0.85"
             />
             {#if app.selectedDuration !== '1'}
               {@const stemX = stemUp ? selectionCursor.x + 5 : selectionCursor.x - 5}
@@ -1191,11 +1218,11 @@
                 y2={stemUp ? py - 30 : py + 30}
                 stroke="var(--accent)"
                 stroke-width="1.25"
-                opacity="0.5"
+                opacity="0.85"
               />
             {/if}
             {#if app.isDotted}
-              <circle cx={selectionCursor.x + 11} cy={py - 1.5} r="2" fill="var(--accent)" opacity="0.5" />
+              <circle cx={selectionCursor.x + 11} cy={py - 1.5} r="2" fill="var(--accent)" opacity="0.85" />
             {/if}
           {/if}
         </svg>
@@ -1205,12 +1232,6 @@
         {@const cursor = playbackCursor}
         <div
           class="linked-osmd-cursor playing"
-          style={`left:${cursor.x}px;top:${cursor.top}px;height:${cursor.height}px;`}
-        ></div>
-      {:else if selectionCursor}
-        {@const cursor = selectionCursor}
-        <div
-          class="linked-osmd-cursor cursor-blink"
           style={`left:${cursor.x}px;top:${cursor.top}px;height:${cursor.height}px;`}
         ></div>
       {/if}
@@ -1381,15 +1402,6 @@
   .linked-osmd-cursor.playing {
     background: color-mix(in oklch, oklch(78% 0.14 78) 72%, white);
     opacity: 0.95;
-  }
-
-  .cursor-blink {
-    animation: linked-blink 1s step-end infinite;
-  }
-
-  @keyframes linked-blink {
-    0%, 100% { opacity: 0.82; }
-    50% { opacity: 0.16; }
   }
 
   .linked-osmd-state {

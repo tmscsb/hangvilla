@@ -7,6 +7,8 @@ import {
   type NoteName,
   genId,
 } from './music';
+import { recognize as omrRecognize } from './omr/pipeline';
+import type { OmrDebug } from './omr/types';
 
 export interface RasterImage {
   width: number;
@@ -54,6 +56,14 @@ export interface ImageOmrDebug {
   candidates?: ImageOmrDebugCandidate[];
   components?: ImageOmrDebugComponent[];
   omrCounts?: { raw: number; afterNms: number; final: number; maxNcc: number; beamRej: number; gateRej: number; shapeRej: number; bands: [number, number, number] };
+  omrStages?: {
+    staffPred: Uint8Array | null;
+    symbolPred: Uint8Array | null;
+    noteheadPred: Uint8Array | null;
+    stemsRestsPred: Uint8Array | null;
+    clefsKeysPred: Uint8Array | null;
+    rawComponents: ImageOmrDebugComponent[] | null;
+  };
 }
 
 export interface ImageOmrDebugStaff {
@@ -61,6 +71,7 @@ export interface ImageOmrDebugStaff {
   clef: Clef;
   lines: number[];
   slopes: number[];
+  paths?: Array<Array<{ x: number; y: number; confidence?: number }>>;
   spacing: number;
   x1: number;
   x2: number;
@@ -152,10 +163,86 @@ export async function importImageFile(file: File): Promise<ImageOmrResult> {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const result = recognizeImageData(image, file.name.replace(/\.[^.]+$/, '') || 'Imported scan');
+  const title = file.name.replace(/\.[^.]+$/, '') || 'Imported scan';
+
+  // Try NN-based OMR pipeline first, fall back to heuristic.
+  try {
+    const omrResult = await omrRecognize(
+      { width: canvas.width, height: canvas.height, data: image.data },
+      title,
+    );
+    const debugOverlayUrl = await createDebugOverlayUrl(
+      canvas,
+      convertOmrDebug(omrResult.debug),
+    );
+    return {
+      stats: omrResult.stats,
+      debug: convertOmrDebug(omrResult.debug),
+      debugOverlayUrl,
+      sourceImageUrl: canvas.toDataURL('image/png'),
+    };
+  } catch (err) {
+    console.warn('NN OMR pipeline unavailable, using heuristic:', err);
+  }
+
+  const result = recognizeImageData(image, title);
   result.debugOverlayUrl = await createDebugOverlayUrl(canvas, result.debug);
   result.sourceImageUrl = canvas.toDataURL('image/png');
   return result;
+}
+
+function convertOmrDebug(omrDebug: OmrDebug): ImageOmrDebug {
+  return {
+    width: omrDebug.width,
+    height: omrDebug.height,
+    staves: omrDebug.staffs.map((s) => ({
+      index: s.index,
+      clef: s.clef as Clef,
+      lines: s.lines.slice(),
+      slopes: s.slopes?.length ? s.slopes.slice() : s.lines.map(() => 0),
+      paths: s.paths ?? undefined,
+      spacing: s.spacing,
+      x1: s.x1,
+      x2: s.x2,
+    })),
+    measures: omrDebug.measures.map((m) => ({
+      staffIndex: m.staffIndex,
+      measureIndex: m.measureIndex,
+      x1: m.x1,
+      x2: m.x2,
+      y1: m.y1,
+      y2: m.y2,
+    })),
+    notes: omrDebug.notes.map((n) => ({
+      staffIndex: n.staffIndex,
+      measureIndex: n.measureIndex,
+      x: n.x,
+      y: n.y,
+      label: n.label,
+      score: n.score,
+      chord: n.chord,
+      noteName: n.noteName as NoteName,
+      accidental: n.accidental as Accidental,
+      octave: n.octave,
+      duration: n.duration as Duration,
+      dotted: n.dotted,
+      isRest: n.isRest,
+      step: n.step,
+    })),
+    omrStages: omrDebug.stages ? {
+      staffPred: omrDebug.stages.staffPred,
+      symbolPred: omrDebug.stages.symbolPred,
+      noteheadPred: omrDebug.stages.noteheadPred,
+      stemsRestsPred: omrDebug.stages.stemsRestsPred,
+      clefsKeysPred: omrDebug.stages.clefsKeysPred,
+      rawComponents: omrDebug.stages.rawComponents
+        ? omrDebug.stages.rawComponents.map((c) => ({
+            staffIndex: c.staffIndex,
+            x: c.x, y: c.y, w: c.w, h: c.h, hasStem: c.hasStem,
+          }))
+        : null,
+    } : undefined,
+  };
 }
 
 export function recognizeImageData(image: RasterImage, title = 'Imported scan'): ImageOmrResult {
@@ -207,6 +294,15 @@ async function createDebugOverlayUrl(sourceCanvas: HTMLCanvasElement, debug: Ima
   return blob ? URL.createObjectURL(blob) : canvas.toDataURL('image/png');
 }
 
+type ComponentLike = { x: number; y: number; w: number; h: number; area: number; cx: number; cy: number };
+
+function connectedComponentsFromMask(
+  mask: Uint8Array, width: number, height: number,
+  x1: number, y1: number, x2: number, y2: number,
+): ComponentLike[] {
+  return connectedComponents(mask, width, height, { x1: Math.round(x1), x2: Math.round(x2), y1: Math.round(y1), y2: Math.round(y2) });
+}
+
 export function recognizeBinaryMask(mask: Uint8Array, width: number, height: number, title = 'Imported scan'): ImageOmrResult {
   const warnings: string[] = [];
   const debug: ImageOmrDebug = { width, height, staves: [], measures: [], notes: [], candidates: [], components: [], omrCounts: { raw: 0, afterNms: 0, final: 0, maxNcc: 0, beamRej: 0, gateRej: 0, shapeRej: 0, bands: [0, 0, 0] } };
@@ -215,6 +311,33 @@ export function recognizeBinaryMask(mask: Uint8Array, width: number, height: num
   if (staffLines.length === 0) {
     warnings.push('No staff lines were detected.');
   }
+
+  // Build intermediate debug stages from heuristic pipeline
+  const rawComponents: ImageOmrDebugComponent[] = [];
+  for (let si = 0; si < staffLines.length; si++) {
+    const staff = staffLines[si];
+    const spacing = staff.spacing;
+    const y1 = Math.max(0, staff.lines[0] - spacing * 4);
+    const y2 = Math.min(height - 1, staff.lines[4] + spacing * 4);
+    const comps = connectedComponentsFromMask(mask, width, height, staff.x1, y1, staff.x2, y2);
+    for (const c of comps) {
+      if (c.area < spacing * 2) continue;
+      rawComponents.push({
+        staffIndex: si,
+        x: c.x, y: c.y, w: c.w, h: c.h,
+        hasStem: c.h > c.w * 1.5 || c.w > c.h * 1.5,
+      });
+    }
+  }
+
+  debug.omrStages = {
+    staffPred: mask,
+    symbolPred: null,
+    noteheadPred: null,
+    stemsRestsPred: null,
+    clefsKeysPred: null,
+    rawComponents,
+  };
 
   const clefs = staffLines.map(rowLines => detectClef(mask, width, height, rowLines));
   normalizeGrandStaffClefs(clefs, staffLines, warnings);
