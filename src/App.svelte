@@ -24,6 +24,7 @@
   import Plus from '@lucide/svelte/icons/plus';
   import Link from '@lucide/svelte/icons/link';
   import Link2Off from '@lucide/svelte/icons/link-2-off';
+  import Merge from '@lucide/svelte/icons/merge';
   import FileUp from '@lucide/svelte/icons/file-up';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
@@ -84,7 +85,7 @@
       app.recordNoteByMidi(target.id, midi, performance.now(), { replaceSelection: app.replaceMode });
       return;
     }
-    app.addNoteByMidi(target.id, midi);
+    app.addNoteByMidi(target.id, midi, { replaceSelection: false });
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -386,6 +387,8 @@
             {@const connToPrev = si > 0 && isConnectedToNext(si - 1)}
             {@const nextStaff = si < staves.length - 1 ? staves[si + 1] : null}
             {@const linkedStaves = staff.groupId ? staves.filter(s => s.groupId === staff.groupId) : []}
+            {@const canConnect = !!nextStaff && !connToNext && !staff.groupId && !nextStaff.groupId}
+            {@const canMergeVoices = !!nextStaff && !connToNext && !staff.groupId && !nextStaff.groupId}
 
             {#if !connToPrev}
               <StaffCard
@@ -431,6 +434,31 @@
                       <Link2Off size={12} strokeWidth={1.8} />
                       Unlink all
                     </button>
+                  </div>
+                </div>
+              {:else if nextStaff && (canConnect || canMergeVoices)}
+                <div class="staff-connector staff-connector-choice">
+                  <div class="staff-connector-actions">
+                    {#if canConnect}
+                      <button
+                        class="staff-connector-btn"
+                        onclick={() => app.connectStaves(staff.id, nextStaff.id)}
+                        title="Keep both rows separate and link them as one system"
+                      >
+                        <Link size={12} strokeWidth={1.8} />
+                        Link rows
+                      </button>
+                    {/if}
+                    {#if canMergeVoices}
+                      <button
+                        class="staff-connector-btn merge-voices"
+                        onclick={() => app.mergeStavesAsVoices(staff.id, nextStaff.id)}
+                        title="Put both rows on one staff as independently editable Voice 1 and Voice 2"
+                      >
+                        <Merge size={12} strokeWidth={1.8} />
+                        Merge as voices
+                      </button>
+                    {/if}
                   </div>
                 </div>
               {/if}
@@ -612,6 +640,22 @@
     padding: 8px 12px;
     border-left: 3px solid color-mix(in oklch, var(--accent) 76%, transparent);
     box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--accent) 10%, transparent);
+  }
+
+  .staff-connector.staff-connector-choice {
+    min-height: 34px;
+    margin-block: 3px 7px;
+    background: transparent;
+  }
+
+  .staff-connector.staff-connector-choice::before {
+    border-top-style: solid;
+    border-top-color: color-mix(in oklch, var(--line) 58%, transparent);
+  }
+
+  .staff-connector-btn.merge-voices {
+    border-color: color-mix(in oklch, var(--accent) 32%, var(--line));
+    color: var(--accent);
   }
 
   .staff-connector.conn-linked::before {

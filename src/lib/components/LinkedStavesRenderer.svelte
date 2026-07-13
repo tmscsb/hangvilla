@@ -1228,6 +1228,16 @@
         </svg>
       {/if}
 
+      {#if !app.isPlaying && selectionCursor}
+        <div
+          class="linked-osmd-cursor editing"
+          data-voice={app.selectedVoice}
+          style={`left:${selectionCursor.x}px;top:${selectionCursor.top}px;height:${selectionCursor.height}px;`}
+        >
+          <span>V{app.selectedVoice}</span>
+        </div>
+      {/if}
+
       {#if playbackCursor}
         {@const cursor = playbackCursor}
         <div
@@ -1402,6 +1412,29 @@
   .linked-osmd-cursor.playing {
     background: color-mix(in oklch, oklch(78% 0.14 78) 72%, white);
     opacity: 0.95;
+  }
+
+  .linked-osmd-cursor.editing[data-voice="2"] {
+    background: color-mix(in oklch, #7c3aed 74%, white);
+    box-shadow: 0 0 0 1px color-mix(in oklch, white 18%, transparent), 0 0 10px rgb(124 58 237 / 0.28);
+  }
+
+  .linked-osmd-cursor.editing span {
+    position: absolute;
+    top: 2px;
+    left: 5px;
+    min-width: 20px;
+    padding: 2px 4px;
+    transform: none;
+    border-radius: 4px;
+    background: var(--accent);
+    color: white;
+    font: 750 8px/1 "JetBrains Mono", ui-monospace, monospace;
+    text-align: center;
+  }
+
+  .linked-osmd-cursor.editing[data-voice="2"] span {
+    background: #7c3aed;
   }
 
   .linked-osmd-state {

@@ -28,6 +28,8 @@ export interface Staff {
   clef: Clef;
   measures: Measure[];
   choirVoice?: ChoirVoice;
+  /** Choir role carried by the second notation voice after two staves are merged. */
+  voice2ChoirVoice?: ChoirVoice;
   groupId?: string;
   splitAt?: number;
   splitClef?: Clef;

@@ -10,7 +10,12 @@
   const selectedChoirVoice = $derived.by((): ChoirVoice | null => {
     if (app.playbackMode !== 'selected') return null;
     const selected = app.resolvePlaybackStaffIds()
-      .map(id => sheet?.staves.find(staff => staff.id === id)?.choirVoice)
+      .map(id => {
+        const staff = sheet?.staves.find(candidate => candidate.id === id);
+        if (app.playbackVoiceMode === 2) return staff?.voice2ChoirVoice;
+        if (app.playbackVoiceMode === 1) return staff?.choirVoice;
+        return staff?.voice2ChoirVoice ? null : staff?.choirVoice;
+      })
       .filter((voice): voice is ChoirVoice => !!voice);
     return selected.length && selected.every(voice => voice === selected[0]) ? selected[0] : null;
   });
@@ -55,7 +60,7 @@
       <button
         class:active={selectedChoirVoice === voice}
         onclick={() => app.soloChoirVoice(voice)}
-        disabled={!sheet?.staves.some(staff => staff.choirVoice === voice)}
+        disabled={!sheet?.staves.some(staff => staff.choirVoice === voice || staff.voice2ChoirVoice === voice)}
         title={`Play ${CHOIR_VOICE_LABELS[voice]} only`}
       >{CHOIR_VOICE_LABELS[voice]}</button>
     {/each}

@@ -406,6 +406,13 @@ class AppState {
     this.isRest = false;
   }
 
+  setSelectedVoice(voice: 1 | 2): void {
+    if (this.selectedVoice === voice) return;
+    this.selectedVoice = voice;
+    this.selectedNoteId = null;
+    this.selectedMeasureExplicit = false;
+  }
+
   setDotted(dotted: boolean): void {
     if (this.getSelectedNote()) {
       this.withHistory(() => {
@@ -488,7 +495,9 @@ class AppState {
     let firstMeasureId: string | null = null;
     this.mutCurrent(sheet => {
       const maxM = Math.max(...sheet.staves.map(st => st.measures.length), 1);
-      const usedVoices = new Set(sheet.staves.map(staff => staff.choirVoice).filter(Boolean));
+      const usedVoices = new Set(sheet.staves.flatMap(staff => (
+        [staff.choirVoice, staff.voice2ChoirVoice].filter(Boolean) as ChoirVoice[]
+      )));
       const choirVoice = (['soprano', 'alto', 'tenor', 'bass'] as ChoirVoice[])
         .find(voice => !usedVoices.has(voice));
       const st = createEmptyStaff(clef, choirVoice);
@@ -594,13 +603,19 @@ class AppState {
   }
 
   soloChoirVoice(choirVoice: ChoirVoice): void {
-    const staffIds = this.currentSheet.staves
+    const primaryStaffIds = this.currentSheet.staves
       .filter(staff => staff.choirVoice === choirVoice)
       .map(staff => staff.id);
+    const secondaryStaffIds = this.currentSheet.staves
+      .filter(staff => staff.voice2ChoirVoice === choirVoice)
+      .map(staff => staff.id);
+    const staffIds = [...new Set([...primaryStaffIds, ...secondaryStaffIds])];
     if (!staffIds.length) return;
     this.selectedPlaybackStaffIds = staffIds;
     this.playbackMode = 'selected';
-    this.playbackVoiceMode = 'all';
+    this.playbackVoiceMode = primaryStaffIds.length && secondaryStaffIds.length
+      ? 'all'
+      : secondaryStaffIds.length ? 2 : 1;
     this.activeStaffId = staffIds[0];
   }
 
@@ -1044,7 +1059,7 @@ class AppState {
   }
 
   addNoteByMidi(staffId: string, midi: number, options: { replaceSelection?: boolean; insertBeforeSelection?: boolean } = {}): AddedNoteResult {
-    if ((options.replaceSelection ?? true) && this.selectedNoteId && this.getSelectedNoteLocation() && this.activeStaffId === staffId) {
+    if ((options.replaceSelection ?? false) && this.selectedNoteId && this.getSelectedNoteLocation() && this.activeStaffId === staffId) {
       this.replaceSelectedNoteByMidi(midi);
       return null;
     }
@@ -1500,6 +1515,7 @@ class AppState {
     });
     this.activeStaffId = staffId1;
     this.selectedMeasureId = null;
+    this.selectedMeasureIdV2 = null;
     this.selectedNoteId = null;
     this.selectedMeasureExplicit = false;
     this.selectedPlaybackStaffIds = this.selectedPlaybackStaffIds.filter(id => id !== staffId2);
@@ -1530,6 +1546,7 @@ class AppState {
       return { ...sheet, staves };
     });
     this.selectedMeasureId = null;
+    this.selectedMeasureIdV2 = null;
     this.selectedNoteId = null;
     this.selectedMeasureExplicit = false;
   }
@@ -1558,6 +1575,7 @@ class AppState {
         splitClef: undefined,
         measures: mergedMeasures,
         voice2Clef: s2.clef,
+        voice2ChoirVoice: s2.choirVoice,
       };
       return {
         ...sheet,
@@ -1580,7 +1598,7 @@ class AppState {
       if (index < 0) return sheet;
       const staff = sheet.staves[index];
       if (!staff) return sheet;
-      if (!staff.measures.some(m => m.notes.some(n => n.voice === 2))) return sheet;
+      if (!staff.voice2Clef && !staff.measures.some(m => m.notes.some(n => n.voice === 2))) return sheet;
 
       const v1Measures: Measure[] = staff.measures.map(m => ({
         ...m,
@@ -1598,8 +1616,18 @@ class AppState {
         repeatEnd: m.repeatEnd,
       }));
 
-      const staff1: Staff = { ...staff, measures: v1Measures, voice2Clef: undefined };
-      const staff2: Staff = { id: genId(), clef: staff.voice2Clef ?? 'bass', measures: v2Measures };
+      const staff1: Staff = {
+        ...staff,
+        measures: v1Measures,
+        voice2Clef: undefined,
+        voice2ChoirVoice: undefined,
+      };
+      const staff2: Staff = {
+        id: genId(),
+        clef: staff.voice2Clef ?? 'bass',
+        choirVoice: staff.voice2ChoirVoice,
+        measures: v2Measures,
+      };
       const staves = [...sheet.staves];
       staves.splice(index, 1, staff1, staff2);
       return { ...sheet, staves };
@@ -1607,6 +1635,7 @@ class AppState {
     this.selectedMeasureId = null;
     this.selectedNoteId = null;
     this.selectedMeasureExplicit = false;
+    this.selectedVoice = 1;
   }
 
   replaceStaffMeasures(staffId: string, measures: Measure[]): boolean {

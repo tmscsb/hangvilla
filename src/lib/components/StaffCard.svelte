@@ -44,7 +44,9 @@
   const inGroup = $derived(!!staff.groupId);
   const playSelected = $derived(app.playbackMode === 'selected' && app.resolvePlaybackStaffIds().includes(staff.id));
   const staffIndex = $derived(sheet.staves.findIndex(s => s.id === staff.id));
-  const hasV2 = $derived(staff.measures.some(m => m.notes.some(n => n.voice === 2)));
+  const hasV2 = $derived(!!staff.voice2Clef || staff.measures.some(m => m.notes.some(n => n.voice === 2)));
+  const voice1Label = $derived(staff.choirVoice ? CHOIR_VOICE_LABELS[staff.choirVoice] : 'Voice 1');
+  const voice2Label = $derived(staff.voice2ChoirVoice ? CHOIR_VOICE_LABELS[staff.voice2ChoirVoice] : 'Voice 2');
 
   function selectStaff(): void {
     app.activeStaffId = staff.id;
@@ -89,6 +91,25 @@
       </select>
     </label>
     <span class="staff-clef-label">{staff.clef === 'bass' ? 'Bass clef' : 'Treble clef'}</span>
+    {#if hasV2}
+      <span class="voice-pair-separator">+</span>
+      <span class="voice-pair-name">
+        <span class="voice-swatch" data-voice={staff.voice2ChoirVoice ?? 'custom'}></span>
+        {voice2Label}
+      </span>
+      <div class="voice-lane-switch" aria-label="Active notation voice">
+        <button
+          class:active={app.activeStaffId === staff.id && app.selectedVoice === 1}
+          onclick={(event) => { event.stopPropagation(); app.activeStaffId = staff.id; app.setSelectedVoice(1); }}
+          title={`Edit ${voice1Label} as Voice 1`}
+        >V1</button>
+        <button
+          class:active={app.activeStaffId === staff.id && app.selectedVoice === 2}
+          onclick={(event) => { event.stopPropagation(); app.activeStaffId = staff.id; app.setSelectedVoice(2); }}
+          title={`Edit ${voice2Label} as Voice 2`}
+        >V2</button>
+      </div>
+    {/if}
     <button
       class="staff-solo-button"
       class:active={playSelected}
@@ -235,6 +256,46 @@
   .staff-clef-label {
     color: var(--ink-3);
     font: 10px "JetBrains Mono", ui-monospace, monospace;
+  }
+
+  .voice-pair-separator {
+    color: var(--ink-3);
+    font: 600 10px/1 Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .voice-pair-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--ink-2);
+    font: 700 11px/1 Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .voice-lane-switch {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
+  }
+
+  .voice-lane-switch button {
+    min-width: 28px;
+    height: 20px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ink-3);
+    cursor: pointer;
+    font: 700 9px/1 "JetBrains Mono", ui-monospace, monospace;
+  }
+
+  .voice-lane-switch button.active {
+    background: color-mix(in oklch, var(--accent) 12%, var(--surface));
+    color: var(--accent);
+    box-shadow: 0 1px 3px rgb(18 24 29 / 0.08);
   }
 
   .staff-solo-button {

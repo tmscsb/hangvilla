@@ -94,12 +94,16 @@ function normalizeStaff(value: unknown, staffIndex: number): Staff {
   const choirVoice = CHOIR_VOICES.has(value.choirVoice as ChoirVoice)
     ? value.choirVoice as ChoirVoice
     : inferredChoirVoice(staffIndex);
+  const voice2ChoirVoice = CHOIR_VOICES.has(value.voice2ChoirVoice as ChoirVoice)
+    ? value.voice2ChoirVoice as ChoirVoice
+    : undefined;
 
   return {
     id: normalizedId(value.id),
     clef: CLEFS.has(value.clef as Clef) ? value.clef as Clef : choirVoice === 'bass' ? 'bass' : 'treble',
     measures,
     choirVoice,
+    voice2ChoirVoice,
     groupId: typeof value.groupId === 'string' && value.groupId ? value.groupId : undefined,
     splitAt: typeof value.splitAt === 'number' && value.splitAt >= 0 ? Math.trunc(value.splitAt) : undefined,
     splitClef: CLEFS.has(value.splitClef as Clef) ? value.splitClef as Clef : undefined,

@@ -1123,14 +1123,17 @@
   .row-outline { fill: color-mix(in srgb, var(--row-color) 8%, transparent); stroke: var(--row-color); stroke-width: 1.5px; vector-effect: non-scaling-stroke; pointer-events: none; }
   .source-row.selected .row-outline { fill: color-mix(in srgb, var(--row-color) 13%, transparent); stroke-width: 2.5px; }
   .staff-guide { stroke: var(--row-color); stroke-width: 1px; opacity: .72; vector-effect: non-scaling-stroke; pointer-events: none; }
-  .row-label { fill: var(--row-color); font: 700 11px Inter, sans-serif; paint-order: stroke; stroke: white; stroke-width: 3px; vector-effect: non-scaling-stroke; pointer-events: none; }
+  /* The overlay uses a normalized 0..1 viewBox, so SVG text sizes must use
+     the same coordinate system. Screen-pixel font sizes are interpreted as
+     whole viewBox units and otherwise expand into page-sized glyphs. */
+  .row-label { fill: var(--row-color); font: 700 0.012px Inter, sans-serif; paint-order: stroke; stroke: white; stroke-width: 3px; vector-effect: non-scaling-stroke; pointer-events: none; }
   .resize-handle { fill: white; stroke: var(--row-color); stroke-width: 2px; vector-effect: non-scaling-stroke; cursor: nwse-resize; }
   .draft-row { fill: rgb(37 99 235 / .1); stroke: #2563eb; stroke-width: 2px; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
   .trace-note { cursor: grab; }
   .trace-note:active { cursor: grabbing; }
   .trace-note ellipse, .trace-note rect { fill: #16a34a; stroke: white; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
   .trace-note line { stroke: #15803d; stroke-width: 2px; vector-effect: non-scaling-stroke; }
-  .trace-note text { fill: #166534; font: 700 10px "JetBrains Mono", monospace; paint-order: stroke; stroke: white; stroke-width: 3px; vector-effect: non-scaling-stroke; pointer-events: none; }
+  .trace-note text { fill: #166534; font: 700 0.01px "JetBrains Mono", monospace; paint-order: stroke; stroke: white; stroke-width: 3px; vector-effect: non-scaling-stroke; pointer-events: none; }
   .trace-note.selected ellipse, .trace-note.selected rect { fill: #f59e0b; stroke: #92400e; stroke-width: 2.5px; }
   .trace-note.selected line { stroke: #92400e; }
   .error-banner, .status-banner { padding: 9px 11px; border-radius: 8px; font: 600 11px/1.4 Inter, sans-serif; }

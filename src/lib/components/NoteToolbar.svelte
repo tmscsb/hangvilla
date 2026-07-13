@@ -37,6 +37,16 @@
     }
     return null;
   });
+  const activeStaff = $derived(sheet?.staves.find(staff => staff.id === app.activeStaffId) ?? null);
+  const activeHasVoice2 = $derived(!!activeStaff?.voice2Clef || !!activeStaff?.measures.some(
+    measure => measure.notes.some(note => note.voice === 2)
+  ));
+  const voice1Label = $derived(activeStaff?.choirVoice
+    ? activeStaff.choirVoice[0].toUpperCase() + activeStaff.choirVoice.slice(1)
+    : 'Voice 1');
+  const voice2Label = $derived(activeStaff?.voice2ChoirVoice
+    ? activeStaff.voice2ChoirVoice[0].toUpperCase() + activeStaff.voice2ChoirVoice.slice(1)
+    : 'Voice 2');
 
   // Width-based layout breakpoints
   let toolbarEl = $state<HTMLDivElement | null>(null);
@@ -47,8 +57,8 @@
 
   // Layout modes derived from measured width
   const isMobile  = $derived(toolbarWidth < 700);
-  const isTablet  = $derived(toolbarWidth >= 700 && toolbarWidth < 1024);
-  const isDesktop = $derived(toolbarWidth >= 1024);
+  const isTablet  = $derived(toolbarWidth >= 700 && toolbarWidth < 1320);
+  const isDesktop = $derived(toolbarWidth >= 1320);
 
   $effect(() => {
     if (!toolbarEl) return;
@@ -124,7 +134,7 @@
 {#snippet noteIcon(d: Duration)}
   <svg width="18" height="22" viewBox="0 0 24 30" style="display:block" aria-hidden="true">
     {#if d === '1'}
-      <ellipse cx="12" cy="15" rx="10" ry="4.7" transform="rotate(-20 12 15)" fill="none" stroke="currentColor" stroke-width="2"/>
+      <ellipse cx="12" cy="18" rx="7.2" ry="3.9" transform="rotate(-20 12 18)" fill="none" stroke="currentColor" stroke-width="2"/>
     {:else if d === '2'}
       <ellipse cx="7" cy="24" rx="6.8" ry="3.7" transform="rotate(-20 7 24)" fill="none" stroke="currentColor" stroke-width="2"/>
       <line x1="13.1" y1="24" x2="13.1" y2="4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
@@ -295,6 +305,29 @@
         <span class="font-[Inter,ui-sans-serif,system-ui,sans-serif] text-[12px] font-bold tracking-[0] opacity-90">Rest</span>
       </button>
     </div>
+
+    {#if activeHasVoice2}
+      <div class="divider"></div>
+      <div class="toolbar-group voice-input-group">
+        <span class="group-label">Edit voice</span>
+        <div class="voice-input-seg" aria-label="Active notation voice">
+          <button
+            class:active={app.selectedVoice === 1}
+            onclick={() => app.setSelectedVoice(1)}
+            title={`Add and edit notes in ${voice1Label}`}
+          >
+            <span>V1</span>{voice1Label}
+          </button>
+          <button
+            class:active={app.selectedVoice === 2}
+            onclick={() => app.setSelectedVoice(2)}
+            title={`Add and edit notes in ${voice2Label}`}
+          >
+            <span>V2</span>{voice2Label}
+          </button>
+        </div>
+      </div>
+    {/if}
 
     <div class="toolbar-group toolbar-group--button">
       <button
@@ -656,6 +689,40 @@
     background: var(--surface);
     color: var(--ink-2);
     box-shadow: 0 1px 4px rgb(18 24 29 / 0.10);
+  }
+
+  .voice-input-seg {
+    display: inline-flex;
+    height: 32px;
+    gap: 2px;
+    padding: 3px;
+    border: 1px solid color-mix(in oklch, var(--accent) 28%, var(--line));
+    border-radius: 8px;
+    background: color-mix(in oklch, var(--accent) 5%, var(--surface));
+  }
+
+  .voice-input-seg button {
+    display: inline-flex;
+    height: 24px;
+    align-items: center;
+    gap: 5px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-3);
+    cursor: pointer;
+    font: 650 11px/1 Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .voice-input-seg button span {
+    font: 750 9px/1 "JetBrains Mono", ui-monospace, monospace;
+  }
+
+  .voice-input-seg button.active {
+    background: var(--accent);
+    color: white;
+    box-shadow: 0 2px 7px color-mix(in oklch, var(--accent) 22%, transparent);
   }
 
   /* settings-toggle: hover background uses color-mix */

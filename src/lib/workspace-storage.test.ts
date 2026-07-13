@@ -79,4 +79,18 @@ describe('workspace storage', () => {
     expect(saved.currentSheetId).toBe(sheet.id);
     expect(saved.sheets[0].title).toBe('Saved');
   });
+
+  test('preserves the choir identity of a merged second voice', () => {
+    const sheet = createNewSheet('Two voices');
+    sheet.staves = [{
+      ...sheet.staves[0],
+      voice2Clef: 'treble',
+      voice2ChoirVoice: 'alto',
+    }];
+
+    const workspace = normalizeWorkspace({ sheets: [sheet], currentSheetId: sheet.id });
+
+    expect(workspace.sheets[0].staves[0].voice2Clef).toBe('treble');
+    expect(workspace.sheets[0].staves[0].voice2ChoirVoice).toBe('alto');
+  });
 });

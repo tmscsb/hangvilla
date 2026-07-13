@@ -937,6 +937,17 @@
           ></button>
         {/each}
 
+        {#if !app.isPlaying && currentPreviewAnchor()}
+          {@const editCursor = currentPreviewAnchor()!}
+          <div
+            class="osmd-cursor editing"
+            data-voice={app.selectedVoice}
+            style={`left:${editCursor.x}px;top:${editCursor.measureRect.top + 5}px;height:${Math.max(20, editCursor.measureRect.height - 10)}px;`}
+          >
+            <span>V{app.selectedVoice}</span>
+          </div>
+        {/if}
+
         {#if currentPlaybackCursor()}
           {@const cursor = currentPlaybackCursor()!}
           <div
@@ -1026,6 +1037,36 @@
     background: color-mix(in oklch, var(--accent) 72%, white);
     pointer-events: none;
     opacity: 0.7;
+  }
+
+  .osmd-cursor.editing {
+    width: 3px;
+    margin-left: -1.5px;
+    opacity: 0.92;
+    box-shadow: 0 0 0 1px color-mix(in oklch, white 28%, transparent), 0 0 9px color-mix(in oklch, var(--accent) 25%, transparent);
+  }
+
+  .osmd-cursor.editing[data-voice="2"] {
+    background: color-mix(in oklch, #7c3aed 74%, white);
+    box-shadow: 0 0 0 1px color-mix(in oklch, white 28%, transparent), 0 0 9px rgb(124 58 237 / 0.25);
+  }
+
+  .osmd-cursor.editing span {
+    position: absolute;
+    top: 2px;
+    left: 5px;
+    min-width: 20px;
+    padding: 2px 4px;
+    transform: none;
+    border-radius: 4px;
+    background: var(--accent);
+    color: white;
+    font: 750 8px/1 "JetBrains Mono", ui-monospace, monospace;
+    text-align: center;
+  }
+
+  .osmd-cursor.editing[data-voice="2"] span {
+    background: #7c3aed;
   }
 
   .osmd-cursor.playing {
