@@ -185,7 +185,7 @@ export async function importImageFile(file: File): Promise<ImageOmrResult> {
     console.warn('NN OMR pipeline unavailable, using heuristic:', err);
   }
 
-  const result = recognizeImageData(image, title);
+  const result = recognizeImageData(image);
   result.debugOverlayUrl = await createDebugOverlayUrl(canvas, result.debug);
   result.sourceImageUrl = canvas.toDataURL('image/png');
   return result;
@@ -245,9 +245,9 @@ function convertOmrDebug(omrDebug: OmrDebug): ImageOmrDebug {
   };
 }
 
-export function recognizeImageData(image: RasterImage, title = 'Imported scan'): ImageOmrResult {
+export function recognizeImageData(image: RasterImage): ImageOmrResult {
   const mask = thresholdImage(image);
-  return recognizeBinaryMask(mask, image.width, image.height, title);
+  return recognizeBinaryMask(mask, image.width, image.height);
 }
 
 async function createDebugOverlayUrl(sourceCanvas: HTMLCanvasElement, debug: ImageOmrDebug): Promise<string> {
@@ -297,13 +297,13 @@ async function createDebugOverlayUrl(sourceCanvas: HTMLCanvasElement, debug: Ima
 type ComponentLike = { x: number; y: number; w: number; h: number; area: number; cx: number; cy: number };
 
 function connectedComponentsFromMask(
-  mask: Uint8Array, width: number, height: number,
+  mask: Uint8Array, width: number,
   x1: number, y1: number, x2: number, y2: number,
 ): ComponentLike[] {
-  return connectedComponents(mask, width, height, { x1: Math.round(x1), x2: Math.round(x2), y1: Math.round(y1), y2: Math.round(y2) });
+  return connectedComponents(mask, width, { x1: Math.round(x1), x2: Math.round(x2), y1: Math.round(y1), y2: Math.round(y2) });
 }
 
-export function recognizeBinaryMask(mask: Uint8Array, width: number, height: number, title = 'Imported scan'): ImageOmrResult {
+export function recognizeBinaryMask(mask: Uint8Array, width: number, height: number): ImageOmrResult {
   const warnings: string[] = [];
   const debug: ImageOmrDebug = { width, height, staves: [], measures: [], notes: [], candidates: [], components: [], omrCounts: { raw: 0, afterNms: 0, final: 0, maxNcc: 0, beamRej: 0, gateRej: 0, shapeRej: 0, bands: [0, 0, 0] } };
   const staffLines = findStaffLines(mask, width, height);
@@ -319,7 +319,7 @@ export function recognizeBinaryMask(mask: Uint8Array, width: number, height: num
     const spacing = staff.spacing;
     const y1 = Math.max(0, staff.lines[0] - spacing * 4);
     const y2 = Math.min(height - 1, staff.lines[4] + spacing * 4);
-    const comps = connectedComponentsFromMask(mask, width, height, staff.x1, y1, staff.x2, y2);
+    const comps = connectedComponentsFromMask(mask, width, staff.x1, y1, staff.x2, y2);
     for (const c of comps) {
       if (c.area < spacing * 2) continue;
       rawComponents.push({
@@ -346,7 +346,7 @@ export function recognizeBinaryMask(mask: Uint8Array, width: number, height: num
     });
     return {
       clef,
-      measures: recognizeStaff(mask, width, height, rowLines, clef, index, debug, warnings),
+      measures: recognizeStaff(mask, width, height, rowLines, clef, index, debug),
     };
   });
 
@@ -830,7 +830,7 @@ function detectClef(mask: Uint8Array, width: number, height: number, staff: Staf
   const x2 = clamp(Math.round(staff.x1 + spacing * 9), 0, width - 1);
   const y1 = clamp(Math.round(staff.lines[0] - spacing * 1.5), 0, height - 1);
   const y2 = clamp(Math.round(staff.lines[4] + spacing * 1.5), 0, height - 1);
-  const components = connectedComponents(cleaned, width, height, { x1, x2, y1, y2 });
+  const components = connectedComponents(cleaned, width, { x1, x2, y1, y2 });
   const upperDotY = (staff.lines[0] + staff.lines[1]) / 2;
   const lowerDotY = (staff.lines[1] + staff.lines[2]) / 2;
   const dots = components.filter(component =>
@@ -854,7 +854,6 @@ function recognizeStaff(
   clef: Clef,
   staffIndex: number,
   debug: ImageOmrDebug,
-  warnings: string[],
 ): Measure[] {
   const spacing = staff.spacing;
   const y1 = clamp(Math.round(staff.lines[0] - spacing * 3), 0, height - 1);
@@ -864,7 +863,7 @@ function recognizeStaff(
   const bars = findBarlines(mask, width, height, staff);
   const bounds = measureBounds(staff, bars);
   // TUNE: Min connected-component pixel area. Lower (0.02) detects smaller noteheads; raise (0.07) to suppress noise.
-  const components = connectedComponents(cleaned, width, height, {
+  const components = connectedComponents(cleaned, width, {
     x1: clamp(Math.round(staff.x1), 0, width - 1),
     x2: clamp(Math.round(staff.x2), 0, width - 1),
     y1,
@@ -1511,7 +1510,7 @@ function stepToNote(step: number, clef: Clef): { name: NoteName; octave: number 
   return { name, octave };
 }
 
-function connectedComponents(mask: Uint8Array, width: number, height: number, region: { x1: number; x2: number; y1: number; y2: number }): Component[] {
+function connectedComponents(mask: Uint8Array, width: number, region: { x1: number; x2: number; y1: number; y2: number }): Component[] {
   const visited = new Uint8Array(mask.length);
   const components: Component[] = [];
   let id = 1;

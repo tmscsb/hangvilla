@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { Sheet, Staff } from '$lib/music';
-  import { noteToMidiInKey } from '$lib/music';
+  import type { ChoirVoice, Sheet, Staff } from '$lib/music';
+  import { CHOIR_VOICES, CHOIR_VOICE_LABELS, noteToMidiInKey } from '$lib/music';
   import { app } from '$lib/state.svelte';
   import { playMidi } from '$lib/audio';
   import OsmdStaffRenderer from '$lib/components/OsmdStaffRenderer.svelte';
@@ -9,7 +9,6 @@
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import Volume2 from '@lucide/svelte/icons/volume-2';
-  import VolumeX from '@lucide/svelte/icons/volume-x';
   import Scissors from '@lucide/svelte/icons/scissors';
   import Rows2 from '@lucide/svelte/icons/rows-2';
 
@@ -43,7 +42,7 @@
   }: Props = $props();
 
   const inGroup = $derived(!!staff.groupId);
-  const playSelected = $derived(app.isPlaybackStaffSelected(staff.id));
+  const playSelected = $derived(app.playbackMode === 'selected' && app.resolvePlaybackStaffIds().includes(staff.id));
   const staffIndex = $derived(sheet.staves.findIndex(s => s.id === staff.id));
   const hasV2 = $derived(staff.measures.some(m => m.notes.some(n => n.voice === 2)));
 
@@ -72,6 +71,34 @@
   class:linked-system={linkedStaves.length > 1}
   style="margin-bottom: {hasNextStaff ? '0' : '8px'};"
 >
+  <header class="staff-identity">
+    <label class="staff-role-select">
+      <span class="voice-swatch" data-voice={staff.choirVoice ?? 'custom'}></span>
+      <select
+        aria-label="Choir voice"
+        value={staff.choirVoice ?? ''}
+        onchange={(event) => app.setStaffVoice(
+          staff.id,
+          (event.currentTarget.value || undefined) as ChoirVoice | undefined,
+        )}
+      >
+        <option value="">Unassigned</option>
+        {#each CHOIR_VOICES as voice}
+          <option value={voice}>{CHOIR_VOICE_LABELS[voice]}</option>
+        {/each}
+      </select>
+    </label>
+    <span class="staff-clef-label">{staff.clef === 'bass' ? 'Bass clef' : 'Treble clef'}</span>
+    <button
+      class="staff-solo-button"
+      class:active={playSelected}
+      onclick={() => app.soloStaff(staff.id)}
+      title={`Listen to ${staff.choirVoice ? CHOIR_VOICE_LABELS[staff.choirVoice] : 'this staff'} only`}
+    >
+      <Volume2 size={13} strokeWidth={1.9} />
+      Solo
+    </button>
+  </header>
   <div class="staff-row">
     <div class="staff-action-strip">
       <button
@@ -91,20 +118,6 @@
         aria-label="Move staff down"
       >
         <ArrowDown size={14} strokeWidth={1.9} />
-      </button>
-      <button
-        class="staff-icon-button staff-play-btn"
-        class:active={playSelected}
-        onclick={(e) => { e.stopPropagation(); app.togglePlaybackStaff(staff.id); }}
-        title={playSelected ? 'Remove staff from selected playback' : 'Add staff to selected playback'}
-        aria-label={playSelected ? 'Remove staff from selected playback' : 'Add staff to selected playback'}
-        aria-pressed={playSelected}
-      >
-        {#if playSelected}
-          <Volume2 size={14} strokeWidth={1.9} />
-        {:else}
-          <VolumeX size={14} strokeWidth={1.9} />
-        {/if}
       </button>
       <button
         class="staff-icon-button"
@@ -180,6 +193,71 @@
     box-shadow: 0 0 0 1px color-mix(in oklch, var(--accent) 44%, transparent), 0 8px 24px rgb(18 24 29 / 0.07);
   }
 
+  .staff-identity {
+    display: flex;
+    min-height: 32px;
+    align-items: center;
+    gap: 8px;
+    padding: 0 9px;
+    border-bottom: 1px solid var(--line);
+    background: color-mix(in oklch, var(--surface-2) 38%, var(--surface));
+  }
+
+  .staff-role-select {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .staff-role-select select {
+    appearance: none;
+    padding: 0 14px 0 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--ink);
+    cursor: pointer;
+    font: 720 11px/1 Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .voice-swatch {
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    background: var(--muted);
+  }
+
+  .voice-swatch[data-voice="soprano"] { background: #2563eb; }
+  .voice-swatch[data-voice="alto"] { background: #7c3aed; }
+  .voice-swatch[data-voice="tenor"] { background: #d97706; }
+  .voice-swatch[data-voice="bass"] { background: #059669; }
+
+  .staff-clef-label {
+    color: var(--ink-3);
+    font: 10px "JetBrains Mono", ui-monospace, monospace;
+  }
+
+  .staff-solo-button {
+    display: inline-flex;
+    min-height: 24px;
+    align-items: center;
+    gap: 5px;
+    margin-left: auto;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--ink-3);
+    cursor: pointer;
+    font: 650 10px Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .staff-solo-button:hover,
+  .staff-solo-button.active {
+    border-color: color-mix(in oklch, var(--accent) 50%, var(--line));
+    color: var(--accent);
+  }
+
   .staff-row {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
@@ -219,11 +297,6 @@
     color: var(--accent);
   }
 
-  .staff-icon-button.active {
-    background: color-mix(in oklch, var(--accent) 10%, var(--surface));
-    color: var(--accent);
-  }
-
   .staff-scroll-row {
     position: relative;
     min-width: 0;
@@ -248,11 +321,6 @@
     box-shadow:
       inset 34px 0 0 color-mix(in oklch, var(--accent) 5%, transparent),
       0 1px 2px rgb(18 24 29 / 0.04);
-  }
-
-  .staff-play-btn.active {
-    background: color-mix(in oklch, var(--accent) 10%, var(--surface));
-    color: var(--accent);
   }
 
   @media (min-width: 721px) {
@@ -293,6 +361,11 @@
   }
 
   @media (max-width: 720px) {
+    .staff-identity {
+      min-height: 30px;
+      padding-inline: 5px;
+    }
+
     .staff-card {
       padding: 7px 6px;
       border-radius: 6px;

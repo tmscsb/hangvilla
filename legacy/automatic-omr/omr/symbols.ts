@@ -2,7 +2,6 @@
 // Port of oemer/symbol_extraction.py to TypeScript.
 import type { Barline, ClefSymbol, SfnSymbol, RestSymbol, ExtractedStaff } from './types';
 import { connectedComponents } from './preprocess';
-import { classifyRegion } from './inference';
 import { staffLineYAt } from './staffline';
 
 export function extractSymbols(
@@ -27,7 +26,7 @@ export function extractSymbols(
   }
 
   // ---- Barlines ----
-  const barlines = extractBarlines(combined, stemsRestsPred, noteGroupMap, staffs, width, height);
+  const barlines = extractBarlines(combined, stemsRestsPred, staffs, width, height);
 
   // ---- Clefs and SFNs ----
   const { clefs, sfns } = extractClefsAndSfns(clefsKeysPred, staffs, width, height);
@@ -41,7 +40,6 @@ export function extractSymbols(
 function extractBarlines(
   symbols: Uint8Array,
   stemsRests: Uint8Array,
-  groupMap: Int32Array,
   staffs: ExtractedStaff[],
   width: number,
   height: number,

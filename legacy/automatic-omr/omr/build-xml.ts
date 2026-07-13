@@ -1,6 +1,6 @@
 // MusicXML builder from extracted OMR elements.
 // Port of oemer/build_system.py to TypeScript.
-import type { ExtractedStaff, NoteHead, NoteGroup, Barline, ClefSymbol, SfnSymbol, RestSymbol } from './types';
+import type { ExtractedStaff, NoteHead, Barline, ClefSymbol, SfnSymbol, RestSymbol } from './types';
 import { NoteType } from './types';
 
 interface MusicXmlContext {
@@ -16,7 +16,6 @@ interface MusicXmlContext {
 export function buildMusicXml(
   staffs: ExtractedStaff[],
   notes: NoteHead[],
-  groups: NoteGroup[],
   barlines: Barline[],
   clefs: ClefSymbol[],
   sfns: SfnSymbol[],
@@ -34,12 +33,11 @@ export function buildMusicXml(
   };
 
   // Group symbols by staff/group
-  const numGroups = Math.max(...staffs.map((s) => s.group)) + 1;
   const numTracks = 2; // Default to piano grand staff
 
   const parts: string[] = [];
   for (let track = 0; track < numTracks; track++) {
-    parts.push(buildPartXml(track, numGroups, staffs, notes, groups, barlines, clefs, sfns, rests, ctx, track));
+    parts.push(buildPartXml(staffs, notes, barlines, clefs, rests, ctx, track));
   }
 
   const partsXml = parts.join('\n');
@@ -72,14 +70,10 @@ function buildPartListEntry(trackNum: number): string {
 }
 
 function buildPartXml(
-  track: number,
-  numGroups: number,
   staffs: ExtractedStaff[],
   notes: NoteHead[],
-  groups: NoteGroup[],
   barlines: Barline[],
   clefs: ClefSymbol[],
-  sfns: SfnSymbol[],
   rests: RestSymbol[],
   ctx: MusicXmlContext,
   partIdx: number,
@@ -94,10 +88,8 @@ function buildPartXml(
 
   for (const staff of trackStaffs) {
     const staffNotes = notes.filter((n) => n.track === staff.track && n.group === staff.group && !n.invalid);
-    const staffGroups = groups.filter((g) => g.noteIds.some((id) => staffNotes.find((n) => n.id === id)));
     const staffRests = rests.filter((r) => r.track === staff.track && r.group === staff.group);
     const staffClefs = clefs.filter((c) => c.track === staff.track && c.group === staff.group);
-    const staffSfns = sfns.filter((s) => s.track === staff.track && s.group === staff.group);
 
     // Partition into measures using barlines
     const staffBars = trackBarlines.filter((b) => b.group === staff.group);
@@ -117,15 +109,10 @@ function buildPartXml(
       const measureClefs = staffClefs.filter(
         (c) => c.xCenter >= measureStart && c.xCenter < measureEnd,
       );
-      const measureSfns = staffSfns.filter(
-        (s) => s.xCenter >= measureStart && s.xCenter < measureEnd,
-      );
-
       const measureXml = buildMeasureXml(
         measureNotes,
         measureRests,
         measureClefs,
-        measureSfns,
         staff,
         ctx,
         measureIdx === 0 && staff.group === 0,
@@ -146,7 +133,6 @@ function buildMeasureXml(
   notes: NoteHead[],
   rests: RestSymbol[],
   clefs: ClefSymbol[],
-  sfns: SfnSymbol[],
   _staff: ExtractedStaff,
   ctx: MusicXmlContext,
   isFirstMeasure: boolean,

@@ -7,7 +7,7 @@ import { extractNoteheads, groupNoteheads } from './notehead';
 import { extractSymbols } from './symbols';
 import { buildMusicXml } from './build-xml';
 import { connectedComponents, otsuThreshold, grayscale, resizeToTarget } from './preprocess';
-import type { RasterImage, ExtractedStaff, NoteHead, NoteGroup } from './types';
+import type { RasterImage, ExtractedStaff, NoteHead } from './types';
 import { NoteType } from './types';
 
 // ---- Helpers ----
@@ -34,7 +34,7 @@ function makeNoteheadPred(cx: number, cy: number, spacing: number, width: number
   return pred;
 }
 
-function makeStaff(heads: Array<{ cx: number; cy: number }>, spacing = 10): ExtractedStaff {
+function makeStaff(spacing = 10): ExtractedStaff {
   const lines = Array.from({ length: 5 }, (_, i) => {
     const yCenter = 45 + i * spacing;
     return {
@@ -120,7 +120,7 @@ describe('staffline extraction', () => {
 describe('notehead extraction', () => {
   test('detects notehead ellipses', () => {
     const width = 600, height = 120, spacing = 10;
-    const staff = makeStaff([], spacing);
+    const staff = makeStaff(spacing);
     const pred = makeNoteheadPred(200, 55, spacing, width, height);
     // Also add a notehead at 400
     const pred2 = makeNoteheadPred(400, 65, spacing, width, height);
@@ -133,7 +133,7 @@ describe('notehead extraction', () => {
 
   test('notehead track assignment', () => {
     const width = 600, height = 120, spacing = 10;
-    const staff = makeStaff([], spacing);
+    const staff = makeStaff(spacing);
     const pred = makeNoteheadPred(200, 55, spacing, width, height);
     const notes = extractNoteheads(pred, staff, width, height);
     for (const n of notes) {
@@ -144,7 +144,7 @@ describe('notehead extraction', () => {
 
   test('notehead grouping at same onset', () => {
     const width = 600, height = 120, spacing = 10;
-    const staff = makeStaff([], spacing);
+    const staff = makeStaff(spacing);
     const p1 = makeNoteheadPred(300, 40, spacing, width, height);
     const p2 = makeNoteheadPred(300, 75, spacing, width, height);
     const combined = new Uint8Array(p1.length);
@@ -157,7 +157,7 @@ describe('notehead extraction', () => {
 
 describe('build-xml module', () => {
   function testStaff(): ExtractedStaff {
-    return makeStaff([]);
+    return makeStaff();
   }
 
   test('generates valid XML structure', () => {
@@ -167,11 +167,7 @@ describe('build-xml module', () => {
       track: 0, group: 0, staffLinePos: 2, label: NoteType.QUARTER,
       stemUp: true, hasStem: true, hasDot: false, sfn: null, invalid: false, forceLabel: null,
     }];
-    const groups: NoteGroup[] = [{
-      id: 0, bbox: [195, 45, 215, 65], noteIds: [0],
-      stemUp: true, hasStem: true, topNoteIds: [], bottomNoteIds: [], allSameType: true,
-    }];
-    const xml = buildMusicXml(staffs, notes, groups, [], [], [], [], 'Test');
+    const xml = buildMusicXml(staffs, notes, [], [], [], [], 'Test');
     expect(xml).toContain('<?xml');
     expect(xml).toContain('<score-partwise');
     expect(xml).toContain('<pitch>');
@@ -187,7 +183,7 @@ describe('build-xml module', () => {
       bbox: [120, 45, 135, 75], xCenter: 127, label: 'rest_quarter',
       hasDot: null, track: 0, group: 0,
     }];
-    const xml = buildMusicXml(staffs, [], [], [], [], sfns, rests, 'Test');
+    const xml = buildMusicXml(staffs, [], [], [], sfns, rests, 'Test');
     expect(xml).toContain('<fifths>');
     expect(xml).toContain('<rest/>');
   });
@@ -197,7 +193,7 @@ describe('symbol extraction', () => {
   test('returns all symbol categories', () => {
     const width = 600, height = 120;
     const z = new Uint8Array(width * height);
-    const staff = makeStaff([]);
+    const staff = makeStaff();
     const gm = new Int32Array(width * height).fill(-1);
     const result = extractSymbols(z, z, z, z, [staff], gm, width, height);
     expect(Array.isArray(result.barlines)).toBe(true);

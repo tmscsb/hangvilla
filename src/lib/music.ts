@@ -2,6 +2,7 @@ export type NoteName = 'C' | 'D' | 'E' | 'F' | 'G' | 'A' | 'B';
 export type Accidental = '#' | 'b' | 'n' | '';
 export type Duration = '1' | '2' | '4' | '8' | '16';
 export type Clef = 'treble' | 'bass';
+export type ChoirVoice = 'soprano' | 'alto' | 'tenor' | 'bass';
 
 export interface Note {
   id: string;
@@ -26,6 +27,7 @@ export interface Staff {
   id: string;
   clef: Clef;
   measures: Measure[];
+  choirVoice?: ChoirVoice;
   groupId?: string;
   splitAt?: number;
   splitClef?: Clef;
@@ -42,6 +44,23 @@ export interface Sheet {
 }
 
 export const BEAT_EPS = 1e-6;
+
+export const CHOIR_VOICES: ChoirVoice[] = ['soprano', 'alto', 'tenor', 'bass'];
+
+export const CHOIR_VOICE_LABELS: Record<ChoirVoice, string> = {
+  soprano: 'Soprano',
+  alto: 'Alto',
+  tenor: 'Tenor',
+  bass: 'Bass',
+};
+
+export function inferredChoirVoice(staffIndex: number): ChoirVoice | undefined {
+  return CHOIR_VOICES[staffIndex];
+}
+
+export function choirVoiceClef(voice: ChoirVoice): Clef {
+  return voice === 'bass' ? 'bass' : 'treble';
+}
 
 const NOTE_ORDER: NoteName[] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
 
@@ -341,8 +360,8 @@ export function createEmptyMeasure(): Measure {
   return { id: genId(), notes: [] };
 }
 
-export function createEmptyStaff(clef: Clef = 'treble'): Staff {
-  return { id: genId(), clef, measures: [createEmptyMeasure()] };
+export function createEmptyStaff(clef: Clef = 'treble', choirVoice?: ChoirVoice): Staff {
+  return { id: genId(), clef, measures: [createEmptyMeasure()], choirVoice };
 }
 
 export function createNewSheet(title = 'Untitled'): Sheet {
@@ -352,7 +371,7 @@ export function createNewSheet(title = 'Untitled'): Sheet {
     timeSignature: [4, 4],
     keySignature: 0,
     tempo: 120,
-    staves: [createEmptyStaff('treble')],
+    staves: CHOIR_VOICES.map(voice => createEmptyStaff(choirVoiceClef(voice), voice)),
   };
 }
 

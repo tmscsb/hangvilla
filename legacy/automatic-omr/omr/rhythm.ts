@@ -2,7 +2,6 @@
 // Port of oemer/rhythm_extraction.py to TypeScript.
 import type { ExtractedStaff, NoteHead, NoteGroup } from './types';
 import { NoteType } from './types';
-import { staffLineYAt } from './staffline';
 
 export function extractRhythm(
   symbolsPred: Uint8Array,

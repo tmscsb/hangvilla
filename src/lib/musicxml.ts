@@ -315,8 +315,8 @@ function buildMusicXmlDocument(
   }
   xml.push('  </part-list>');
 
-  parts.forEach((part, partIndex) => {
-    xml.push(...buildPartXml(sheet, part, partIndex, options, renderedNoteIds));
+  parts.forEach((part) => {
+    xml.push(...buildPartXml(sheet, part, options, renderedNoteIds));
   });
 
   xml.push('</score-partwise>');
@@ -326,7 +326,6 @@ function buildMusicXmlDocument(
 function buildPartXml(
   sheet: Sheet,
   part: MusicXmlPart,
-  partIndex: number,
   options: MusicXmlOptions,
   renderedNoteIds?: Record<1 | 2, string[]>,
 ): string[] {

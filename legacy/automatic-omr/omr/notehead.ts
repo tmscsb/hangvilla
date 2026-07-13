@@ -42,16 +42,13 @@ export function extractNoteheads(
     // Crop region for hollow/filled analysis
     const region = cropRegion(cleaned, width, height, c.x, c.y, c.w, c.h);
 
-    // Density of entire region
-    const density = region.reduce((s, v) => s + (v ? 1 : 0), 0) / region.length;
-
     // Check if hollow: edge ring has more ink than center core
     const coreDensity = getCoreDensity(region, c.w, c.h, 0.35);
     const ringDensity = getRingDensity(region, c.w, c.h, 0.35, 0.9);
     const isHollow = ringDensity > coreDensity * 1.3 && coreDensity < 0.45;
 
     // Detect stem on BOTH sides of the notehead
-    const hasStem = detectStemBidirectional(noteheadPred, width, height, c.cx, c.cy, spacing, c.w);
+    const hasStem = detectStemBidirectional(noteheadPred, width, height, c.cx, c.cy, spacing);
 
     let label: NoteType | null = null;
     if (isHollow) {
@@ -288,7 +285,6 @@ function detectStemBidirectional(
   cx: number,
   cy: number,
   spacing: number,
-  noteW: number,
 ): boolean {
   // Check stems on both sides of the notehead
   return detectStemSide(pred, width, height, cx + spacing * 0.55, cy, spacing) ||

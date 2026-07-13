@@ -7,9 +7,9 @@ import type {
   RasterImage, OmrResult, OmrDebug,
   ModelOutputs, ExtractedStaff,
   StaffDebug, MeasureDebug, NoteDebug,
-  PipelineStages, RawComponent,
+  RawComponent,
 } from './types';
-import { resizeToTarget, toImageData, createImageDataFromBuffer, connectedComponents } from './preprocess';
+import { resizeToTarget, toImageData, connectedComponents } from './preprocess';
 import { runUnetModel, runSegNetModel } from './inference';
 import { extractStafflines, extractLinePaths } from './staffline';
 import { extractNoteheads, groupNoteheads } from './notehead';
@@ -166,7 +166,6 @@ export async function recognize(
   const musicXml = buildMusicXml(
     staffs,
     allNotes,
-    allGroups,
     symbols.barlines,
     symbols.clefs,
     symbols.sfns,
@@ -176,7 +175,7 @@ export async function recognize(
 
   // Build debug output
   const debug = buildDebug(
-    width, height, staffs, allNotes, allGroups, symbols.barlines,
+    width, height, staffs, allNotes, symbols.barlines,
     modelOutputs, segOutputs, rawComponents,
   );
 
@@ -248,7 +247,6 @@ function buildDebug(
   height: number,
   staffs: ExtractedStaff[],
   notes: import('./types').NoteHead[],
-  groups: import('./types').NoteGroup[],
   barlines: import('./types').Barline[],
   modelOutputs: ModelOutputs,
   segOutputs: { stemsRests: Uint8Array; notehead: Uint8Array; clefsKeys: Uint8Array },

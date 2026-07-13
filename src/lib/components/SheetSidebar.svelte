@@ -138,7 +138,7 @@
         {:else}
           <button
             class="sheet-main"
-            onclick={() => { app.currentSheetId = sheet.id; }}
+            onclick={() => { app.selectSheet(sheet.id); }}
             ondblclick={(e) => { e.stopPropagation(); startEdit(sheet.id, sheet.title); }}
             onkeydown={(e) => {
               if (e.key === 'F2') {

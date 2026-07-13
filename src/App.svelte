@@ -12,9 +12,7 @@
   import ExportModal from '$lib/components/ExportModal.svelte';
   import TraceImageOverlay from '$lib/components/TraceImageOverlay.svelte';
   import { midi } from '$lib/midi.svelte';
-  import { importImageFile } from '$lib/image-omr';
-  import { untrack } from 'svelte';
-  import { getShareUrl, loadSheetFromUrl, saveSheetToLocalStorage, encodeSheet } from '$lib/sheet-url';
+  import { loadSheetFromUrl, encodeSheet } from '$lib/sheet-url';
   import Menu from '@lucide/svelte/icons/menu';
   import Undo from '@lucide/svelte/icons/undo';
   import Redo from '@lucide/svelte/icons/redo';
@@ -26,7 +24,6 @@
   import Plus from '@lucide/svelte/icons/plus';
   import Link from '@lucide/svelte/icons/link';
   import Link2Off from '@lucide/svelte/icons/link-2-off';
-  import Merge from '@lucide/svelte/icons/merge';
   import FileUp from '@lucide/svelte/icons/file-up';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
@@ -41,11 +38,6 @@
   let titleInput = $state('');
   let exportOpen = $state(false);
   let shortcutsOpen = $state(false);
-  let sheetSaveStatus = $state<'idle' | 'saved' | 'failed'>('idle');
-  let imageImportBusy = $state(false);
-  let imageDebugUrl = $state('');
-  let imageDebugJsonUrl = $state('');
-  let sheetSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let syncingStaffScroll = false;
   const staffScrollEls = new Map<string, HTMLDivElement>();
 
@@ -71,12 +63,6 @@
     localStorage.setItem('hangvilla-piano-hidden', pianoHidden ? '1' : '0');
   });
 
-  $effect(() => {
-    app.currentSheetId; // track sheet switches only
-    const s = untrack(() => app.currentSheet);
-    if (s) window.history.replaceState(null, '', getShareUrl(s));
-  });
-
   function startTitleEdit() { titleInput = sheet?.title ?? ''; titleEditing = true; }
   function commitTitle() {
     if (titleInput.trim() && sheet) app.renameSheet(sheet.id, titleInput.trim());
@@ -90,12 +76,15 @@
       app.addNoteByMidi(target.id, midi, { replaceSelection: true });
       return;
     }
-    if (!app.recordMode) return;
     if (app.chordMode && app.selectedNoteId && !app.replaceMode) {
       app.addChordNoteByMidi(target.id, midi);
       return;
     }
-    app.recordNoteByMidi(target.id, midi, performance.now(), { replaceSelection: app.replaceMode });
+    if (app.recordMode) {
+      app.recordNoteByMidi(target.id, midi, performance.now(), { replaceSelection: app.replaceMode });
+      return;
+    }
+    app.addNoteByMidi(target.id, midi);
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -163,10 +152,6 @@
   function staffOrdinal(staffId: string): string {
     const idx = staves.findIndex(staff => staff.id === staffId);
     return idx >= 0 ? String(idx + 1) : '?';
-  }
-
-  function staffPairLabel(a: string, b: string): string {
-    return `${staffOrdinal(a)} / ${staffOrdinal(b)}`;
   }
 
   function registerStaffScroll(node: HTMLDivElement, staffId: string) {
@@ -246,44 +231,14 @@
   });
 
   function saveSheet() {
-    if (!sheet) return;
-    const url = getShareUrl(sheet);
-    window.history.replaceState(null, '', url);
-    try {
-      saveSheetToLocalStorage(sheet);
-      sheetSaveStatus = 'saved';
-    } catch {
-      sheetSaveStatus = 'failed';
-    }
-    if (sheetSaveTimer) clearTimeout(sheetSaveTimer);
-    sheetSaveTimer = setTimeout(() => { sheetSaveStatus = 'idle'; }, 1800);
-  }
-
-  async function handleImageImport(e: Event) {
-    const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file || imageImportBusy) return;
-    imageImportBusy = true;
-    if (imageDebugUrl) URL.revokeObjectURL(imageDebugUrl);
-    if (imageDebugJsonUrl) URL.revokeObjectURL(imageDebugJsonUrl);
-    imageDebugUrl = '';
-    imageDebugJsonUrl = '';
-    try {
-      const result = await importImageFile(file);
-      imageDebugUrl = result.debugOverlayUrl ?? '';
-      imageDebugJsonUrl = URL.createObjectURL(new Blob([JSON.stringify(result.debug, null, 2)], { type: 'application/json' }));
-      if (result.sourceImageUrl) app.setTraceImage(result.sourceImageUrl, result.debug);
-    } finally {
-      imageImportBusy = false;
-      input.value = '';
-    }
+    app.saveNow();
   }
 
   onMount(() => {
     if (urlSheet && urlParam) {
       const existing = app.sheets.find(s => encodeSheet(s) === urlParam);
       if (existing) {
-        app.currentSheetId = existing.id;
+        app.selectSheet(existing.id);
       } else {
         app.importSheetObject(urlSheet);
       }
@@ -362,7 +317,7 @@
         >{sheet?.title ?? '-'}</button>
       {/if}
 
-      <span class="tag max-[720px]:hidden">Draft</span>
+      <span class="tag max-[720px]:hidden">{app.storageStatus === 'error' ? 'Not saved' : 'Autosaved'}</span>
       <div class="flex-1 min-w-0"></div>
 
       <button
@@ -383,30 +338,14 @@
       >
         <Redo size={16} strokeWidth={1.8} />
       </button>
-      <label
+      <button
         class="btn btn-ghost phone-icon-only"
-        class:disabled={imageImportBusy}
-        title="Import sheet scan for tracing"
+        title="Open an image or PDF and trace notes manually"
+        onclick={() => app.openTrace()}
       >
         <FileUp size={15} strokeWidth={1.8} />
-        <span class="phone-label">{imageImportBusy ? 'Reading…' : 'Trace image'}</span>
-        <input type="file" accept="image/png,image/jpeg,image/webp,image/bmp" style="display:none" onchange={handleImageImport} disabled={imageImportBusy} />
-      </label>
-      {#if app.traceImageUrl && app.traceDebug}
-        <button
-          class="btn btn-ghost phone-icon-only"
-          title="Reopen trace overlay"
-          onclick={() => { app.traceOpen = true; }}
-        >
-          <FileUp size={15} strokeWidth={1.8} style="color: var(--accent)" />
-          <span class="phone-label">Reopen trace</span>
-        </button>
-        {#if imageDebugUrl}
-          <a href={imageDebugUrl} download="omr-detection-overlay.png" class="btn btn-ghost btn-icon phone-hide-tight" title="Download detection overlay">
-            <FileUp size={15} strokeWidth={1.8} />
-          </a>
-        {/if}
-      {/if}
+        <span class="phone-label">Reference</span>
+      </button>
       <div class="w-px h-[18px] bg-[var(--line)] mx-1 max-[720px]:hidden"></div>
       <button
         class="btn btn-ghost btn-icon"
@@ -419,11 +358,11 @@
       </button>
       <button
         class="btn btn-ghost phone-icon-only"
-        title={sheetSaveStatus === 'failed' ? 'URL saved, but local save failed' : 'Save sheet to this browser and URL'}
+        title={app.storageStatus === 'error' ? app.storageError : 'Save score to this browser now'}
         onclick={saveSheet}
       >
-        <Save size={15} strokeWidth={1.8} style={sheetSaveStatus === 'saved' ? 'color: #16a34a' : ''} />
-        <span class="phone-label">{sheetSaveStatus === 'saved' ? 'Saved' : sheetSaveStatus === 'failed' ? 'Save failed' : 'Save'}</span>
+        <Save size={15} strokeWidth={1.8} style={app.storageStatus === 'saved' ? 'color: #16a34a' : app.storageStatus === 'error' ? 'color: #dc2626' : ''} />
+        <span class="phone-label">{app.storageStatus === 'error' ? 'Save failed' : app.storageStatus === 'saving' ? 'Saving' : 'Saved'}</span>
       </button>
       <button class="btn phone-icon-only" title="Export" aria-label="Export" onclick={() => exportOpen = true}>
         <Share size={15} strokeWidth={1.8} />
@@ -446,8 +385,6 @@
             {@const connToNext = isConnectedToNext(si)}
             {@const connToPrev = si > 0 && isConnectedToNext(si - 1)}
             {@const nextStaff = si < staves.length - 1 ? staves[si + 1] : null}
-            {@const canLink = !!nextStaff && (!staff.groupId || staff.groupId !== nextStaff.groupId)}
-            {@const canMerge = !!nextStaff}
             {@const linkedStaves = staff.groupId ? staves.filter(s => s.groupId === staff.groupId) : []}
 
             {#if !connToPrev}
@@ -463,74 +400,38 @@
                 onStaffScroll={syncLinkedStaffScroll}
               />
 
-              {#if nextStaff}
+              {#if nextStaff && connToNext}
                 <div
                   class="staff-connector"
-                  class:conn-linked={connToNext}
+                  class:conn-linked={true}
                 >
-                  {#if connToNext}
-                    <div class="staff-connector-actions">
-                      <span class="staff-connector-status linked">
-                        <Link size={12} strokeWidth={1.8} />
-                        Linked {linkedStaves.map(linkedStaff => staffOrdinal(linkedStaff.id)).join(' / ')}
-                      </span>
-                      {#each linkedStaves.slice(0, -1) as linkedStaff, linkIndex (linkedStaff.id)}
-                        {@const linkedNext = linkedStaves[linkIndex + 1]}
-                        <button
-                          class="staff-connector-btn unlink"
-                          onclick={() => app.disconnectStaves(linkedStaff.id, linkedNext.id)}
-                          title={`Split link between staff ${staffOrdinal(linkedStaff.id)} and staff ${staffOrdinal(linkedNext.id)}`}
-                          aria-label={`Split link between staff ${staffOrdinal(linkedStaff.id)} and staff ${staffOrdinal(linkedNext.id)}`}
-                        >
-                          <Link2Off size={12} strokeWidth={1.8} />
-                          Split {staffPairLabel(linkedStaff.id, linkedNext.id)}
-                        </button>
-                      {/each}
+                  <div class="staff-connector-actions">
+                    <span class="staff-connector-status linked">
+                      <Link size={12} strokeWidth={1.8} />
+                      Linked {linkedStaves.map(linkedStaff => staffOrdinal(linkedStaff.id)).join(' / ')}
+                    </span>
+                    {#each linkedStaves.slice(0, -1) as linkedStaff, linkIndex (linkedStaff.id)}
+                      {@const linkedNext = linkedStaves[linkIndex + 1]}
                       <button
                         class="staff-connector-btn unlink"
-                        onclick={() => app.disconnectStaffGroup(staff.id)}
-                        title="Unlink every staff in this linked system"
-                        aria-label="Unlink every staff in this linked system"
+                        onclick={() => app.disconnectStaves(linkedStaff.id, linkedNext.id)}
+                        title={`Split link between staff ${staffOrdinal(linkedStaff.id)} and staff ${staffOrdinal(linkedNext.id)}`}
+                        aria-label={`Split link between staff ${staffOrdinal(linkedStaff.id)} and staff ${staffOrdinal(linkedNext.id)}`}
                       >
                         <Link2Off size={12} strokeWidth={1.8} />
-                        Unlink all
+                        Split {staffOrdinal(linkedStaff.id)} / {staffOrdinal(linkedNext.id)}
                       </button>
-                      {#if canMerge}
-                        <button
-                          class="staff-connector-btn"
-                          onclick={() => app.mergeStavesAsVoices(staff.id, nextStaff.id)}
-                          title={`Merge staff ${staffOrdinal(staff.id)} as Voice 1 with staff ${staffOrdinal(nextStaff.id)} as Voice 2`}
-                          aria-label={`Merge staff ${staffOrdinal(staff.id)} as Voice 1 with staff ${staffOrdinal(nextStaff.id)} as Voice 2`}
-                        >
-                          <Merge size={12} strokeWidth={1.8} />
-                          Merge {staffPairLabel(staff.id, nextStaff.id)}
-                        </button>
-                      {/if}
-                    </div>
-                  {:else}
-                    {#if canLink}
-                      <button
-                        class="staff-connector-btn"
-                        onclick={() => app.connectStaves(staff.id, nextStaff.id)}
-                        title={`Link staff ${staffOrdinal(staff.id)} with staff ${staffOrdinal(nextStaff.id)}`}
-                        aria-label={`Link staff ${staffOrdinal(staff.id)} with staff ${staffOrdinal(nextStaff.id)}`}
-                      >
-                        <Link size={12} strokeWidth={1.8} />
-                        Link {staffPairLabel(staff.id, nextStaff.id)}
-                      </button>
-                    {/if}
-                    {#if canMerge}
-                      <button
-                        class="staff-connector-btn"
-                        onclick={() => app.mergeStavesAsVoices(staff.id, nextStaff.id)}
-                        title={`Merge staff ${staffOrdinal(staff.id)} as Voice 1 with staff ${staffOrdinal(nextStaff.id)} as Voice 2`}
-                        aria-label={`Merge staff ${staffOrdinal(staff.id)} as Voice 1 with staff ${staffOrdinal(nextStaff.id)} as Voice 2`}
-                      >
-                        <Merge size={12} strokeWidth={1.8} />
-                        Merge {staffPairLabel(staff.id, nextStaff.id)}
-                      </button>
-                    {/if}
-                  {/if}
+                    {/each}
+                    <button
+                      class="staff-connector-btn unlink"
+                      onclick={() => app.disconnectStaffGroup(staff.id)}
+                      title="Unlink every staff in this linked system"
+                      aria-label="Unlink every staff in this linked system"
+                    >
+                      <Link2Off size={12} strokeWidth={1.8} />
+                      Unlink all
+                    </button>
+                  </div>
                 </div>
               {/if}
             {/if}
@@ -566,7 +467,7 @@
             />
           </label>
         {/if}
-        <span class="text-[var(--ink-3)] text-[12px] max-[720px]:hidden max-[699px]:hidden">
+        <span class="piano-key-hint text-[var(--ink-3)] text-[12px] max-[1300px]:hidden">
           <span class="kbd-mini">A</span>-<span class="kbd-mini">K</span> for one octave
         </span>
         {#if midi.supported}
@@ -599,10 +500,10 @@
           class="btn record-toggle max-[699px]:hidden"
           class:active={app.recordMode}
           onclick={() => { app.setRecordMode(!app.recordMode); }}
-          title="{app.recordMode ? 'Click to switch to play-only mode' : 'Click to switch to record mode'}"
+          title="{app.recordMode ? 'Use selected note duration instead' : 'Estimate durations from live timing'}"
         >
           <span class="rec-dot"></span>
-          {app.recordMode ? 'Record' : 'Play'}
+          {app.recordMode ? 'Live timing' : 'Fixed duration'}
         </button>
       </div>
       {#if !pianoHidden}
@@ -1010,12 +911,6 @@
     }
 
     .phone-icon-only .phone-label {
-      display: none !important;
-    }
-  }
-
-  @media (max-width: 480px) {
-    .phone-hide-tight {
       display: none !important;
     }
   }

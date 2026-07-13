@@ -311,25 +311,6 @@
       </button>
     </div>
 
-    <div class="toolbar-group toolbar-group--button">
-      <div class="voice-toggle" role="group" aria-label="Voice selection">
-        <button
-          class="voice-btn"
-          class:active={app.selectedVoice === 1}
-          onclick={() => { app.selectedVoice = 1; }}
-          title="Voice 1 (stems up)"
-          aria-pressed={app.selectedVoice === 1}
-        >V1</button>
-        <button
-          class="voice-btn"
-          class:active={app.selectedVoice === 2}
-          onclick={() => { app.selectedVoice = 2; }}
-          title="Voice 2 (stems down)"
-          aria-pressed={app.selectedVoice === 2}
-        >V2</button>
-      </div>
-    </div>
-
     {#if isDesktop}
       <div class="divider"></div>
       {@render settingsPanel()}
@@ -735,41 +716,4 @@
     to   { opacity: 1; transform: translateY(0); }
   }
 
-  .voice-toggle {
-    display: flex;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    overflow: hidden;
-    height: 32px;
-  }
-
-  .voice-btn {
-    flex: 1;
-    padding: 0 10px;
-    border: none;
-    background: var(--surface);
-    color: var(--ink-2);
-    font-size: 11px;
-    font-weight: 700;
-    font-family: 'JetBrains Mono', monospace;
-    cursor: pointer;
-    transition: background 130ms, color 130ms;
-  }
-
-  .voice-btn:not(:last-child) {
-    border-right: 1px solid var(--line);
-  }
-
-  .voice-btn:hover {
-    background: color-mix(in oklch, var(--surface-2) 54%, white);
-  }
-
-  .voice-btn.active {
-    background: var(--accent);
-    color: var(--key-white);
-  }
-
-  .voice-btn.active:hover {
-    background: color-mix(in oklch, var(--accent) 88%, black);
-  }
 </style>

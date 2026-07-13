@@ -1,11 +1,19 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
   import { stopPlayback, togglePlayback } from '$lib/playback';
+  import { CHOIR_VOICES, CHOIR_VOICE_LABELS, type ChoirVoice } from '$lib/music';
 
   const sheet = $derived(app.currentSheet);
   const totalNotes = $derived(sheet?.staves.reduce((a, s) => a + s.measures.reduce((b, m) => b + m.notes.length, 0), 0) ?? 0);
   const totalBars = $derived(Math.max(1, sheet?.staves[0]?.measures.length ?? 1));
   const playbackCount = $derived(app.resolvePlaybackStaffIds().length);
+  const selectedChoirVoice = $derived.by((): ChoirVoice | null => {
+    if (app.playbackMode !== 'selected') return null;
+    const selected = app.resolvePlaybackStaffIds()
+      .map(id => sheet?.staves.find(staff => staff.id === id)?.choirVoice)
+      .filter((voice): voice is ChoirVoice => !!voice);
+    return selected.length && selected.every(voice => voice === selected[0]) ? selected[0] : null;
+  });
 
   function keyLabel(ks: number): string {
     if (ks === 0) return 'C';
@@ -35,27 +43,26 @@
     class="playbar-action-btn"
     class:recording={app.recordMode}
     onclick={() => { app.setRecordMode(!app.recordMode); }}
-    title={app.recordMode ? 'Record mode' : 'Play-only mode'}
+    title={app.recordMode ? 'Estimate note lengths from live timing' : 'Use the selected fixed note duration'}
   >
     <span class="record-dot" class:recording={app.recordMode}></span>
-    <span>{app.recordMode ? 'Record' : 'Play only'}</span>
+    <span>{app.recordMode ? 'Live rhythm' : 'Fixed notes'}</span>
   </button>
 
-  <div class="play-scope" aria-label="Playback scope">
-    <button class:active={app.playbackMode === 'active'} onclick={() => { app.playbackMode = 'active'; }} title="Play active staff">One</button>
-    <button class:active={app.playbackMode === 'linked'} onclick={() => { app.playbackMode = 'linked'; }} title="Play active linked group">Linked</button>
-    <button class:active={app.playbackMode === 'selected'} onclick={() => { app.playbackMode = 'selected'; }} title="Play checked staves">Selected</button>
-    <button class:active={app.playbackMode === 'all'} onclick={() => { app.playbackMode = 'all'; }} title="Play all staves">All</button>
-  </div>
-
-  <div class="play-scope" aria-label="Playback voice">
-    <button class:active={app.playbackVoiceMode === 'all'} onclick={() => { app.playbackVoiceMode = 'all'; }} title="Play all voices">Both</button>
-    <button class:active={app.playbackVoiceMode === 1} onclick={() => { app.playbackVoiceMode = 1; }} title="Play only Voice 1">V1</button>
-    <button class:active={app.playbackVoiceMode === 2} onclick={() => { app.playbackVoiceMode = 2; }} title="Play only Voice 2">V2</button>
+  <div class="play-scope choir-scope" aria-label="Choir voice to play">
+    <button class:active={app.playbackMode === 'all'} onclick={() => app.playFullChoir()} title="Play the full choir">Full choir</button>
+    {#each CHOIR_VOICES as voice}
+      <button
+        class:active={selectedChoirVoice === voice}
+        onclick={() => app.soloChoirVoice(voice)}
+        disabled={!sheet?.staves.some(staff => staff.choirVoice === voice)}
+        title={`Play ${CHOIR_VOICE_LABELS[voice]} only`}
+      >{CHOIR_VOICE_LABELS[voice]}</button>
+    {/each}
   </div>
 
   <div class="inline-flex items-center text-[11px] text-[var(--ink-3)] font-['JetBrains_Mono',monospace] bg-[color-mix(in_oklch,_var(--surface-2)_72%,_transparent)] border border-[color-mix(in_oklch,_var(--line)_76%,_transparent)] rounded-full px-[10px] py-[3px] whitespace-nowrap max-[620px]:hidden">
-    {playbackCount} staff{playbackCount === 1 ? '' : 's'}
+    {selectedChoirVoice ? CHOIR_VOICE_LABELS[selectedChoirVoice] : `${playbackCount} rows`}
   </div>
 
   <div class="inline-flex items-center text-[11px] text-[var(--ink-3)] font-['JetBrains_Mono',monospace] bg-[color-mix(in_oklch,_var(--surface-2)_72%,_transparent)] border border-[color-mix(in_oklch,_var(--line)_76%,_transparent)] rounded-full px-[10px] py-[3px] whitespace-nowrap">
@@ -149,6 +156,11 @@
   .play-scope button.active {
     background: var(--accent);
     color: var(--key-white);
+  }
+
+  .play-scope button:disabled {
+    cursor: not-allowed;
+    opacity: .34;
   }
 
   @media (max-width: 620px) {

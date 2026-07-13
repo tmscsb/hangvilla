@@ -1,12 +1,13 @@
 import {
   type Sheet, type Note, type Staff, type Measure, type Clef, type Duration, type Accidental, type NoteName,
+  type ChoirVoice,
   createNewSheet, createEmptyMeasure, createEmptyStaff, genId,
   getMeasureCapacity, durationToBeats, noteDurationBeats, measureUsedBeats, measureUsedBeatsForVoice, BEAT_EPS,
   getChordRange, noteToMidiInKey, midiToNoteInKey, normalizeChordFlags, reflowMeasuresForTimeSignature,
 } from '$lib/music';
-import type { ImageOmrDebug } from '$lib/image-omr';
+import { loadWorkspace, normalizeSheet, saveWorkspace } from '$lib/workspace-storage';
+import { deleteTraceProject } from '$lib/trace-storage';
 
-const STORAGE_KEY = 'hangvilla-v1';
 const SEGMENT_CLIPBOARD_KIND = 'hangvilla.segment';
 const HISTORY_LIMIT = 100;
 
@@ -107,26 +108,15 @@ function mergeMeasuresByTiming(
   };
 }
 
-function loadSheets(): Sheet[] {
-  if (typeof localStorage === 'undefined') return [createNewSheet('First Sheet')];
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw) as Sheet[];
-  } catch { /* ignore */ }
-  return [createNewSheet('First Sheet')];
-}
-
-function persist(sheets: Sheet[]): void {
-  if (typeof localStorage !== 'undefined') {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(sheets)); } catch { /* ignore */ }
-  }
-}
-
-const _initial = loadSheets();
+const _workspace = loadWorkspace();
+const _initial = _workspace.sheets;
 
 class AppState {
   sheets = $state<Sheet[]>(_initial);
-  currentSheetId = $state<string>(_initial[0]?.id ?? '');
+  currentSheetId = $state<string>(_workspace.currentSheetId);
+  storageStatus = $state<'saved' | 'saving' | 'error'>('saved');
+  storageError = $state<string>('');
+  lastSavedAt = $state<number | null>(_workspace.updatedAt);
 
   selectedDuration = $state<Duration>('4');
   isDotted = $state(false);
@@ -154,8 +144,6 @@ class AppState {
   hoveredMidi = $state<number | null>(null);
   sidebarOpen = $state(false);
   recordMode = $state(false);
-  traceImageUrl = $state<string>('');
-  traceDebug = $state<ImageOmrDebug | null>(null);
   traceOpen = $state(false);
   segmentClipboard = $state<Measure[] | null>(null);
   undoHistory = $state<HistorySnapshot[]>([]);
@@ -199,14 +187,42 @@ class AppState {
     this.recordLast = null;
   }
 
-  setTraceImage(url: string, debug: ImageOmrDebug | null): void {
-    this.traceImageUrl = url;
-    this.traceDebug = debug;
-    this.traceOpen = !!url && !!debug;
+  openTrace(): void {
+    this.traceOpen = true;
   }
 
   closeTraceImage(): void {
     this.traceOpen = false;
+  }
+
+  private persistWorkspace(): boolean {
+    this.storageStatus = 'saving';
+    try {
+      const saved = saveWorkspace(this.sheets, this.currentSheetId);
+      this.lastSavedAt = saved.updatedAt;
+      this.storageError = '';
+      this.storageStatus = 'saved';
+      return true;
+    } catch (error) {
+      this.storageError = error instanceof Error ? error.message : 'Browser storage is unavailable';
+      this.storageStatus = 'error';
+      return false;
+    }
+  }
+
+  saveNow(): boolean {
+    return this.persistWorkspace();
+  }
+
+  selectSheet(id: string): void {
+    if (!this.sheets.some(sheet => sheet.id === id)) return;
+    this.currentSheetId = id;
+    this.activeStaffId = this.currentSheet.staves[0]?.id ?? null;
+    this.selectedNoteId = null;
+    this.selectedMeasureId = null;
+    this.selectedMeasureIdV2 = null;
+    this.selectedMeasureExplicit = false;
+    this.persistWorkspace();
   }
 
   private cloneSheets(sheets: Sheet[]): Sheet[] {
@@ -257,7 +273,7 @@ class AppState {
     this.isPlaying = false;
     this.playingNoteId = null;
     this.playingNoteIds = [];
-    persist(this.sheets);
+    this.persistWorkspace();
   }
 
   private pushUndo(snapshot: HistorySnapshot): void {
@@ -320,7 +336,7 @@ class AppState {
     }
 
     this.sheets = nextSheets;
-    persist(this.sheets);
+    this.persistWorkspace();
   }
 
   private mutCurrent(fn: (s: Sheet) => Sheet): void {
@@ -410,11 +426,7 @@ class AppState {
   addSheet(title: string): void {
     const sheet = createNewSheet(title || 'Untitled');
     this.mut(s => [...s, sheet]);
-    this.currentSheetId = sheet.id;
-    this.activeStaffId = null;
-    this.selectedNoteId = null;
-    this.selectedMeasureId = null;
-    this.selectedMeasureExplicit = false;
+    this.selectSheet(sheet.id);
   }
 
   duplicateSheet(id: string): void {
@@ -436,7 +448,8 @@ class AppState {
     const idx = this.sheets.findIndex(s => s.id === id);
     const nextId = this.sheets[idx === 0 ? 1 : idx - 1]?.id ?? this.sheets[0].id;
     this.mut(s => s.filter(x => x.id !== id));
-    if (this.currentSheetId === id) this.currentSheetId = nextId;
+    if (this.currentSheetId === id) this.selectSheet(nextId);
+    void deleteTraceProject(id).catch(() => { /* score deletion must still succeed if IndexedDB is unavailable */ });
   }
 
   renameSheet(id: string, title: string): void {
@@ -475,7 +488,10 @@ class AppState {
     let firstMeasureId: string | null = null;
     this.mutCurrent(sheet => {
       const maxM = Math.max(...sheet.staves.map(st => st.measures.length), 1);
-      const st = createEmptyStaff(clef);
+      const usedVoices = new Set(sheet.staves.map(staff => staff.choirVoice).filter(Boolean));
+      const choirVoice = (['soprano', 'alto', 'tenor', 'bass'] as ChoirVoice[])
+        .find(voice => !usedVoices.has(voice));
+      const st = createEmptyStaff(clef, choirVoice);
       while (st.measures.length < maxM) st.measures.push(createEmptyMeasure());
       addedStaffId = st.id;
       firstMeasureId = st.measures[0]?.id ?? null;
@@ -560,6 +576,38 @@ class AppState {
       return { ...sheet, staves };
     });
     this.activeStaffId = staffId;
+  }
+
+  setStaffVoice(staffId: string, choirVoice: ChoirVoice | undefined): void {
+    this.mutCurrent(sheet => ({
+      ...sheet,
+      staves: sheet.staves.map(staff => staff.id === staffId ? { ...staff, choirVoice } : staff),
+    }));
+  }
+
+  soloStaff(staffId: string): void {
+    if (!this.currentSheet.staves.some(staff => staff.id === staffId)) return;
+    this.selectedPlaybackStaffIds = [staffId];
+    this.playbackMode = 'selected';
+    this.playbackVoiceMode = 'all';
+    this.activeStaffId = staffId;
+  }
+
+  soloChoirVoice(choirVoice: ChoirVoice): void {
+    const staffIds = this.currentSheet.staves
+      .filter(staff => staff.choirVoice === choirVoice)
+      .map(staff => staff.id);
+    if (!staffIds.length) return;
+    this.selectedPlaybackStaffIds = staffIds;
+    this.playbackMode = 'selected';
+    this.playbackVoiceMode = 'all';
+    this.activeStaffId = staffIds[0];
+  }
+
+  playFullChoir(): void {
+    this.selectedPlaybackStaffIds = [];
+    this.playbackMode = 'all';
+    this.playbackVoiceMode = 'all';
   }
 
   togglePlaybackStaff(staffId: string): void {
@@ -825,7 +873,6 @@ class AppState {
     octave: number
   ): void {
     this.withHistory(() => {
-      let nextSelected: Note | null = null;
       this.mutCurrent(sheet => ({
         ...sheet,
         staves: sheet.staves.map(staff => {
@@ -842,12 +889,10 @@ class AppState {
                   note.accidental === accidental &&
                   note.octave === octave;
                 if (samePitch) {
-                  nextSelected = note;
                   return note;
                 }
                 changed = true;
-                nextSelected = { ...note, noteName: name, accidental, octave };
-                return nextSelected;
+                return { ...note, noteName: name, accidental, octave };
               });
               return changed ? { ...measure, notes } : measure;
             })
@@ -855,6 +900,10 @@ class AppState {
         })
       }));
 
+      const nextSelected = this.currentSheet.staves
+        .find(staff => staff.id === staffId)?.measures
+        .find(measure => measure.id === measureId)?.notes
+        .find(note => note.id === noteId);
       if (!nextSelected) return;
       this.activeStaffId = staffId;
       this.selectedNoteId = noteId;
@@ -1222,7 +1271,7 @@ class AppState {
     const previousNote = measure
       ? [...measure.notes].reverse().find(note => (note.voice ?? 1) === this.selectedVoice)
       : undefined;
-    if (previousNote) {
+    if (previousNote && measure) {
       this.deleteNote(this.activeStaffId, measureId, previousNote.id);
       if (this.selectedVoice === 2) this.selectedMeasureIdV2 = measure.id;
       else this.selectedMeasureId = measure.id;
@@ -1591,25 +1640,59 @@ class AppState {
     return replaced;
   }
 
+  replaceStaffMeasuresBatch(updates: Array<{ staffId: string; measures: Measure[] }>): number {
+    const normalized = new Map<string, Measure[]>();
+    for (const update of updates) {
+      normalized.set(update.staffId, update.measures.length
+        ? update.measures.map(measure => ({
+            ...measure,
+            id: measure.id || genId(),
+            notes: normalizeChordFlags(measure.notes.map(note => ({ ...note, id: note.id || genId() }))),
+          }))
+        : [createEmptyMeasure()]);
+    }
+
+    let replaced = 0;
+    this.mutCurrent(sheet => ({
+      ...sheet,
+      staves: sheet.staves.map(staff => {
+        const measures = normalized.get(staff.id);
+        if (!measures) return staff;
+        replaced += 1;
+        return { ...staff, measures };
+      }),
+    }));
+
+    const first = updates.find(update => normalized.has(update.staffId));
+    if (first && replaced) {
+      this.activeStaffId = first.staffId;
+      const measures = normalized.get(first.staffId) ?? [];
+      this.selectedMeasureId = measures[0]?.id ?? null;
+      this.selectedMeasureIdV2 = null;
+      this.selectedNoteId = null;
+      this.selectedMeasureExplicit = false;
+    }
+    return replaced;
+  }
+
   exportSheet(id: string): string {
     return JSON.stringify(this.sheets.find(s => s.id === id), null, 2);
   }
 
   importSheet(json: string): void {
     try {
-      const sheet = JSON.parse(json) as Sheet;
+      const sheet = normalizeSheet(JSON.parse(json), 'Imported score');
       sheet.id = genId();
       this.mut(s => [...s, sheet]);
-      this.currentSheetId = sheet.id;
+      this.selectSheet(sheet.id);
     } catch { /* ignore */ }
   }
 
   importSheetObject(sheet: Sheet): void {
-    const imported: Sheet = JSON.parse(JSON.stringify(sheet));
+    const imported = normalizeSheet(sheet, sheet.title || 'Imported score');
     imported.id = genId();
     this.mut(s => [...s, imported]);
-    this.currentSheetId = imported.id;
-    this.activeStaffId = imported.staves[0]?.id ?? null;
+    this.selectSheet(imported.id);
     this.selectedMeasureId = null;
     this.selectedNoteId = null;
     this.selectedMeasureExplicit = false;
@@ -1617,12 +1700,12 @@ class AppState {
 
   replaceCurrentSheet(sheet: Sheet): void {
     const currentId = this.currentSheetId;
+    sheet = normalizeSheet(sheet, sheet.title || 'Imported score');
     this.mut(sheets => {
       if (!currentId || sheets.length === 0) return [sheet];
       return sheets.map(s => s.id === currentId ? sheet : s);
     });
-    this.currentSheetId = sheet.id;
-    this.activeStaffId = sheet.staves[0]?.id ?? null;
+    this.selectSheet(sheet.id);
     this.selectedMeasureId = null;
     this.selectedNoteId = null;
     this.selectedMeasureExplicit = false;
