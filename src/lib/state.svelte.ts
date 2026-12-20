@@ -9,14 +9,14 @@
 import { readChoice, readNumber, writePref } from '$lib/prefs';
 import { clampKey, clampTempo } from '$lib/score';
 import type { PartNameStyle } from '$lib/musicxml';
-import { nextSyllableNote } from '$lib/lyrics';
+import { nextSyllableNote, setPartVerse } from '$lib/lyrics';
 import {
   type Sheet, type Measure, type Clef, type ChoirVoice, type SharedLyrics,
   createNewSheet, createEmptyStaff, genId, choirVoiceClef, CHOIR_VOICES,
 } from '$lib/music';
 import {
   cloneMeasureContent, deleteMeasure, equalizeMeasureCounts, groupOf, insertMeasure, locateNote, measureCount,
-  choirOnTwoStaves, mergeStavesAsVoices, pasteMeasures, replaceStaffVoices, setLyric, splitStaffVoices, transposeSheet,
+  choirOnTwoStaves, mergeStavesAsVoices, pasteMeasures, replaceStaffVoices, splitStaffVoices, transposeSheet,
   voiceNotes, type StaffVoiceUpdate, changePickup, changeTimeSignature, copySheet, insertStaff, moveStaff, patchStaff, type StaffPatch,
 } from '$lib/editor';
 import {
@@ -24,7 +24,7 @@ import {
   type Cursor, type EntryCommand, type EntryResult, type EntryState, type InsertionPoint, type Palette,
 } from '$lib/entry';
 import { beginGesture, createHistory, endGesture, record, redo, undo, type History } from '$lib/history';
-import { unusedRoles, type OthersLevel, type PlaybackFocus } from '$lib/parts';
+import { scoreParts, unusedRoles, type OthersLevel, type PlaybackFocus, type Voice } from '$lib/parts';
 import { normalizeSheet } from '$lib/score';
 import { loadWorkspace, saveWorkspace, type StoredWorkspace, type WorkspaceStorage } from '$lib/workspace-storage';
 import { deleteTraceProject } from '$lib/trace-storage';
@@ -497,12 +497,30 @@ export class AppState {
 
   // ───────────────────────────── lyrics
 
-  setLyricFor(noteId: string, text: string): void {
+  /**
+   * Set a part's words in the current verse from plain text ("Csen-des éj"). Returns how
+   * many syllables found no note.
+   */
+  setVerseText(staffId: string, voice: Voice, text: string): number {
+    let extra = 0;
     const verse = this.lyricVerse;
-    this.edit(sheet => setLyric(sheet, noteId, text, verse));
+    this.edit(sheet => {
+      const result = setPartVerse(sheet, staffId, voice, verse, text);
+      extra = result.extra;
+      return result.sheet;
+    });
+    return extra;
   }
 
-  /** Next pitched chord group after `noteId` in the same staff voice (rests are skipped). */
+  /** Give every other part the same words in the current verse. */
+  copyVerseToAllParts(staffId: string, voice: Voice, text: string): void {
+    const verse = this.lyricVerse;
+    this.edit(sheet => scoreParts(sheet)
+      .filter(part => part.staffId !== staffId || part.voice !== voice)
+      .reduce((current, part) => setPartVerse(current, part.staffId, part.voice, verse, text).sheet, sheet));
+    this.notify('The same words are now under every part');
+  }
+
   /** The next note of the part that takes a syllable (skipping rests and tied-over notes). */
   nextLyricTarget(noteId: string, direction: 1 | -1 = 1): string | null {
     return nextSyllableNote(this.currentSheet, noteId, direction);

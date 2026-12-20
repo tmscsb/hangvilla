@@ -159,3 +159,92 @@ export function melismaSlurs(sheet: Sheet): Map<string, 'start' | 'stop'> {
   }
   return slurs;
 }
+
+// ─────────────────────────────────────────────── a verse as plain text
+
+/**
+ * A verse as people write it, split into one entry per note: "Csen-des éj" →
+ * ["Csen-", "des", "éj"]. A hyphen joins syllables of a word (also "Csen - des"), "_"
+ * holds the syllable before over one more note ("éj_" or "éj _"), and "‿" (or "+")
+ * puts two words on one note.
+ */
+export function verseSyllables(text: string): string[] {
+  const out: string[] = [];
+  for (const word of text.replace(/\+/g, '‿').split(/\s+/).filter(Boolean)) {
+    if (/^-+$/.test(word)) {
+      // A lone hyphen joins the syllables either side.
+      if (out.length && out[out.length - 1] !== '_' && !out[out.length - 1].endsWith('-')) out[out.length - 1] += '-';
+      continue;
+    }
+    const holds = /_+$/.exec(word)?.[0].length ?? 0;
+    const body = word.slice(0, word.length - holds);
+    for (const piece of body.split(/(?<=-)/)) {
+      const syllable = piece.replace(/-+$/, '-');
+      if (syllable === '-') {
+        if (out.length && !out[out.length - 1].endsWith('-')) out[out.length - 1] += '-';
+      } else if (syllable) {
+        out.push(syllable);
+      }
+    }
+    for (let index = 0; index < holds; index++) out.push('_');
+  }
+  return out;
+}
+
+/** The syllable notes of a part with the syllable each sings in `verse` ('' = none). */
+export function verseOnNotes(staff: Staff, voice: Voice, verse: number): Array<{ note: Note; syllable: string }> {
+  return syllableNotes(partNotes(staff, voice)).map(note => ({ note, syllable: noteLyrics(note)[verse - 1] ?? '' }));
+}
+
+/**
+ * A part's verse as plain text, the way verseSyllables reads it: "Csen-des éj,
+ * szent-sé-ges éj!". Notes without a syllable after the first word show as "_";
+ * silent notes at the end are left out.
+ */
+export function verseText(staff: Staff, voice: Voice, verse: number): string {
+  const entries = verseOnNotes(staff, voice, verse);
+  let last = entries.length - 1;
+  while (last >= 0 && !entries[last].syllable) last--;
+  let text = '';
+  for (let index = 0; index <= last; index++) {
+    const syllable = entries[index].syllable.replace(/ /g, '‿');
+    const token = syllable || '_';
+    const joined = text.endsWith('-') && !!syllable;
+    text += (text && !joined ? ' ' : '') + token;
+  }
+  return text;
+}
+
+/**
+ * Set a part's verse from plain text: one syllable per syllable note in order, clearing
+ * the verse on the notes after the last syllable. Returns the new score and how many
+ * syllables found no note.
+ */
+export function setPartVerse(sheet: Sheet, staffId: string, voice: Voice, verse: number, text: string): { sheet: Sheet; extra: number } {
+  const staff = sheet.staves.find(candidate => candidate.id === staffId);
+  if (!staff) return { sheet, extra: 0 };
+  const syllables = verseSyllables(text);
+  const notes = syllableNotes(partNotes(staff, voice));
+  const values = new Map<string, string>();
+  notes.forEach((note, index) => {
+    const syllable = syllables[index];
+    values.set(note.id, !syllable || syllable === '_' ? '' : syllable.replace(/‿/g, ' '));
+  });
+  let changed = false;
+  const staves = sheet.staves.map(candidate => candidate !== staff ? candidate : {
+    ...candidate,
+    measures: candidate.measures.map(measure => {
+      if (!measure.notes.some(note => values.has(note.id))) return measure;
+      return {
+        ...measure,
+        notes: measure.notes.map(note => {
+          const value = values.get(note.id);
+          if (value === undefined || (noteLyrics(note)[verse - 1] ?? '') === value) return note;
+          changed = true;
+          return withVerseLyric(note, verse, value);
+        }),
+      };
+    }),
+  });
+  return { sheet: changed ? { ...sheet, staves } : sheet, extra: Math.max(0, syllables.length - notes.length) };
+}

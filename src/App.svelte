@@ -200,7 +200,7 @@
     {/if}
     <EditorPalette compact={phone} />
     {#if app.lyricEditing}
-      <LyricsBar />
+      <LyricsBar {phone} />
     {:else if app.pianoVisible}
       <EntryPanel {phone} />
     {/if}

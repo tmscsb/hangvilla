@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { everyPartSingsTheSameWords, layWords, lyricContinues, lyricText, melismas, nextSyllableNote, partNotes, partWords, syllableNotes } from './lyrics';
+import { everyPartSingsTheSameWords, layWords, lyricContinues, lyricText, melismas, nextSyllableNote, partNotes, partWords, setPartVerse, syllableNotes, verseSyllables, verseText } from './lyrics';
 import { pageTextToSheet, parsePageText } from './score-text';
 
 function sheetOf(lines: string[]) {
@@ -44,5 +44,35 @@ describe('lyrics', () => {
     expect(everyPartSingsTheSameWords(same.staves)).toBe(true);
     const different = sheetOf(['S: C5:h D5:h', 'A: A4:h B4:h', 'lyrics S: A- men', 'lyrics A: Glo- ria']);
     expect(everyPartSingsTheSameWords(different.staves)).toBe(false);
+  });
+});
+
+describe('a verse as plain text', () => {
+  test('hyphens split words into syllables, "_" holds, "‿" or "+" joins', () => {
+    expect(verseSyllables('Csen-des éj, szent-sé-ges éj!')).toEqual(['Csen-', 'des', 'éj,', 'szent-', 'sé-', 'ges', 'éj!']);
+    expect(verseSyllables('Csen - des  éj_ _')).toEqual(['Csen-', 'des', 'éj', '_', '_']);
+    expect(verseSyllables('Glo-_ ri-a Úr+s')).toEqual(['Glo-', '_', 'ri-', 'a', 'Úr‿s']);
+  });
+
+  test('a verse written in, read back the same, and short text clears the rest', () => {
+    const sheet = sheetOf(['S: C5:q D5:q E5:q F5:q | G5:q A5:q B5:q C6:q']);
+    const staff = sheet.staves[0];
+    const first = setPartVerse(sheet, staff.id, 1, 1, 'Csen-des _ éj, szent-sé-ges éj! extra');
+    expect(first.extra).toBe(1);
+    expect(verseText(first.sheet.staves[0], 1, 1)).toBe('Csen-des _ éj, szent-sé-ges éj!');
+    const second = setPartVerse(first.sheet, staff.id, 1, 1, 'Ho-san');
+    expect(verseText(second.sheet.staves[0], 1, 1)).toBe('Ho-san');
+    expect(partNotes(second.sheet.staves[0], 1).filter(note => note.lyric).length).toBe(2);
+    // Verse 2 leaves verse 1 alone.
+    const third = setPartVerse(second.sheet, staff.id, 1, 2, 'A-men');
+    expect(verseText(third.sheet.staves[0], 1, 1)).toBe('Ho-san');
+    expect(verseText(third.sheet.staves[0], 1, 2)).toBe('A-men');
+  });
+
+  test('a held syllable inside a word reads back with spaces', () => {
+    const sheet = sheetOf(['S: C5:q D5:q E5:h']);
+    const { sheet: next } = setPartVerse(sheet, sheet.staves[0].id, 1, 1, 'Glo-_ ri');
+    expect(verseText(next.staves[0], 1, 1)).toBe('Glo- _ ri');
+    expect(verseSyllables('Glo- _ ri')).toEqual(['Glo-', '_', 'ri']);
   });
 });

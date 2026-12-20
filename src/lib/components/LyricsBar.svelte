@@ -1,230 +1,359 @@
 <script lang="ts">
+  import { onDestroy, tick } from 'svelte';
   import { app } from '$lib/state.svelte';
-  import { locateNote } from '$lib/editor';
-  import { notePitchLabel, noteLyrics, verseCount, type Note } from '$lib/music';
-  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
-  import ArrowRight from '@lucide/svelte/icons/arrow-right';
+  import { lyricsShown, verseOnNotes, verseSyllables, verseText } from '$lib/lyrics';
+  import { notePitchLabel, verseCount } from '$lib/music';
+  import { scoreParts, type Part } from '$lib/parts';
   import Check from '@lucide/svelte/icons/check';
+  import Copy from '@lucide/svelte/icons/copy';
 
-  let inputEl = $state<HTMLInputElement | null>(null);
+  interface Props {
+    phone?: boolean;
+  }
+
+  let { phone = false }: Props = $props();
+
+  const parts = $derived(scoreParts(app.currentSheet));
+
+  // The part being written: the one the cursor was in when the panel opened.
+  let partKey = $state(`${app.cursor.staffId}:${app.cursor.voice}`);
+  const part = $derived<Part | undefined>(parts.find(candidate => `${candidate.staffId}:${candidate.voice}` === partKey) ?? parts[0]);
+  const staff = $derived(part ? app.currentSheet.staves.find(candidate => candidate.id === part.staffId) : undefined);
+  const verses = $derived(Math.max(verseCount(app.currentSheet), app.lyricVerse));
+
+  let box = $state<HTMLTextAreaElement | null>(null);
   let text = $state('');
-  let loadedFor: string | null = null;
+  let caretSyllable = $state(-1);
+  let editing = false;
 
-  const target = $derived(app.selectedNoteId);
-  const location = $derived(locateNote(app.currentSheet, target));
-
-  // Load the syllable of the newly selected note (selected, so typing replaces it).
+  // Load the words when the part or verse changes (not while typing: the text stays as typed).
+  let loaded = '';
   $effect(() => {
-    const id = target;
-    if (id === loadedFor) return;
-    load(id);
+    const key = `${app.currentSheetId}|${part?.staffId}:${part?.voice}|${app.lyricVerse}`;
+    if (key === loaded || !staff || !part) return;
+    loaded = key;
+    text = verseText(staff, part.voice, app.lyricVerse);
+    // Start at the selected note's syllable (or the first), not at the end.
+    const selected = verseOnNotes(staff, part.voice, app.lyricVerse).findIndex(entry => entry.note.id === app.selectedNoteId);
+    const caret = syllableStart(text, Math.max(0, selected));
+    void tick().then(() => {
+      if (!box) return;
+      box.setSelectionRange(caret, caret);
+      // Focusing after placing the caret scrolls the box to it (not to the end).
+      box.scrollTop = 0;
+      box.blur();
+      box.focus();
+      followCaret();
+    });
   });
 
-  function load(id: string | null): void {
-    loadedFor = id;
-    text = '';
-    if (inputEl) inputEl.value = '';
-    queueMicrotask(() => inputEl?.focus());
-  }
-
-  /** The note's syllable in the verse being typed. */
-  const lyricIn = (note: Note | undefined): string => (note ? noteLyrics(note)[app.lyricVerse - 1] ?? '' : '');
-  const existing = $derived(lyricIn(location?.note));
-  // Verses to offer: those the score has, plus one more to start.
-  const verses = $derived(Math.max(verseCount(app.currentSheet), app.lyricVerse) + 1);
-
-  function pickVerse(verse: number): void {
-    commit();
-    app.lyricVerse = verse;
-    load(app.selectedNoteId);
-  }
-
-  /** Save typed text; an empty box keeps the syllable that is already there. */
-  function commit(): void {
-    if (!target || !text.trim()) return;
-    const current = lyricIn(locateNote(app.currentSheet, target)?.note);
-    if (current !== text.trim()) app.setLyricFor(target, text.trim());
-  }
-
-  /** Store `word` on the current note and move to the next/previous one. */
-  function advance(direction: 1 | -1, hyphen = false, word = text): boolean {
-    const current = app.selectedNoteId;
-    if (!current) return false;
-    const stored = lyricIn(locateNote(app.currentSheet, current)?.note);
-    let value = word.trim() || stored.replace(/-$/, '');
-    if (hyphen && value && !value.endsWith('-')) value = `${value}-`;
-    if (stored !== value) app.setLyricFor(current, value);
-    const next = app.nextLyricTarget(current, direction);
-    if (!next) {
-      if (direction === 1) finish(false);
-      return false;
+  /** Where the `index`-th syllable starts in the text (the end if there is none). */
+  function syllableStart(value: string, index: number): number {
+    for (let at = 0; at < value.length; at++) {
+      if (verseSyllables(value.slice(0, at + 1)).length > index) return at;
     }
-    app.run({ kind: 'select', noteId: next }, { silent: true });
-    load(next);
-    return true;
+    return value.length;
   }
 
-  function go(direction: 1 | -1, hyphen = false): void {
-    advance(direction, hyphen);
+  const syllables = $derived(verseSyllables(text));
+  const notes = $derived(staff && part ? verseOnNotes(staff, part.voice, app.lyricVerse).map(entry => entry.note) : []);
+  const extra = $derived(Math.max(0, syllables.length - notes.length));
+  const printed = $derived(part ? lyricsShown(app.currentSheet, part.staffIndex, part.voice) : true);
+
+  function choosePart(next: Part): void {
+    stopEditing();
+    partKey = `${next.staffId}:${next.voice}`;
   }
 
-  function finish(save = true): void {
-    if (save) commit();
-    app.lyricEditing = false;
+  function chooseVerse(verse: number): void {
+    stopEditing();
+    app.lyricVerse = verse;
+  }
+
+  /** One undo step for everything typed while the box has focus. */
+  function startEditing(): void {
+    if (editing) return;
+    editing = true;
+    app.beginGesture();
+  }
+
+  function stopEditing(): void {
+    if (!editing) return;
+    editing = false;
+    app.endGesture();
+  }
+
+  function onInput(): void {
+    if (!part) return;
+    startEditing();
+    app.setVerseText(part.staffId, part.voice, text);
+    followCaret();
+  }
+
+  /** Show the note under the syllable the caret is in. */
+  function followCaret(): void {
+    if (!box) return;
+    const before = text.slice(0, box.selectionStart ?? text.length);
+    // Right after a space or hyphen the caret is at the start of the next syllable.
+    const index = verseSyllables(before).length - (/[\s-]$/.test(before) || !before ? 0 : 1);
+    caretSyllable = index;
+    const note = notes[index];
+    if (note && note.id !== app.selectedNoteId) app.run({ kind: 'select', noteId: note.id }, { silent: true });
   }
 
   function onKeydown(event: KeyboardEvent): void {
-    if (event.isComposing) return;
-    if (event.key === ' ' && !event.shiftKey) {
-      event.preventDefault();
-      go(1);
-    } else if (event.key === '-' && !event.shiftKey) {
-      event.preventDefault();
-      go(1, true);
-    } else if (event.key === 'Enter' || event.key === 'Escape') {
+    if (event.key === 'Escape' || (event.key === 'Enter' && !event.shiftKey)) {
       event.preventDefault();
       finish();
-    } else if (event.key === 'Tab') {
-      event.preventDefault();
-      go(event.shiftKey ? -1 : 1);
-    } else if (event.key === 'Backspace' && !text && event.target === inputEl) {
-      event.preventDefault();
-      go(-1);
-    } else if (event.key === 'Delete' && !text && app.selectedNoteId) {
-      event.preventDefault();
-      app.setLyricFor(app.selectedNoteId, '');
     }
   }
 
-  /**
-   * Phones (and paste) deliver text without key events: split whatever arrived
-   * on spaces (next word) and hyphens (next syllable).
-   */
-  function onInput(event: Event): void {
-    let rest = (event.currentTarget as HTMLInputElement).value;
-    for (let guard = 0; guard < 200; guard++) {
-      const match = /^([^ -]*)([ -]+)/.exec(rest);
-      if (!match) break;
-      rest = rest.slice(match[0].length);
-      if (!match[1]) continue;
-      if (!advance(1, match[2].includes('-'), match[1])) {
-        rest = '';
-        break;
-      }
-    }
-    text = rest;
-    if (inputEl && inputEl.value !== rest) inputEl.value = rest;
+  function showNote(index: number): void {
+    const note = notes[index];
+    if (note) app.run({ kind: 'select', noteId: note.id }, { silent: true });
+    caretSyllable = index;
   }
+
+  function copyToAll(): void {
+    if (!part) return;
+    stopEditing();
+    app.copyVerseToAllParts(part.staffId, part.voice, text);
+  }
+
+  function finish(): void {
+    stopEditing();
+    app.lyricEditing = false;
+  }
+
+  onDestroy(stopEditing);
+
+  // Keep the syllable being typed in view in the strip.
+  let strip = $state<HTMLDivElement | null>(null);
+  $effect(() => {
+    const index = caretSyllable;
+    strip?.querySelector<HTMLElement>(`[data-index="${index}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
 </script>
 
-<div class="lyrics-bar">
-  <div class="verses" role="group" aria-label="Verse">
-    {#each Array.from({ length: verses }, (_, index) => index + 1) as verse (verse)}
-      <button class="verse" class:on={app.lyricVerse === verse} onclick={() => pickVerse(verse)} aria-pressed={app.lyricVerse === verse}>
-        {verse === verses && verse > verseCount(app.currentSheet) ? '+' : `Verse ${verse}`}
+<div class="lyrics-panel">
+  <div class="top">
+    {#if parts.length > 1}
+      <div class="chips" role="group" aria-label="Part">
+        {#each parts as candidate (`${candidate.staffId}:${candidate.voice}`)}
+          <button
+            class="chip"
+            class:on={candidate === part}
+            aria-pressed={candidate === part}
+            title={candidate.label}
+            onclick={() => choosePart(candidate)}
+          >{phone ? candidate.shortLabel : candidate.label}</button>
+        {/each}
+      </div>
+    {/if}
+    <div class="chips" role="group" aria-label="Verse">
+      {#each Array.from({ length: verses }, (_, index) => index + 1) as verse (verse)}
+        <button class="chip" class:on={app.lyricVerse === verse} aria-pressed={app.lyricVerse === verse} onclick={() => chooseVerse(verse)}>
+          {phone ? verse : `Verse ${verse}`}
+        </button>
+      {/each}
+      <button class="chip add" onclick={() => chooseVerse(verses + 1)} title="Start another verse">+ Verse</button>
+    </div>
+    <button class="done" onclick={finish}><Check size={16} /> Done</button>
+  </div>
+
+  <textarea
+    bind:this={box}
+    bind:value={text}
+    oninput={onInput}
+    onkeydown={onKeydown}
+    onkeyup={followCaret}
+    onclick={followCaret}
+    onfocus={followCaret}
+    onblur={stopEditing}
+    rows="2"
+    placeholder="Type the words as they are sung, e.g. Csen-des éj, szent-sé-ges éj!"
+    autocomplete="off"
+    autocapitalize="off"
+    spellcheck="false"
+    enterkeyhint="done"
+    aria-label={`Words of ${part?.label ?? 'the part'}, verse ${app.lyricVerse}`}
+  ></textarea>
+
+  <div class="strip" bind:this={strip} aria-label="Which note gets which syllable">
+    {#each notes as note, index (note.id)}
+      {@const syllable = syllables[index]}
+      <button class="pair" class:here={index === caretSyllable} class:empty={!syllable} class:held={syllable === '_'} data-index={index} onclick={() => showNote(index)}>
+        <span class="pitch">{notePitchLabel(note)}</span>
+        <span class="word">{syllable === '_' ? '—' : syllable ?? ' '}</span>
       </button>
     {/each}
+    {#each syllables.slice(notes.length) as syllable, index (index)}
+      <span class="pair over" data-index={notes.length + index}><span class="pitch">no note</span><span class="word">{syllable}</span></span>
+    {/each}
   </div>
-  <span class="hint">
-    {#if location && !location.note.isRest}Lyric for {notePitchLabel(location.note)} · m.{location.measureIndex + 1}{:else}Select a note{/if}
-  </span>
-  <div class="row">
-    <button class="nav" onclick={() => go(-1)} aria-label="Previous syllable"><ArrowLeft size={17} /></button>
-    <input
-      bind:this={inputEl}
-      value={text}
-      oninput={onInput}
-      onkeydown={onKeydown}
-      onblur={commit}
-      placeholder={existing ? `${existing}  (type to replace)` : 'Type a syllable'}
-      autocomplete="off"
-      autocapitalize="off"
-      spellcheck="false"
-      enterkeyhint="done"
-      aria-label="Lyric syllable"
-    />
-    <button class="nav" onclick={() => go(1, true)} title="Next, joined with a hyphen (-)" aria-label="Next syllable with hyphen">-</button>
-    <button class="nav" onclick={() => go(1)} title="Next word (Space)" aria-label="Next syllable"><ArrowRight size={17} /></button>
-    <button class="done" onclick={() => finish()}><Check size={16} /> Done</button>
+
+  <div class="foot">
+    <span class="hint">
+      {#if extra}
+        <strong>{extra} syllable{extra === 1 ? '' : 's'} more than notes</strong> ·
+      {/if}
+      {#if !printed}<strong>Not printed: this part shares the words shown between the staves</strong> · {/if}
+      <b>Csen-des</b> hyphen between syllables · <b>éj_</b> hold over the next note · <b>Úr+s</b> two words on one note
+    </span>
+    {#if parts.length > 1 && text.trim()}
+      <button class="copy" onclick={copyToAll} title="Put these words under every part (verse {app.lyricVerse})"><Copy size={14} /> Same words for all parts</button>
+    {/if}
   </div>
-  <span class="keys">Space = next word · - = next syllable · Enter = done</span>
 </div>
 
 <style>
-  .verses {
-    display: flex;
-    gap: 0.3rem;
-    flex-wrap: wrap;
-  }
-  .verse {
-    border: 1px solid var(--color-base-300, #ccc);
-    border-radius: 999px;
-    padding: 0.1rem 0.6rem;
-    font-size: 0.75rem;
-    background: transparent;
-    color: inherit;
-  }
-  .verse.on {
-    background: var(--color-primary, #b5452f);
-    border-color: var(--color-primary, #b5452f);
-    color: var(--color-primary-content, #fff);
-  }
-  .lyrics-bar {
+  .lyrics-panel {
     display: grid;
-    gap: 5px;
+    gap: 6px;
     padding: 8px 10px 10px;
   }
 
-  .hint,
-  .keys {
-    color: var(--ink-3);
-    font: 500 11px Inter, sans-serif;
-  }
-
-  .row {
+  .top {
     display: flex;
-    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
   }
 
-  input {
-    flex: 1;
-    min-width: 0;
-    height: 42px;
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .chip {
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 3px 10px;
+    background: var(--surface);
+    color: var(--ink-2);
+    font: 600 12px Inter, sans-serif;
+  }
+
+  .chip.on {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: white;
+  }
+
+  .chip.add {
+    border-style: dashed;
+  }
+
+  .done {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: auto;
+    height: 34px;
     padding: 0 12px;
+    border: 1px solid var(--accent);
+    border-radius: 10px;
+    background: var(--accent);
+    color: white;
+    font: 700 13px Inter, sans-serif;
+  }
+
+  textarea {
+    width: 100%;
+    min-height: 52px;
+    padding: 8px 12px;
     border: 1.5px solid var(--accent);
     border-radius: 10px;
     background: white;
     color: var(--ink);
-    font: 500 17px 'Crimson Pro', Georgia, serif;
+    font: 500 18px/1.35 'Crimson Pro', Georgia, serif;
+    resize: vertical;
     outline: none;
   }
 
-  .nav,
-  .done {
+  .strip {
+    display: flex;
+    gap: 3px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: thin;
+  }
+
+  .pair {
+    display: grid;
+    flex: none;
+    justify-items: center;
+    min-width: 38px;
+    padding: 2px 6px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--ink);
+  }
+
+  .pair .pitch {
+    color: var(--ink-3);
+    font: 600 10px Inter, sans-serif;
+  }
+
+  .pair .word {
+    min-height: 1.2em;
+    font: 500 15px 'Crimson Pro', Georgia, serif;
+    white-space: pre;
+  }
+
+  .pair.here {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+
+  .pair.empty .word,
+  .pair.held .word {
+    color: var(--ink-3);
+  }
+
+  .pair.over {
+    border-color: #c0392b;
+    background: #fdecea;
+  }
+
+  .pair.over .pitch {
+    color: #c0392b;
+  }
+
+  .foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .hint {
+    color: var(--ink-3);
+    font: 500 11px/1.4 Inter, sans-serif;
+  }
+
+  .hint b {
+    color: var(--ink-2);
+    font: 600 12px 'Crimson Pro', Georgia, serif;
+  }
+
+  .hint strong {
+    color: #c0392b;
+  }
+
+  .copy {
     display: inline-flex;
     align-items: center;
-    justify-content: center;
     gap: 5px;
-    min-width: 42px;
-    height: 42px;
+    height: 30px;
+    padding: 0 10px;
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: 8px;
     background: var(--surface);
     color: var(--ink-2);
-    font: 700 16px Inter, sans-serif;
-  }
-
-  .done {
-    padding: 0 12px;
-    border-color: var(--accent);
-    background: var(--accent);
-    color: white;
-    font-size: 13px;
-  }
-
-  @media (max-width: 520px) {
-    .keys {
-      display: none;
-    }
+    font: 600 12px Inter, sans-serif;
   }
 </style>
