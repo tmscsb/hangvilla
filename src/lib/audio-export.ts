@@ -108,7 +108,8 @@ export async function exportAudio(
     onProgress?: (text: string) => void;
   },
 ): Promise<AudioFile[]> {
-  const { stems, seconds } = voiceStems(sheet, options.tempoFactor ?? 1);
+  const factor = options.tempoFactor ?? 1;
+  const { stems, seconds } = voiceStems(sheet, factor);
   const labels = new Map(audioMixes(sheet).map(mix => [mix.key, mix.label]));
   const rendered = new Map<string, Float32Array>();
   for (const [key, events] of stems) {
@@ -120,7 +121,9 @@ export async function exportAudio(
     options.onProgress?.(`Making ${mix.label}.mp3…`);
     const samples = mixStems(rendered, stemGains(mix, options.others, [...rendered.keys()]));
     const suffix = mix.key === 'all' ? 'everyone' : mix.label.toLowerCase().replace(/\s+/g, '-');
-    files.push({ key: mix.key, label: mix.label, name: `${options.baseName}-${suffix}.mp3`, blob: await encodeMp3(samples) });
+    // A slower (or faster) practice file says so in its name.
+    const speed = factor !== 1 ? `-${Math.round(factor * 100)}pct` : '';
+    files.push({ key: mix.key, label: mix.label, name: `${options.baseName}-${suffix}${speed}.mp3`, blob: await encodeMp3(samples) });
   }
   return files;
 }

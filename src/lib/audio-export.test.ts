@@ -61,4 +61,16 @@ describe('audio export', () => {
     expect(files.map(file => file.name)).toEqual(['test-everyone.mp3', 'test-bass.mp3']);
     expect(files.every(file => file.blob.size > 1000)).toBe(true);
   });
+
+  test('at the practice speed: slower audio, said in the file name', async () => {
+    const lengths: number[] = [];
+    const render = (events: SoundEvent[], seconds: number) => {
+      lengths.push(seconds);
+      return sine(events, seconds);
+    };
+    await exportAudio({ ...satb(), tempo: 120 }, { mixes: ['all'], others: 'soft', baseName: 'test', render });
+    const slow = await exportAudio({ ...satb(), tempo: 120 }, { mixes: ['soprano'], others: 'soft', tempoFactor: 0.7, baseName: 'test', render });
+    expect(slow.map(file => file.name)).toEqual(['test-soprano-70pct.mp3']);
+    expect(lengths.at(-1)! - 2.5).toBeCloseTo((lengths[0] - 2.5) / 0.7); // the notes take 1/0.7 as long
+  });
 });

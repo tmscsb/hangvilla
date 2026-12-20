@@ -129,6 +129,7 @@
       audioFiles = await exportAudio(sheet, {
         mixes: chosenMixes,
         others,
+        tempoFactor: app.tempoFactor, // the speed set in the playback bar
         baseName: sanitizeFilename(title.trim() || sheet.title),
         render: (events, seconds) => renderPiano(events, seconds),
         onProgress: text => { progress = text; },
@@ -336,7 +337,7 @@
               >{mix.label}</button>
             {/each}
           </div>
-          <span class="text-[11px] text-[var(--ink-3)]">One file per choice: in a voice's file that voice is loud. At the score's tempo ({sheet?.tempo} bpm).</span>
+          <span class="text-[11px] text-[var(--ink-3)]">One file per choice: in a voice's file that voice is loud. At the speed set for playback: {Math.round((sheet?.tempo ?? 0) * app.tempoFactor)} bpm{app.tempoFactor !== 1 ? ` (${Math.round(app.tempoFactor * 100)}% of ${sheet?.tempo})` : ''}.</span>
         </div>
         <div class="flex flex-col gap-1.5">
           <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Other voices in a voice's file</span>
