@@ -313,10 +313,16 @@ export function syncRowMarks(row: TraceRow, marks: TraceMark[], dx = 0): TraceMa
  * (with a small tolerance for imprecise taps). Measures are packed by the time
  * signature: a note that does not fit starts a new measure.
  */
+export interface TraceToNotesOptions {
+  /** Give each note its mark's id (for previews that point back at the picture). */
+  keepMarkIds?: boolean;
+}
+
 export function rowMarksToMeasures(
   row: TraceRow,
   marks: TraceMark[],
   timeSignature: [number, number],
+  options: TraceToNotesOptions = {},
 ): Measure[] {
   const capacity = getMeasureCapacity(timeSignature);
   const rowMarks = marks.filter(mark => mark.rowId === row.id);
@@ -349,7 +355,7 @@ export function rowMarksToMeasures(
   const toNote = (mark: TraceMark, chord: boolean): Note => {
     const pitch = markPitch(row, mark);
     return {
-      id: genId(),
+      id: options.keepMarkIds ? mark.id : genId(),
       noteName: pitch.noteName,
       accidental: mark.isRest ? '' : mark.accidental,
       octave: pitch.octave,
@@ -383,10 +389,11 @@ export function traceProjectToStaffUpdates(
   project: TraceProject,
   timeSignature: [number, number],
   voiceOf: (row: TraceRow) => 1 | 2 = () => 1,
+  options: TraceToNotesOptions = {},
 ): TraceStaffUpdate[] {
   const updates = new Map<string, TraceStaffUpdate>();
   for (const row of sortedTraceRows(project)) {
-    const measures = rowMarksToMeasures(row, project.marks, timeSignature);
+    const measures = rowMarksToMeasures(row, project.marks, timeSignature, options);
     if (!measures.length) continue;
     const voice = voiceOf(row);
     const key = `${row.targetStaffId}|${voice}`;

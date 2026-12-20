@@ -1,7 +1,7 @@
 import { app } from '$lib/state.svelte';
 import { audioNow, ensureAudioReady, playClickAt, playMidiAt, stopAllMidi } from '$lib/audio';
 import { partGain } from '$lib/parts';
-import { getMeasureCapacity } from '$lib/music';
+import { getMeasureCapacity, type Sheet } from '$lib/music';
 import { buildPlaybackTimeline, type PlaybackTimeline } from '$lib/playback-timeline';
 
 const LOOKAHEAD_SEC = 0.25;
@@ -10,6 +10,15 @@ const TICK_MS = 40;
 let session: {
   stop: () => void;
 } | null = null;
+
+/** How one run of the scheduler reports back; the editor and the tracer preview differ only here. */
+interface PlayTarget {
+  gain: (staffId: string, voice: 1 | 2) => number;
+  loop: boolean;
+  onStart: () => void;
+  onFrame: (noteIds: string[], measureIndex: number) => void;
+  onStop: () => void;
+}
 
 export async function togglePlayback(): Promise<void> {
   if (app.isPlaying) {
@@ -27,10 +36,41 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
     app.notify(fromMeasure > 0 ? `Nothing to play from bar ${fromMeasure + 1}` : 'Add some notes to play', 'warn');
     return;
   }
+  await run(sheet, timeline, {
+    gain: (staffId, voice) => partGain(sheet, app.playbackFocus, app.othersLevel, staffId, voice),
+    loop: app.loopPlayback,
+    onStart: () => app.showPlayback({ playing: true }),
+    onFrame: (noteIds, measureIndex) => app.showPlayback({ playing: true, noteIds, measureIndex }),
+    onStop: () => app.showPlayback({ playing: false }),
+  });
+}
+
+/**
+ * Play a score that is not the editor's (e.g. what has been traced from a picture so far).
+ * Every part at full volume; `onFrame` gets the ids of the notes sounding. Resolves false if
+ * there was nothing to play or audio was not ready.
+ */
+export async function playPreview(
+  sheet: Sheet,
+  handlers: { onFrame: (noteIds: string[]) => void; onStop: () => void },
+): Promise<boolean> {
+  stopPlayback();
+  const timeline = buildPlaybackTimeline(sheet);
+  if (!timeline.notes.length) return false;
+  return run(sheet, timeline, {
+    gain: () => 1,
+    loop: false,
+    onStart: () => {},
+    onFrame: noteIds => handlers.onFrame(noteIds),
+    onStop: handlers.onStop,
+  });
+}
+
+async function run(sheet: Sheet, timeline: PlaybackTimeline, target: PlayTarget): Promise<boolean> {
   const ready = await ensureAudioReady();
   if (!ready) {
     app.notify('Piano sounds are still loading — try again in a moment', 'warn');
-    return;
+    return false;
   }
 
   const secPerBeat = 60 / (sheet.tempo * app.tempoFactor);
@@ -41,8 +81,6 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
   let stopped = false;
   let rafId = 0;
 
-  const level = (staffId: string, voice: 1 | 2): number => partGain(sheet, app.playbackFocus, app.othersLevel, staffId, voice);
-
   const schedule = () => {
     if (stopped) return;
     const horizon = audioNow() + LOOKAHEAD_SEC;
@@ -50,7 +88,7 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
       const note = timeline.notes[nextNote];
       const at = anchor + note.beat * secPerBeat;
       if (at > horizon) break;
-      const gain = level(note.staffId, note.voice);
+      const gain = target.gain(note.staffId, note.voice);
       if (gain > 0) {
         const length = note.beats * secPerBeat;
         playMidiAt(note.midi, gate(length), Math.max(audioNow(), at), velocity(note.beat, sheet.timeSignature) * gain);
@@ -68,7 +106,7 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
     }
     const endAt = anchor + timeline.totalBeats * secPerBeat;
     if (nextNote >= timeline.notes.length && audioNow() >= endAt) {
-      if (app.loopPlayback) {
+      if (target.loop) {
         anchor = endAt;
         nextNote = 0;
         nextBeat = 0;
@@ -86,7 +124,7 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
     while (index + 1 < timeline.frames.length && timeline.frames[index + 1].beat <= beat + 1e-6) index += 1;
     if (index !== frameIndex && index >= 0) {
       frameIndex = index;
-      app.showPlayback({ playing: true, noteIds: timeline.frames[index].noteIds, measureIndex: timeline.frames[index].measureIndex });
+      target.onFrame(timeline.frames[index].noteIds, timeline.frames[index].measureIndex);
     }
     rafId = requestAnimationFrame(animate);
   };
@@ -94,22 +132,25 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
   const interval = setInterval(schedule, TICK_MS);
   schedule();
   rafId = requestAnimationFrame(animate);
-  app.showPlayback({ playing: true });
+  target.onStart();
 
   session = {
     stop: () => {
       stopped = true;
       clearInterval(interval);
       cancelAnimationFrame(rafId);
+      target.onStop();
     },
   };
+  return true;
 }
 
+/** Stop whatever is playing: the editor's score or a preview. */
 export function stopPlayback(): void {
-  session?.stop();
+  const current = session;
   session = null;
+  current?.stop();
   stopAllMidi();
-  app.showPlayback({ playing: false });
 }
 
 /** Re-export for tests and tools. */

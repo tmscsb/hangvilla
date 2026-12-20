@@ -37,8 +37,13 @@
     type TraceRow,
   } from '$lib/trace-project';
   import { createTraceSession } from '$lib/trace-session';
-  import { indexedDbTraceStorage } from '$lib/trace-storage';
+  import { traceStorage } from '$lib/trace-storage';
   import OsmdStaffRenderer from '$lib/components/OsmdStaffRenderer.svelte';
+  import { playPreview, stopPlayback } from '$lib/playback';
+  import { replaceStaffVoices } from '$lib/editor';
+  import type { Sheet } from '$lib/music';
+  import Play from '@lucide/svelte/icons/play';
+  import Square from '@lucide/svelte/icons/square';
   import Camera from '@lucide/svelte/icons/camera';
   import Check from '@lucide/svelte/icons/check';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -111,7 +116,7 @@
 
   // --- trace session (project, history, selection, palette, saving) --------------
   const session = createTraceSession({
-    storage: indexedDbTraceStorage,
+    storage: traceStorage,
     parts: {
       clefFor: clefForVoice,
       staffIdFor: voice => staffForVoice(voice)?.id ?? null,
@@ -146,6 +151,53 @@
   let fitZoom = $state(0.5);
   let fitMode = $state(true);
   let isPhone = $state(typeof window !== 'undefined' && !!window.matchMedia?.(PHONE_QUERY).matches);
+  // --- listening to what has been traced ------------------------------------------
+  type PreviewScope = 'row' | 'all';
+  let previewPlaying = $state<PreviewScope | null>(null);
+  /** Marks whose notes are sounding right now (note ids are mark ids in a preview). */
+  let soundingMarkIds = $state.raw<ReadonlySet<string>>(new Set());
+
+  /** The traced notes as a score: the selected row alone, or every row in reading order. */
+  function tracedScore(scope: PreviewScope): Sheet | null {
+    const sheet = app.currentSheet;
+    if (!project) return null;
+    if (scope === 'row') {
+      if (!selectedRow || !targetStaff) return null;
+      const measures = rowMarksToMeasures(selectedRow, project.marks, sheet.timeSignature, { keepMarkIds: true });
+      return { ...sheet, staves: [{ ...targetStaff, measures }] };
+    }
+    const validStaffIds = new Set(sheet.staves.map(staff => staff.id));
+    const updates = session.staffUpdates(sheet.timeSignature, voiceForRow, validStaffIds, { keepMarkIds: true });
+    const traced = new Set(project.marks.map(mark => mark.id));
+    const touched = new Set(updates.map(update => update.staffId));
+    const merged = replaceStaffVoices(sheet, updates).sheet;
+    return {
+      ...merged,
+      // Only what was traced: drop untouched staves and the score's own notes on shared staves.
+      staves: merged.staves
+        .filter(staff => touched.has(staff.id))
+        .map(staff => ({ ...staff, measures: staff.measures.map(measure => ({ ...measure, notes: measure.notes.filter(note => traced.has(note.id)) })) })),
+    };
+  }
+
+  async function togglePreview(scope: PreviewScope): Promise<void> {
+    if (previewPlaying) {
+      const was = previewPlaying;
+      stopPlayback();
+      if (was === scope) return;
+    }
+    const score = tracedScore(scope);
+    if (!score || !score.staves.some(staff => staff.measures.some(measure => measure.notes.some(note => !note.isRest)))) {
+      showMessage(scope === 'row' ? 'Place some notes on this row first' : 'Place some notes first');
+      return;
+    }
+    const started = await playPreview(score, {
+      onFrame: ids => { soundingMarkIds = new Set(ids); },
+      onStop: () => { previewPlaying = null; soundingMarkIds = new Set(); },
+    });
+    if (started) previewPlaying = scope;
+  }
+
   // The picture's key and time signature are the score's: notes are read and applied with them.
   const CLEF_CHOICES: Array<{ clef: Clef; label: string; short: string }> = [
     { clef: 'treble', label: 'Treble', short: 'Treble' },
@@ -364,6 +416,8 @@
     sheetOpen = false;
     menuOpen = false;
     resetPointerState();
+    // Ask the browser not to evict saved tracings (pictures live in IndexedDB) when space runs low.
+    void navigator.storage?.persist?.().catch(() => false);
     const result = await session.open(sheetId);
     if (result.status === 'stale') return;
     if (result.status === 'error') {
@@ -398,6 +452,7 @@
   }
 
   onDestroy(() => {
+    if (previewPlaying) stopPlayback();
     unsubscribeSession();
     session.dispose();
     clearPageUrls();
@@ -1400,6 +1455,9 @@
       <div class="preview-heading">
         <strong>{rowNames.get(selectedRow.id)} preview</strong>
         <span>{previewMeasures.length} measure{previewMeasures.length === 1 ? '' : 's'}</span>
+        <button type="button" class="chip text-chip play-chip" class:active={previewPlaying === 'row'} onclick={() => togglePreview('row')} disabled={!previewMeasures.length} aria-label={previewPlaying === 'row' ? 'Stop' : 'Play this row'}>
+          {#if previewPlaying === 'row'}<Square size={13} fill="currentColor" /> Stop{:else}<Play size={13} fill="currentColor" /> Play row{/if}
+        </button>
       </div>
       <div class="preview-scroll">
         {#key selectedRow.id}
@@ -1412,6 +1470,9 @@
 
 {#snippet applyBlock()}
   <div class="apply-block">
+    <button type="button" class="button button-secondary full-button listen-button" onclick={() => togglePreview('all')} disabled={!project?.marks.length}>
+      {#if previewPlaying === 'all'}<Square size={15} fill="currentColor" /> Stop{:else}<Play size={15} fill="currentColor" /> Listen to everything traced{/if}
+    </button>
     <button type="button" class="button button-primary full-button apply-button" onclick={applyToSheet} disabled={!project?.marks.length}>
       <Check size={16} /> Apply to score
     </button>
@@ -1485,7 +1546,7 @@
           <div class="phone-title">
             <h2 id="trace-title">{project?.sourceName ?? 'Trace from a picture'}</h2>
             {#if project}
-              <span class:save-error={saveStatus === 'error'}>{saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save failed' : 'Saved on this device'}</span>
+              <span class:save-error={saveStatus === 'error'}>{saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save failed' : 'Saved with this score · reopen any time'}</span>
             {/if}
           </div>
           {#if project && project.pages.length > 1}
@@ -1536,8 +1597,8 @@
           {/if}
           <div class="header-actions">
             {#if project}
-              <span class:save-error={saveStatus === 'error'} class="save-state">
-                <Save size={13} /> {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save failed' : 'Saved locally'}
+              <span class:save-error={saveStatus === 'error'} class="save-state" title="Your picture, rows and notes are kept with this score on this device. Close any time and reopen with From picture to carry on.">
+                <Save size={13} /> {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save failed' : 'Saved with this score'}
               </span>
             {/if}
             <button type="button" class="icon-button close-button" onclick={closeWorkspace} aria-label="Close tracing"><X size={18} /></button>
@@ -1739,6 +1800,9 @@
                 <div class="dock-main">
                   {@render toolButtons(true)}
                   <div class="dock-actions">
+                    <button type="button" class="icon-button play-button" class:playing={previewPlaying === 'all'} onclick={() => togglePreview('all')} disabled={!project?.marks.length} aria-label={previewPlaying === 'all' ? 'Stop' : 'Listen to everything traced'}>
+                      {#if previewPlaying === 'all'}<Square size={17} fill="currentColor" />{:else}<Play size={18} fill="currentColor" />{/if}
+                    </button>
                     <button type="button" class="icon-button" onclick={undo} disabled={!traceState.canUndo} aria-label="Undo"><Undo2 size={19} /></button>
                     <button type="button" class="icon-button" onclick={redo} disabled={!traceState.canRedo} aria-label="Redo"><Redo2 size={19} /></button>
                     <button type="button" class="icon-button sheet-button" onclick={() => { sheetOpen = true; }} aria-label="Rows, preview and apply">
@@ -1820,6 +1884,7 @@
       {@const showLabel = isSelected || ry * zoom >= 6}
       <g
         class="trace-note"
+        class:sounding={soundingMarkIds.has(mark.id)}
         class:selected={isSelected}
         class:last={mark.id === lastPlacedId && !isSelected}
         class:chord={mark.chord}
@@ -2051,6 +2116,13 @@
   .trace-note.rest { --note: #475569; }
   .trace-note.last { --note: #16a34a; }
   .trace-note.selected { --note: #d97706; }
+  .trace-note.sounding { --note: #dc2626; }
+  .trace-note.sounding .glyph-fill { stroke: #7f1d1d; stroke-width: 2px; }
+  .play-chip { min-height: 26px; margin-left: auto; gap: 5px; font-size: 11px; }
+  .preview-heading { align-items: center; }
+  .listen-button { margin-bottom: 7px; }
+  .icon-button.play-button { color: var(--accent); }
+  .icon-button.play-button.playing { background: var(--accent); color: white; }
   .trace-note .glyph-fill { fill: var(--note); stroke: white; stroke-width: 1px; vector-effect: non-scaling-stroke; }
   .trace-note .glyph-fill.hollow { fill: white; stroke: var(--note); stroke-width: 2px; }
   .trace-note .glyph-stroke { stroke: var(--note); stroke-width: 1.8px; vector-effect: non-scaling-stroke; }

@@ -36,6 +36,7 @@ import {
   type TraceProject,
   type TraceRow,
   type TraceStaffUpdate,
+  type TraceToNotesOptions,
 } from '$lib/trace-project';
 
 // ---------------------------------------------------------------------------
@@ -177,6 +178,7 @@ export interface TraceSession {
     timeSignature: [number, number],
     voiceOf: (row: TraceRow) => 1 | 2,
     staffIds?: ReadonlySet<string>,
+    options?: TraceToNotesOptions,
   ): TraceStaffUpdate[];
 }
 
@@ -767,10 +769,11 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
     timeSignature: [number, number],
     voiceOf: (row: TraceRow) => 1 | 2,
     staffIds?: ReadonlySet<string>,
+    options: TraceToNotesOptions = {},
   ): TraceStaffUpdate[] {
     const project = state.project;
     if (!project) return [];
-    return traceProjectToStaffUpdates(project, timeSignature, voiceOf)
+    return traceProjectToStaffUpdates(project, timeSignature, voiceOf, options)
       .filter(update => !staffIds || staffIds.has(update.staffId));
   }
 

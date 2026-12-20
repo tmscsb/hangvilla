@@ -251,6 +251,14 @@ describe('converting marks to measures', () => {
     expect(measures[0].notes[1].chord).toBe(true);
   });
 
+  test('previews can keep mark ids so sounding notes point back at the picture', () => {
+    const marks = [mark({ x: 0.2 }), mark({ x: 0.4 })];
+    const fresh = rowMarksToMeasures(row, marks, [4, 4]).flatMap(measure => measure.notes.map(note => note.id));
+    const kept = rowMarksToMeasures(row, marks, [4, 4], { keepMarkIds: true }).flatMap(measure => measure.notes.map(note => note.id));
+    expect(kept).toEqual(marks.map(m => m.id));
+    expect(fresh.some(id => marks.some(m => m.id === id))).toBe(false);
+  });
+
   test('a chord tapped slightly left of its root still stacks on it', () => {
     const measures = rowMarksToMeasures(row, [
       mark({ x: 0.3, duration: '4' }),

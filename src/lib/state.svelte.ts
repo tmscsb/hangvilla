@@ -298,7 +298,7 @@ export class AppState {
     const nextId = this.sheets[index === 0 ? 1 : index - 1]?.id ?? this.sheets[0].id;
     this.setSheets(this.sheets.filter(sheet => sheet.id !== id));
     if (this.currentSheetId === id) this.selectSheet(nextId);
-    void deleteTraceProject(id).catch(() => { /* score deletion must still succeed without IndexedDB */ });
+    void deleteTraceProject(id).catch(() => { /* score deletion must still succeed without browser storage */ });
   }
 
   renameSheet(id: string, title: string): void {
