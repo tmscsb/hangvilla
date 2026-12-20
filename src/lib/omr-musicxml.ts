@@ -45,7 +45,8 @@ function parseParts(xml: string): { parts: PartMeasure[][]; keySignature: number
   const title = tag(xml, 'work-title') ?? tag(xml, 'movement-title');
   const parts: PartMeasure[][] = [];
   let divisions = 1;
-  for (const part of xml.split(/<part\s/).slice(1)) {
+  const partXmls = xml.split(/<part\s/).slice(1);
+  for (const part of partXmls) {
     const measures: PartMeasure[] = [];
     // Hymns print the clef only at the start: a different clef later is the OMR program's
     // guess for a system without one. Keep the first and move those notes onto it.
@@ -54,7 +55,8 @@ function parseParts(xml: string): { parts: PartMeasure[][]; keySignature: number
     for (const measureXml of part.split(/<measure\b/).slice(1)) {
       divisions = Number(tag(measureXml, 'divisions') ?? divisions);
       const clef = clefBottom(measureXml);
-      if (clef !== undefined) {
+      // Only with a part per staff: a single part may hold both staffs as alternating lines.
+      if (clef !== undefined && partXmls.length > 1) {
         firstClef ??= clef;
         shift = firstClef - clef;
       }

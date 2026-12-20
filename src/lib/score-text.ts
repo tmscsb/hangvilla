@@ -78,7 +78,7 @@ export const PAGE_TEXT_HELP =
   'One line per voice per system ("S: …", "A: …", "T: …", "B: …"), bars separated by "|", same bar count in every line of a system. ' +
   'Notes as printed: letter, accidental only if printed (# b n), octave (C4 = middle C); the key signature applies. ' +
   'Length :w :h :q :e :s, "." for dotted; a note without a length repeats the previous length. r = rest, C4+E4 = chord. ' +
-  'Lyrics: "lyrics S: Ma- gasz- tal- juk" (syllables in note order, "-" when the word goes on).';
+  'Lyrics: "lyrics S: Ma- gasz- tal- juk" (syllables in note order, "-" when the word goes on, "_" for a note that holds the syllable before, e.g. under a slur).';
 
 // ─────────────────────────────────────────────────────────── format
 
@@ -220,7 +220,8 @@ function layLyrics(measures: Measure[], text: string): void {
     for (const note of measure.notes) {
       if (note.isRest || note.chord) continue;
       if (next >= syllables.length) return;
-      note.lyric = syllables[next++];
+      const syllable = syllables[next++];
+      if (syllable !== '_') note.lyric = syllable; // "_": the syllable before goes on over this note
     }
   }
 }

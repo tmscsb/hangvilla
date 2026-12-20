@@ -53,7 +53,7 @@ every bar must add up (4 quarters in 4/4; the first bar may be a pickup: `pickup
 ## 3. Lyrics (optional)
 
 Add one line per voice with the syllables in note order; a syllable followed by more of
-its word ends with `-`:
+its word ends with `-`, and `_` stands for a note that holds the syllable before (a slur):
 
 ```
 lyrics S: Ma- gasz- tal- juk Is- te- nün- ket nagy buz- gón ez é- jen,

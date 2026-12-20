@@ -66,3 +66,24 @@ describe('OMR MusicXML (homr)', () => {
     expect(problems.map(problem => problem.message)).toEqual(['Auto-detect does not see G4 here']);
   });
 });
+
+describe('OMR clefs', () => {
+  const part = (id: string, measures: string) => `<part id="${id}">${measures}</part>`;
+  const measure = (clef: string, step: string, octave: number, newSystem = false) =>
+    `<measure>${newSystem ? '<print new-system="yes" />' : ''}<attributes><divisions>1</divisions><time><beats>1</beats><beat-type>4</beat-type></time>${clef}</attributes><note><pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note></measure>`;
+  const bass = '<clef><sign>F</sign><line>4</line></clef>';
+  const treble = '<clef><sign>G</sign><line>2</line></clef>';
+
+  test('a guessed clef on a later system of a lower staff is put back to the first', () => {
+    // Bass staff, system 2 printed without a clef: homr guessed treble and read a G2 (bottom line) as E4.
+    const xml = `<score-partwise>${part('P1', measure(treble, 'C', 5) + measure('', 'C', 5, true))}${part('P2', measure(bass, 'G', 2) + measure(treble, 'E', 4, true))}</score-partwise>`;
+    const { page } = readOmrMusicXml(xml, { layout: 'one-per-staff' });
+    expect(page.systems[1][1].bars).toEqual(['G2:q']);
+  });
+
+  test('one part with its staffs as alternating lines keeps every clef', () => {
+    const xml = `<score-partwise>${part('P1', measure(treble, 'C', 5) + measure(bass, 'G', 2, true))}</score-partwise>`;
+    const { page } = readOmrMusicXml(xml, { layout: 'one-per-staff' });
+    expect(page.systems[1][0].bars).toEqual(['G2:q']);
+  });
+});
