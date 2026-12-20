@@ -588,7 +588,8 @@ export function mergeStavesAsVoices(sheet: Sheet, upperId: string, lowerId: stri
   const merged: Staff = {
     ...upper,
     voice2Clef: lower.clef,
-    voice2ChoirVoice: lower.choirVoice,
+    ...(lower.choirVoice ? { voice2ChoirVoice: lower.choirVoice } : {}),
+    ...(lower.name ? { voice2Name: lower.name } : {}),
     measures: upper.measures.map((measure, index) => withVoiceNotes(
       { ...measure, repeatStart: measure.repeatStart ?? lower.measures[index]?.repeatStart, repeatEnd: measure.repeatEnd ?? lower.measures[index]?.repeatEnd },
       2,
@@ -608,16 +609,18 @@ export function splitStaffVoices(sheet: Sheet, staffId: string): { sheet: Sheet;
   const staff = sheet.staves[index];
   if (!staff) return null;
   if (!staffHasVoice2(staff)) return null;
+  // Each part gets back the staff it had before the merge: its own clef, role and name.
+  const { voice2Clef: _clef2, voice2ChoirVoice, voice2Name, voice1Clef, ...own } = staff;
   const upper: Staff = {
-    ...staff,
-    voice2Clef: undefined,
-    voice2ChoirVoice: undefined,
+    ...own,
+    clef: voice1Clef ?? staff.clef,
     measures: staff.measures.map(measure => ({ ...measure, notes: normalizeChordFlags(voiceNotes(measure, 1)) })),
   };
   const lower: Staff = {
     id: genId(),
     clef: homeClef(staff, 2),
-    choirVoice: staff.voice2ChoirVoice,
+    ...(voice2ChoirVoice ? { choirVoice: voice2ChoirVoice } : {}),
+    ...(voice2Name ? { name: voice2Name } : {}),
     measures: staff.measures.map(measure => ({
       id: genId(),
       notes: normalizeChordFlags(voiceNotes(measure, 2).map(note => ({ ...note, voice: undefined }))),
@@ -627,7 +630,9 @@ export function splitStaffVoices(sheet: Sheet, staffId: string): { sheet: Sheet;
   };
   const staves = [...sheet.staves];
   staves.splice(index, 1, upper, lower);
-  return { sheet: { ...sheet, staves }, newStaffId: lower.id };
+  // Words printed once for everyone only make sense on the merged layout: each staff shows its own again.
+  const { sharedLyrics: _shared, ...rest } = sheet;
+  return { sheet: { ...rest, staves }, newStaffId: lower.id };
 }
 
 /** Trailing measures that are empty in every staff (they can be trimmed for export/playback). */
@@ -734,11 +739,14 @@ export function choirOnTwoStaves(sheet: Sheet): Sheet | null {
   return {
     ...merged,
     ...(sameWords ? { sharedLyrics: 'between' as const } : {}),
-    staves: [
-      { ...merged.staves[0], clef: 'treble' },
-      { ...merged.staves[1], clef: 'bass' },
-    ],
+    staves: [drawnIn(merged.staves[0], 'treble'), drawnIn(merged.staves[1], 'bass')],
   };
+}
+
+/** A merged staff drawn in `clef`, remembering the upper part's own clef when it differs. */
+function drawnIn(staff: Staff, clef: Clef): Staff {
+  if (staff.clef === clef) return staff;
+  return { ...staff, clef, voice1Clef: staff.voice1Clef ?? staff.clef };
 }
 
 // ─────────────────────────────────────────────── score-wide edits

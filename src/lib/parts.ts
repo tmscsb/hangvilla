@@ -64,7 +64,7 @@ export function drawnClef(staff: Staff): Clef {
 
 /** The clef a part would have on a staff of its own. */
 export function homeClef(staff: Staff, voice: Voice): Clef {
-  if (voice === 1) return staff.clef;
+  if (voice === 1) return staff.voice1Clef ?? staff.clef;
   if (staff.voice2Clef) return staff.voice2Clef;
   return staff.voice2ChoirVoice ? choirVoiceClef(staff.voice2ChoirVoice) : staff.clef;
 }
@@ -146,7 +146,7 @@ function makePart(staff: Staff, staffIndex: number, voice: Voice): Part {
   const role = partRole(staff, voice);
   const label = voice === 1
     ? staffLabel(staff, staffIndex)
-    : role ? CHOIR_VOICE_LABELS[role] : `${staffLabel(staff, staffIndex)} (voice 2)`;
+    : staff.voice2Name?.trim() || (role ? CHOIR_VOICE_LABELS[role] : `${staffLabel(staff, staffIndex)} (voice 2)`);
   const shortLabel = voice === 1
     ? staffShortLabel(staff, staffIndex)
     : role ? CHOIR_VOICE_LABELS[role][0] : '2';
@@ -174,14 +174,15 @@ export function sheetWithoutParts<T extends Pick<Sheet, 'staves'>>(sheet: T, hid
     if (keep1 && (keep2 || !staffHasVoice2(staff))) {
       staves.push(staff);
     } else if (keep1) {
-      const { voice2ChoirVoice: _role, voice2Clef: _clef, ...rest } = staff;
-      staves.push({ ...rest, measures: staff.measures.map(measure => ({ ...measure, notes: measure.notes.filter(note => noteVoice(note) === 1) })) });
+      const { voice2ChoirVoice: _role, voice2Clef: _clef, voice2Name: _name, voice1Clef, ...rest } = staff;
+      staves.push({ ...rest, clef: voice1Clef ?? staff.clef, measures: staff.measures.map(measure => ({ ...measure, notes: measure.notes.filter(note => noteVoice(note) === 1) })) });
     } else if (keep2) {
-      const { voice2ChoirVoice, voice2Clef: _clef, choirVoice: _own, name: _name, ...rest } = staff;
+      const { voice2ChoirVoice, voice2Clef: _clef, voice2Name, voice1Clef: _own1, choirVoice: _own, name: _name, ...rest } = staff;
       staves.push({
         ...rest,
         clef: homeClef(staff, 2),
         ...(voice2ChoirVoice ? { choirVoice: voice2ChoirVoice } : {}),
+        ...(voice2Name ? { name: voice2Name } : {}),
         measures: staff.measures.map(measure => ({
           ...measure,
           notes: measure.notes.filter(note => noteVoice(note) === 2).map(({ voice: _voice, ...note }) => note),

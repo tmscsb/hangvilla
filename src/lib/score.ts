@@ -142,6 +142,10 @@ function normalizeStaff(value: unknown, staffIndex: number): Staff {
   if (typeof value.name === 'string' && value.name.trim()) staff.name = cleanName(value.name);
   if (voice2ChoirVoice) staff.voice2ChoirVoice = voice2ChoirVoice;
   if (CLEFS.has(value.voice2Clef as Clef)) staff.voice2Clef = value.voice2Clef as Clef;
+  if (voice2ChoirVoice || CLEFS.has(value.voice2Clef as Clef)) {
+    if (CLEFS.has(value.voice1Clef as Clef) && value.voice1Clef !== staff.clef) staff.voice1Clef = value.voice1Clef as Clef;
+    if (typeof value.voice2Name === 'string' && value.voice2Name.trim()) staff.voice2Name = cleanName(value.voice2Name);
+  }
   return staff;
 }
 

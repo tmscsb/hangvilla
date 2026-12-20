@@ -42,6 +42,10 @@ export interface Staff {
   /** Choir role carried by the second notation voice after two staves are merged. */
   voice2ChoirVoice?: ChoirVoice;
   voice2Clef?: Clef;
+  /** On a merged staff: the upper part's own clef, when it is drawn in another (a tenor in treble 8vb drawn in bass). */
+  voice1Clef?: Clef;
+  /** On a merged staff: the lower part's own staff name, given back when the voices are split. */
+  voice2Name?: string;
 }
 
 export interface Sheet {

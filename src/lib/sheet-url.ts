@@ -2,7 +2,7 @@ import type { Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice, Accidenta
 import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures, pickupBeats, withVerseLyric } from './music';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
-const VERSION = 10;
+const VERSION = 11;
 const SHARED_LYRICS_CODES = [undefined, 'between', 'between-and-below'] as const;
 const ACCIDENTAL_CODES: Accidental[] = ['', '#', 'b', 'n'];
 
@@ -161,6 +161,7 @@ class ByteReader {
   }
 }
 
+// v11 layout (v10 + per staff, after the name: the upper part's own clef (0 none, else code + 1) and the lower part's name)
 // v10 layout (v9 + shared lyrics byte after the pickup: 0 each part, 1 between, 2 between and below)
 // v9 layout (v8 + lyrics of verse 2, 3… after each measure's lyrics: count, then note index, verse, text)
 // v8 layout (v7 + pickup): version, title, time signature, key, tempo, pickup (twelfths of a quarter), staves
@@ -182,6 +183,8 @@ export function encodeSheet(sheet: Sheet): string {
     w.byte(Math.max(0, CLEF_CODES.indexOf(staff.clef)) | (VOICE_CODES.indexOf(staff.choirVoice) << 2) | (VOICE_CODES.indexOf(staff.voice2ChoirVoice) << 5));
     w.byte(staff.voice2Clef ? CLEF_CODES.indexOf(staff.voice2Clef) + 1 : 0);
     w.text(staff.name ?? '');
+    w.byte(staff.voice1Clef ? CLEF_CODES.indexOf(staff.voice1Clef) + 1 : 0);
+    w.text(staff.voice2Name ?? '');
     w.varint(staff.measures.length);
     for (const measure of staff.measures) {
       w.byte(encodeMeasureFlags(measure));
@@ -222,6 +225,8 @@ function decodeSheetV6(buf: Uint8Array, version = 6): Sheet {
     const staffByte = r.byte();
     const voice2ClefCode = r.byte();
     const name = r.text();
+    const voice1ClefCode = version >= 11 ? r.byte() : 0;
+    const voice2Name = version >= 11 ? r.text() : '';
     const staff: Staff = {
       id: genId(),
       clef: CLEF_CODES[staffByte & 0x3] ?? 'treble',
@@ -233,6 +238,8 @@ function decodeSheetV6(buf: Uint8Array, version = 6): Sheet {
     if (voice2ChoirVoice) staff.voice2ChoirVoice = voice2ChoirVoice;
     if (voice2ClefCode) staff.voice2Clef = CLEF_CODES[voice2ClefCode - 1];
     if (name) staff.name = name;
+    if (voice1ClefCode) staff.voice1Clef = CLEF_CODES[voice1ClefCode - 1];
+    if (voice2Name) staff.voice2Name = voice2Name;
     const measureCount = r.varint();
     for (let mi = 0; mi < measureCount; mi++) {
       const flags = r.byte();
