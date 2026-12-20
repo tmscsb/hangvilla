@@ -48,6 +48,8 @@
   import Play from '@lucide/svelte/icons/play';
   import TypeIcon from '@lucide/svelte/icons/type';
   import { AI_TRACING_GUIDE, ROW_TEXT_HELP } from '$lib/trace-text';
+  import { DEFAULT_DARKNESS, type PageView } from '$lib/page-enhance';
+  import { enhancePageBlob } from '$lib/page-enhance-client';
 
   import Square from '@lucide/svelte/icons/square';
   import Camera from '@lucide/svelte/icons/camera';
@@ -311,6 +313,53 @@
     try { localStorage.setItem(GUIDE_KEY, String(count)); } catch { /* optional */ }
   }
 
+  // Page view: the picture as stored, or an enhanced display-only copy for blurry / pencil pages.
+  const VIEW_KEY = 'hangvilla-trace-view';
+  const DARKNESS_KEY = 'hangvilla-trace-darkness';
+  const PAGE_VIEWS: Array<{ view: PageView; label: string; title: string }> = [
+    { view: 'original', label: 'Original', title: 'The picture as it is' },
+    { view: 'clean', label: 'Clean', title: 'Even out shadows, sharpen and raise contrast' },
+    { view: 'bw', label: 'B&W', title: 'Pure black and white: pencil and faded ink stand out' },
+  ];
+  let pageView = $state<PageView>(readPageView());
+  let darkness = $state(readDarkness());
+  let enhancing = $state(false);
+  let enhanceError = $state('');
+  /** Enhanced copies by `${pageUrl}|${view}|${darkness}` (a few kept; oldest revoked). */
+  let enhancedUrls = $state<Record<string, string>>({});
+  const enhanceKey = $derived(currentPageUrlForView() && pageView !== 'original' ? `${currentPageUrlForView()}|${pageView}|${darkness.toFixed(2)}` : '');
+  /** The last enhanced copy shown, kept while the next one is made (only ever for the same page). */
+  let lastEnhanced = $state<{ pageUrl: string; url: string } | null>(null);
+  const displayUrl = $derived.by(() => {
+    if (!enhanceKey) return '';
+    const ready = enhancedUrls[enhanceKey];
+    if (ready) return ready;
+    return lastEnhanced && lastEnhanced.pageUrl === currentPageUrlForView() ? lastEnhanced.url : '';
+  });
+
+  function readPageView(): PageView {
+    if (typeof localStorage === 'undefined') return 'original';
+    const stored = localStorage.getItem(VIEW_KEY);
+    return stored === 'clean' || stored === 'bw' ? stored : 'original';
+  }
+
+  function readDarkness(): number {
+    if (typeof localStorage === 'undefined') return DEFAULT_DARKNESS;
+    const stored = Number(localStorage.getItem(DARKNESS_KEY));
+    return localStorage.getItem(DARKNESS_KEY) !== null && Number.isFinite(stored) && stored >= 0 && stored <= 1 ? stored : DEFAULT_DARKNESS;
+  }
+
+  function setPageView(view: PageView): void {
+    pageView = view;
+    enhanceError = '';
+    try { localStorage.setItem(VIEW_KEY, view); } catch { /* optional */ }
+  }
+
+  function setDarkness(value: number): void {
+    darkness = Math.round(Math.min(1, Math.max(0, value)) * 20) / 20;
+    try { localStorage.setItem(DARKNESS_KEY, String(darkness)); } catch { /* optional */ }
+  }
+
   let coarse = $state(typeof window !== 'undefined' && !!window.matchMedia?.(COARSE_QUERY).matches);
   let sheetOpen = $state(false);
   /** "Type notes": the selected row's notes as editable text. */
@@ -336,6 +385,40 @@
   // --- derived --------------------------------------------------------------------
   const currentPage = $derived(project?.pages[pageIndex] ?? null);
   const currentPageUrl = $derived(currentPage ? pageUrls[currentPage.id] ?? '' : '');
+  function currentPageUrlForView(): string { return currentPageUrl; }
+
+  // Make the enhanced copy of the page on screen (debounced while the darkness slider moves).
+  $effect(() => {
+    const key = enhanceKey;
+    const source = currentPageUrl;
+    const view = pageView;
+    const amount = darkness;
+    if (!key || view === 'original') { enhancing = false; return; }
+    const cached = untrack(() => enhancedUrls[key]);
+    if (cached) { lastEnhanced = { pageUrl: source, url: cached }; enhancing = false; return; }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      enhancing = true;
+      try {
+        const blob = await (await fetch(source)).blob();
+        const result = await enhancePageBlob(blob, { mode: view, darkness: amount });
+        if (cancelled) return;
+        const url = URL.createObjectURL(result);
+        const entries = Object.entries(untrack(() => enhancedUrls));
+        const keep = entries.slice(-3);
+        const showing = untrack(() => lastEnhanced?.url);
+        for (const [, old] of entries.slice(0, -3)) if (old !== showing) URL.revokeObjectURL(old);
+        enhancedUrls = { ...Object.fromEntries(keep), [key]: url };
+        lastEnhanced = { pageUrl: source, url };
+        enhanceError = '';
+      } catch (error) {
+        if (!cancelled) enhanceError = error instanceof Error ? error.message : 'Could not enhance the page';
+      } finally {
+        if (!cancelled) enhancing = false;
+      }
+    }, 180);
+    return () => { cancelled = true; clearTimeout(timer); };
+  });
   const pageRows = $derived(project?.rows.filter(row => row.pageId === currentPage?.id) ?? []);
   const rowsById = $derived(new Map((project?.rows ?? []).map(row => [row.id, row])));
   const pageMarks = $derived(project?.marks.filter(mark => rowsById.get(mark.rowId)?.pageId === currentPage?.id) ?? []);
@@ -1535,6 +1618,26 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
   </div>
 {/snippet}
 
+{#snippet pageViewControls()}
+  <div class="page-view" role="group" aria-label="Page view">
+    <div class="chip-group">
+      <span class="guide-label">View</span>
+      {#each PAGE_VIEWS as item (item.view)}
+        <button type="button" class="chip text-chip" class:active={pageView === item.view} aria-pressed={pageView === item.view} title={item.title} onclick={() => setPageView(item.view)}>{item.label}</button>
+      {/each}
+      {#if enhancing}<span class="enhance-status" aria-live="polite">Enhancing…</span>{/if}
+    </div>
+    {#if pageView !== 'original'}
+      <label class="darkness">
+        <span class="guide-label">Lighter</span>
+        <input type="range" min="0" max="1" step="0.05" value={darkness} oninput={(event) => setDarkness(Number(event.currentTarget.value))} aria-label="How dark faint strokes are drawn" />
+        <span class="guide-label">Darker</span>
+      </label>
+    {/if}
+    {#if enhanceError}<p class="enhance-error">{enhanceError}</p>{/if}
+  </div>
+{/snippet}
+
 {#snippet guideChips(compact: boolean)}
   {#if compact}
     <button
@@ -1832,6 +1935,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                   <button type="button" class="menu-item" onclick={() => rotateCurrentPage(1)} disabled={pageHasRows || rotating}><RotateCw size={17} /> Rotate page right</button>
                   {#if pageHasRows}<p class="menu-note">Rotation is available while the page has no rows.</p>{/if}
                   <button type="button" class="menu-item" onclick={() => { fitWidth(); menuOpen = false; }}><Maximize2 size={17} /> Fit page width</button>
+                  <div class="menu-block">{@render pageViewControls()}</div>
                   <button type="button" class="menu-item" onclick={savePicture} disabled={!currentPageUrl}><ImageDown size={17} /> Save picture{(project?.pages.length ?? 0) > 1 ? ' (this page)' : ''}</button>
                 </div>
               {/if}
@@ -1888,6 +1992,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                   <button type="button" class="button button-secondary" onclick={() => rotateCurrentPage(-1)} disabled={pageHasRows || rotating} title={pageHasRows ? 'Remove this page’s rows to rotate it' : 'Rotate page counter-clockwise'}><RotateCcw size={15} /> Left</button>
                   <button type="button" class="button button-secondary" onclick={() => rotateCurrentPage(1)} disabled={pageHasRows || rotating} title={pageHasRows ? 'Remove this page’s rows to rotate it' : 'Rotate page clockwise'}><RotateCw size={15} /> Right</button>
                 </div>
+                {@render pageViewControls()}
                 <button type="button" class="button button-secondary full-button" onclick={savePicture} disabled={!currentPageUrl} title="Download the picture itself, without the rows and notes drawn on it"><ImageDown size={15} /> Save picture{(project?.pages.length ?? 0) > 1 ? ` (page ${currentPage?.pageNumber ?? 1})` : ''}</button>
               </section>
 
@@ -1978,11 +2083,24 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                   <div class="stage-pad" style={`padding:${isPhone ? 10 : 28}px`}>
                     <div class="page-stage" bind:this={stageEl} style={`width:${stageWidth}px;height:${stageHeight}px`}>
                       {#if currentPageUrl}
-                        <img src={currentPageUrl} alt={`Reference page ${currentPage.pageNumber}`} draggable="false" />
+                        <img src={displayUrl || currentPageUrl} alt={`Reference page ${currentPage.pageNumber}`} draggable="false" />
                       {/if}
                       <svg viewBox={`0 0 ${currentPage.width} ${currentPage.height}`} preserveAspectRatio="none" aria-hidden="true">
                         {@render pageOverlay(currentPage.width, currentPage.height)}
                       </svg>
+                      <!-- Playback highlight: small layers of their own above the picture, so a phone
+                           does not repaint the whole page-sized overlay on every note. -->
+                      {#each soundingMarks as mark (mark.id)}
+                        {@const row = rowsById.get(mark.rowId)}
+                        {#if row}
+                          {@const point = markPoint(row, mark)}
+                          {@const size = Math.max(row.height * stageHeight * 0.5, coarse ? 22 : 16)}
+                          <div
+                            class="sounding-ring"
+                            style={`width:${size * 1.25}px;height:${size}px;transform:translate(${point.x * stageWidth - size * 0.625}px,${point.y * stageHeight - size / 2}px)`}
+                          ></div>
+                        {/if}
+                      {/each}
                       {#if ghost && ghostText}
                         <div
                           class="ghost-label"
@@ -2235,16 +2353,6 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
     {/if}
   {/each}
 
-  <!-- Playback highlight: its own small layer, so the marks above are not redrawn on every beat. -->
-  {#each soundingMarks as mark (mark.id)}
-    {@const row = rowsById.get(mark.rowId)}
-    {#if row}
-      {@const point = markPoint(row, mark)}
-      {@const ry = Math.max((row.height * H) / 8 * 0.95, unit * (coarse ? 5.5 : 4))}
-      <ellipse class="sounding-ring" cx={point.x * W} cy={point.y * H} rx={ry * 2.1} ry={ry * 1.7} />
-    {/if}
-  {/each}
-
   {#if ghost && gesture?.kind !== 'move-mark'}
     {@const row = rowsById.get(ghost.rowId)}
     {#if row}
@@ -2436,6 +2544,13 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
     .row-text-panel { bottom: 8px; }
     .row-text-panel .link-button { flex-basis: 100%; text-align: left; }
   }
+  .page-view { display: grid; gap: 6px; margin: 4px 0; }
+  .page-view .chip-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .page-view .darkness { display: flex; align-items: center; gap: 6px; }
+  .page-view .darkness input { flex: 1; min-width: 0; accent-color: #2563eb; }
+  .enhance-status { color: var(--ink-3); font-size: 12px; font-weight: 600; }
+  .enhance-error { margin: 0; color: #b91c1c; font-size: 12px; }
+  .menu-block { padding: 6px 12px; border-bottom: 1px solid var(--line); }
   .type-notes { justify-self: start; display: inline-flex; align-items: center; gap: 6px; }
   .workspace-empty .error-banner { margin-top: 16px; }
 
@@ -2490,7 +2605,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
   .trace-note.rest { --note: #475569; }
   .trace-note.last { --note: #16a34a; }
   .trace-note.selected { --note: #d97706; }
-  .sounding-ring { fill: color-mix(in srgb, #dc2626 22%, transparent); stroke: #dc2626; stroke-width: 2.5px; vector-effect: non-scaling-stroke; pointer-events: none; }
+  .sounding-ring { position: absolute; top: 0; left: 0; z-index: 2; border: 2.5px solid #dc2626; border-radius: 50%; background: color-mix(in srgb, #dc2626 22%, transparent); pointer-events: none; will-change: transform; contain: strict; }
   .play-chip { min-height: 26px; margin-left: auto; gap: 5px; font-size: 11px; }
   .preview-heading { align-items: center; }
   .listen-button { margin-bottom: 7px; }
