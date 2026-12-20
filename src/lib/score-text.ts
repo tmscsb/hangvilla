@@ -20,20 +20,7 @@
  * the voice's notes (rests and chord notes skipped); end a syllable with "-" when the
  * word goes on. Lines starting with "#" are comments.
  */
-import {
-  BEAT_EPS,
-  CHOIR_VOICES,
-  choirVoiceClef,
-  genId,
-  getMeasureCapacity,
-  measureCapacity,
-  noteDurationBeats,
-  type ChoirVoice,
-  type Clef,
-  type Measure,
-  type Note,
-  type Sheet,
-} from './music';
+import { BEAT_EPS, CHOIR_VOICES, choirVoiceClef, genId, getMeasureCapacity, measureCapacity, noteDurationBeats, type ChoirVoice, type Clef, type Measure, type Note, type Sheet, withVerseLyric } from './music';
 import { parseNoteText } from './trace-text';
 
 export const VOICE_LETTERS: Record<ChoirVoice, string> = { soprano: 'S', alto: 'A', tenor: 'T', bass: 'B' };
@@ -62,6 +49,18 @@ export interface PageText {
   clefs: Partial<Record<ChoirVoice, Clef>>;
   systems: PageTextVoiceLine[][];
   lyrics: Partial<Record<ChoirVoice, string>>;
+  /** Lyrics of verse 2, 3… per voice: `verses.S[0]` is verse 2 ("lyrics S 2: …"). */
+  verses?: Partial<Record<ChoirVoice, string[]>>;
+}
+
+/** Every lyric line of a page: verse 1 from `lyrics`, then the further verses. */
+function lyricLines(page: PageText): Array<{ voice: ChoirVoice; verse: number; text: string }> {
+  const lines: Array<{ voice: ChoirVoice; verse: number; text: string }> = [];
+  for (const [voice, text] of Object.entries(page.lyrics) as Array<[ChoirVoice, string]>) if (text?.trim()) lines.push({ voice, verse: 1, text });
+  for (const [voice, texts] of Object.entries(page.verses ?? {}) as Array<[ChoirVoice, string[]]>) {
+    texts.forEach((text, index) => { if (text?.trim()) lines.push({ voice, verse: index + 2, text }); });
+  }
+  return lines.sort((a, b) => a.verse - b.verse || CHOIR_VOICES.indexOf(a.voice) - CHOIR_VOICES.indexOf(b.voice));
 }
 
 export interface BarProblem {
@@ -78,7 +77,7 @@ export const PAGE_TEXT_HELP =
   'One line per voice per system ("S: …", "A: …", "T: …", "B: …"), bars separated by "|", same bar count in every line of a system. ' +
   'Notes as printed: letter, accidental only if printed (# b n), octave (C4 = middle C); the key signature applies. ' +
   'Length :w :h :q :e :s, "." for dotted; a note without a length repeats the previous length. r = rest, C4+E4 = chord. ' +
-  'Lyrics: "lyrics S: Ma- gasz- tal- juk" (syllables in note order, "-" when the word goes on, "_" for a note that holds the syllable before, e.g. under a slur).';
+  'Lyrics: "lyrics S: Ma- gasz- tal- juk" (syllables in note order, "-" when the word goes on, "_" for a note that holds the syllable before, e.g. under a slur). Verse 2 and on: "lyrics S 2: …". "Úr‿s" puts two words on one note.';
 
 // ─────────────────────────────────────────────────────────── format
 
@@ -99,10 +98,10 @@ export function formatPageText(page: PageText, problems: BarProblem[] = []): str
     for (const line of system) lines.push(`${VOICE_LETTERS[line.voice]}: ${line.bars.join(' | ')}`);
     bar += count;
   });
-  const lyricLines = Object.entries(page.lyrics).filter(([, text]) => text?.trim());
-  if (lyricLines.length) {
+  const lyrics = lyricLines(page);
+  if (lyrics.length) {
     lines.push('');
-    for (const [voice, text] of lyricLines) lines.push(`lyrics ${VOICE_LETTERS[voice as ChoirVoice]}: ${text}`);
+    for (const { voice, verse, text } of lyrics) lines.push(`lyrics ${VOICE_LETTERS[voice]}${verse > 1 ? ` ${verse}` : ''}: ${text}`);
   }
   if (problems.length) {
     lines.push('', '# Check these bars against the picture (everything else looks consistent):');
@@ -138,9 +137,16 @@ export function parsePageText(text: string): PageTextResult {
     } else if (/^system\b/i.test(line)) {
       system = [];
       page.systems.push(system);
-    } else if ((match = /^lyrics\s+([SATB]):\s*(.*)$/i.exec(line))) {
+    } else if ((match = /^lyrics\s+([SATB])\s*(\d*)\s*:\s*(.*)$/i.exec(line))) {
       const voice = LETTER_VOICES[match[1].toUpperCase()];
-      page.lyrics[voice] = [page.lyrics[voice], match[2].trim()].filter(Boolean).join(' ');
+      const verse = Math.max(1, Math.min(20, Number(match[2]) || 1));
+      const text = match[3].trim();
+      if (verse === 1) page.lyrics[voice] = [page.lyrics[voice], text].filter(Boolean).join(' ');
+      else {
+        const verses = ((page.verses ??= {})[voice] ??= []);
+        while (verses.length < verse - 1) verses.push('');
+        verses[verse - 2] = [verses[verse - 2], text].filter(Boolean).join(' ');
+      }
     } else if ((match = /^([SATB]):\s*(.*)$/i.exec(line))) {
       if (!system) {
         system = [];
@@ -174,9 +180,9 @@ export function pageTextToSheet(page: PageText): Sheet {
     }
     return { id: genId(), clef: page.clefs[voice] ?? choirVoiceClef(voice), choirVoice: voice, measures };
   });
-  for (const staff of staves) {
-    const text = page.lyrics[staff.choirVoice];
-    if (text) layLyrics(staff.measures, text);
+  for (const { voice, verse, text } of lyricLines(page)) {
+    const staff = staves.find(candidate => candidate.choirVoice === voice);
+    if (staff) layLyrics(staff.measures, text, verse);
   }
   return {
     id: genId(),
@@ -213,7 +219,7 @@ function barNotes(text: string): Note[] {
   return notes;
 }
 
-function layLyrics(measures: Measure[], text: string): void {
+function layLyrics(measures: Measure[], text: string, verse: number): void {
   const syllables = text.split(/\s+/).filter(Boolean);
   let next = 0;
   for (const measure of measures) {
@@ -221,7 +227,8 @@ function layLyrics(measures: Measure[], text: string): void {
       if (note.isRest || note.chord) continue;
       if (next >= syllables.length) return;
       const syllable = syllables[next++];
-      if (syllable !== '_') note.lyric = syllable; // "_": the syllable before goes on over this note
+      // "_": the syllable before goes on; "‿" joins two words on one note (shown as a space).
+      if (syllable !== '_') Object.assign(note, withVerseLyric(note, verse, syllable.replace(/‿/g, '\u00a0')));
     }
   }
 }
@@ -270,11 +277,11 @@ export function checkPage(page: PageText): BarProblem[] {
     }
     barIndex += count;
   });
-  for (const [voice, text] of Object.entries(page.lyrics) as Array<[ChoirVoice, string]>) {
+  for (const { voice, verse, text } of lyricLines(page)) {
     const syllables = text.split(/\s+/).filter(Boolean).length;
     const notes = page.systems.flatMap(system => system.filter(line => line.voice === voice).flatMap(line => line.bars.flatMap(bar => barNotes(bar))))
       .filter(note => !note.isRest && !note.chord).length;
-    if (syllables > notes) problems.push({ bar: number(0), system: 1, position: 1, voice, message: `${syllables} lyric syllables but only ${notes} notes` });
+    if (syllables > notes) problems.push({ bar: number(0), system: 1, position: 1, voice, message: `${verse > 1 ? `verse ${verse}: ` : ''}${syllables} lyric syllables but only ${notes} notes` });
   }
   return problems;
 

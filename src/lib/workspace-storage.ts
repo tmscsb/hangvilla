@@ -73,7 +73,16 @@ function normalizeNote(value: unknown): Note | null {
     ...(typeof value.lyric === 'string' && value.lyric.trim() && value.isRest !== true
       ? { lyric: value.lyric.trim().slice(0, 40) }
       : {}),
+    ...normalizedVerses(value),
   };
+}
+
+/** Lyrics of verse 2, 3… (strings, at most 20 verses; trailing empty ones dropped). */
+function normalizedVerses(value: Record<string, unknown>): { verses?: string[] } {
+  if (!Array.isArray(value.verses) || value.isRest === true) return {};
+  const verses = value.verses.slice(0, 19).map(text => (typeof text === 'string' ? text.trim().slice(0, 40) : ''));
+  while (verses.length && !verses[verses.length - 1]) verses.pop();
+  return verses.length ? { verses } : {};
 }
 
 function normalizeMeasure(value: unknown): Measure {

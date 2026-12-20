@@ -1,28 +1,4 @@
-import {
-  createEmptyMeasure,
-  createEmptyStaff,
-  createNewSheet,
-  BEAT_EPS,
-  durationToBeats,
-  genId,
-  getMeasureCapacity,
-  measureCapacity,
-  pickupBeats,
-  keySignatureAccidentalFor,
-  normalizeAccidentalForKey,
-  normalizeChordFlags,
-  noteDurationBeats,
-  CHOIR_VOICES,
-  type Accidental,
-  type ChoirVoice,
-  type Clef,
-  type Duration,
-  type Measure,
-  type Note,
-  type NoteName,
-  type Sheet,
-  type Staff,
-} from './music';
+import { createEmptyMeasure, createEmptyStaff, createNewSheet, BEAT_EPS, durationToBeats, genId, getMeasureCapacity, measureCapacity, pickupBeats, keySignatureAccidentalFor, normalizeAccidentalForKey, normalizeChordFlags, noteDurationBeats, CHOIR_VOICES, type Accidental, type ChoirVoice, type Clef, type Duration, type Measure, type Note, type NoteName, type Sheet, type Staff, noteLyrics, withVerseLyric } from './music';
 import { chordGroups, midiOf, lyricContinues, lyricText, tieTargets, voiceNotes, type Voice } from './editor';
 import { drawnClef, staffPartsLabel } from './parts';
 
@@ -201,7 +177,15 @@ function buildVoiceXml(
 
   const tupletState = { open: false, beats: 0 };
   let used = 0;
-  let previousLyric: string | undefined;
+  // The last sung note before this bar: a word split over the bar line ("gasz- | tal") goes on.
+  let previousLyrics: Array<string | undefined> = [];
+  for (let index = measureIndex - 1; index >= 0; index--) {
+    const sung = chordGroups(voiceNotes(staff.measures[index], voice)).map(group => group[0]).filter(root => root && !root.isRest).at(-1);
+    if (sung) {
+      previousLyrics = noteLyrics(sung);
+      break;
+    }
+  }
 
   groups.forEach((group, groupIndex) => {
     const root = group[0];
@@ -236,13 +220,11 @@ function buildVoiceXml(
         accidentalState,
         tieStart: !!note.tie && tieTargets(sheet, note.id).length > 0,
         tieStop: tiedInto.has(note.id),
-        lyric: index === 0 && !root.isRest ? root.lyric : undefined,
-        previousLyric,
-        nextLyric: nextRootLyric(groups, groupIndex),
+        lyrics: index === 0 && !root.isRest ? noteLyrics(root) : undefined,
+        previousLyrics,
       }));
     });
-    if (!root.isRest && root.lyric) previousLyric = root.lyric;
-    else if (!root.isRest) previousLyric = undefined;
+    if (!root.isRest) previousLyrics = noteLyrics(root);
     rendered.push({ voice, noteIds: sorted.map(note => note.id), isRest: root.isRest, padding: false });
     used += beats;
   });
@@ -263,14 +245,6 @@ function buildVoiceXml(
   return out;
 }
 
-function nextRootLyric(groups: Note[][], index: number): string | undefined {
-  for (let cursor = index + 1; cursor < groups.length; cursor++) {
-    const root = groups[cursor][0];
-    if (root && !root.isRest) return root.lyric;
-  }
-  return undefined;
-}
-
 function formatNoteXml(
   sheet: Sheet,
   note: Note,
@@ -281,9 +255,9 @@ function formatNoteXml(
     accidentalState: Map<string, number>;
     tieStart: boolean;
     tieStop: boolean;
-    lyric?: string;
-    previousLyric?: string;
-    nextLyric?: string;
+    /** Lyric per verse (index 0 = verse 1). */
+    lyrics?: Array<string | undefined>;
+    previousLyrics: Array<string | undefined>;
   },
 ): string[] {
   const lines: string[] = ['      <note>'];
@@ -319,14 +293,15 @@ function formatNoteXml(
   if (context.tuplet === 'start' || context.tuplet === 'both') notations.push('<tuplet type="start" bracket="yes"/>');
   if (context.tuplet === 'stop' || context.tuplet === 'both') notations.push('<tuplet type="stop"/>');
   if (notations.length) lines.push(`        <notations>${notations.join('')}</notations>`);
-  if (context.lyric && lyricText(context.lyric)) {
-    const continues = lyricContinues(context.lyric);
-    const fromPrevious = lyricContinues(context.previousLyric);
+  (context.lyrics ?? []).forEach((lyric, index) => {
+    if (!lyric || !lyricText(lyric)) return;
+    const continues = lyricContinues(lyric);
+    const fromPrevious = lyricContinues(context.previousLyrics[index]);
     const syllabic = continues ? (fromPrevious ? 'middle' : 'begin') : (fromPrevious ? 'end' : 'single');
     lines.push(
-      `        <lyric number="1"><syllabic>${syllabic}</syllabic><text>${escapeXml(lyricText(context.lyric))}</text></lyric>`,
+      `        <lyric number="${index + 1}"><syllabic>${syllabic}</syllabic><text>${escapeXml(lyricText(lyric))}</text></lyric>`,
     );
-  }
+  });
   lines.push('      </note>');
   return lines;
 }
@@ -506,10 +481,15 @@ function readMusicXmlNote(noteNode: Element, divisions: number, keySignature: nu
   const accidental = normalizeAccidentalForKey(step, alterToAccidental(alter, step, keySignature), keySignature);
   const tie = Array.from(noteNode.querySelectorAll(':scope > tie')).some(node => node.getAttribute('type') === 'start')
     || Array.from(noteNode.querySelectorAll('notations > tied')).some(node => node.getAttribute('type') === 'start');
-  const lyricNode = noteNode.querySelector('lyric');
-  const lyricValue = textContent(lyricNode?.querySelector('text'));
-  const syllabic = textContent(lyricNode?.querySelector('syllabic'));
-  const lyric = lyricValue ? `${lyricValue}${syllabic === 'begin' || syllabic === 'middle' ? '-' : ''}` : '';
+  // One <lyric> per verse; number="2" is verse 2 (without numbers: in order).
+  const lyricsByVerse: string[] = [];
+  Array.from(noteNode.querySelectorAll(':scope > lyric')).forEach((lyricNode, index) => {
+    const value = textContent(lyricNode.querySelector('text'));
+    if (!value) return;
+    const syllabic = textContent(lyricNode.querySelector('syllabic'));
+    const verse = Math.max(1, Math.min(20, parseInt(lyricNode.getAttribute('number') ?? '', 10) || index + 1));
+    lyricsByVerse[verse - 1] = `${value}${syllabic === 'begin' || syllabic === 'middle' ? '-' : ''}`;
+  });
 
   const note: Note = {
     id: genId(),
@@ -524,7 +504,9 @@ function readMusicXmlNote(noteNode: Element, divisions: number, keySignature: nu
   if (voice === 2) note.voice = 2;
   if (triplet) note.triplet = true;
   if (tie && !isRest) note.tie = true;
-  if (lyric && !isRest && !chord) note.lyric = lyric;
+  if (!isRest && !chord) {
+    lyricsByVerse.forEach((lyric, index) => { if (lyric) Object.assign(note, withVerseLyric(note, index + 1, lyric)); });
+  }
   return note;
 }
 

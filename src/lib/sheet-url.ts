@@ -1,8 +1,8 @@
 import type { Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice, Accidental, NoteName } from './music';
-import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures, pickupBeats } from './music';
+import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures, pickupBeats, withVerseLyric } from './music';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
-const VERSION = 8;
+const VERSION = 9;
 const ACCIDENTAL_CODES: Accidental[] = ['', '#', 'b', 'n'];
 
 // 12 bits per note:
@@ -160,6 +160,7 @@ class ByteReader {
   }
 }
 
+// v9 layout (v8 + lyrics of verse 2, 3… after each measure's lyrics: count, then note index, verse, text)
 // v8 layout (v7 + pickup): version, title, time signature, key, tempo, pickup (twelfths of a quarter), staves
 // v7 layout (v6 + written accidental in the note flags): version, title, time signature, key, tempo, staves
 //   staff: clef/choir byte, voice-2 byte, name, measures
@@ -191,6 +192,13 @@ export function encodeSheet(sheet: Sheet): string {
       for (const entry of lyrics) {
         w.varint(entry.index);
         w.text(entry.lyric!);
+      }
+      const verses = measure.notes.flatMap((note, index) => (note.verses ?? []).map((text, at) => ({ index, verse: at + 2, text })).filter(entry => entry.text));
+      w.varint(verses.length);
+      for (const entry of verses) {
+        w.varint(entry.index);
+        w.varint(entry.verse);
+        w.text(entry.text);
       }
     }
   }
@@ -247,6 +255,15 @@ function decodeSheetV6(buf: Uint8Array, version = 6): Sheet {
         const lyric = r.text();
         if (notes[index]) notes[index].lyric = lyric;
       }
+      if (version >= 9) {
+        const verseCount = r.varint();
+        for (let vi = 0; vi < verseCount; vi++) {
+          const index = r.varint();
+          const verse = r.varint();
+          const text = r.text();
+          if (notes[index] && verse >= 2 && verse <= 20) Object.assign(notes[index], withVerseLyric(notes[index], verse, text));
+        }
+      }
       staff.measures.push({
         id: genId(),
         notes,
@@ -262,7 +279,7 @@ function decodeSheetV6(buf: Uint8Array, version = 6): Sheet {
 export function decodeSheet(encoded: string): Sheet | null {
   try {
     const buf = fromBase64Url(encoded);
-    if (buf[0] === VERSION || buf[0] === 7 || buf[0] === 6) return decodeSheetV6(buf, buf[0]);
+    if (buf[0] >= 6 && buf[0] <= VERSION) return decodeSheetV6(buf, buf[0]);
     if (buf[0] === 1) return decodeSheetV1(buf);
     if (buf[0] !== 2 && buf[0] !== 3 && buf[0] !== 4 && buf[0] !== 5) return null;
     const version = buf[0];

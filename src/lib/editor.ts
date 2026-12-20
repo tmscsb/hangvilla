@@ -24,6 +24,7 @@ import {
   type NoteName,
   type Sheet,
   type Staff,
+  withVerseLyric,
 } from '$lib/music';
 import { homeClef, noteVoice, staffHasVoice2, type Voice } from '$lib/parts';
 
@@ -300,13 +301,13 @@ export function removeNote(sheet: Sheet, noteId: string): Sheet {
       const remaining = voiceNotes(measure, location.voice).filter(note => note.id !== noteId);
       const removedRoot = !location.note.chord;
       // When a chord root goes, its first member inherits the lyric.
-      if (removedRoot && location.note.lyric) {
+      if (removedRoot && (location.note.lyric || location.note.verses)) {
         const groups = chordGroups(voiceNotes(measure, location.voice));
         const group = groups.find(candidate => candidate[0]?.id === noteId);
         const heir = group?.[1];
         if (heir) {
           const heirIndex = remaining.findIndex(note => note.id === heir.id);
-          if (heirIndex >= 0) remaining[heirIndex] = { ...remaining[heirIndex], chord: undefined, lyric: location.note.lyric };
+          if (heirIndex >= 0) remaining[heirIndex] = { ...remaining[heirIndex], chord: undefined, lyric: location.note.lyric, verses: location.note.verses };
         }
       }
       return withVoiceNotes(measure, location.voice, remaining);
@@ -402,6 +403,7 @@ export function setGroupRest(sheet: Sheet, noteId: string, rest: boolean, pitch?
           chord: undefined,
           tie: undefined,
           lyric: rest ? undefined : root.lyric,
+          verses: rest ? undefined : root.verses,
           accidental: rest ? '' : (pitch?.accidental ?? root.accidental),
           noteName: pitch?.name ?? root.noteName,
           octave: pitch?.octave ?? root.octave,
@@ -534,19 +536,13 @@ export function lyricContinues(lyric: string | undefined): boolean {
   return /-$/.test(lyric ?? '');
 }
 
-/** Apply a lyric to a chord group root (empty string clears it). */
-export function setLyric(sheet: Sheet, noteId: string, lyric: string): Sheet {
+/** Apply a lyric of `verse` (1-based) to a chord group root (empty string clears it). */
+export function setLyric(sheet: Sheet, noteId: string, lyric: string, verse = 1): Sheet {
   const location = locateNote(sheet, noteId);
   if (!location) return sheet;
   const root = groupOf(location.measure, noteId)[0];
   if (!root || root.isRest) return sheet;
-  const value = lyric.trim();
-  return patchNotes(sheet, [root.id], note => {
-    const next = { ...note };
-    if (value) next.lyric = value;
-    else delete next.lyric;
-    return next;
-  });
+  return patchNotes(sheet, [root.id], note => withVerseLyric(note, verse, lyric.trim()));
 }
 
 export function setTie(sheet: Sheet, noteId: string, tie: boolean): Sheet {

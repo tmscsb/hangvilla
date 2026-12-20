@@ -21,6 +21,8 @@ export interface Note {
   triplet?: boolean;
   /** Lyric syllable; a trailing '-' joins it to the next syllable. Stored on the chord root. */
   lyric?: string;
+  /** Lyrics of verse 2, 3…: `verses[0]` is verse 2 (`lyric` is verse 1). Empty strings keep a place. */
+  verses?: string[];
 }
 
 export interface Measure {
@@ -403,4 +405,35 @@ export function clefDefaultMidi(clef: Clef): number {
   if (clef === 'bass') return 50; // D3, middle of the bass staff
   if (clef === 'treble8') return 59; // B3
   return 71; // B4
+}
+
+/** A note's lyric in each verse: index 0 is verse 1. */
+export function noteLyrics(note: Pick<Note, 'lyric' | 'verses'>): Array<string | undefined> {
+  return [note.lyric, ...(note.verses ?? []).map(text => text || undefined)];
+}
+
+/** The note with its lyric in `verse` (1-based) set, or cleared when `value` is empty. */
+export function withVerseLyric<T extends Pick<Note, 'lyric' | 'verses'>>(note: T, verse: number, value: string): T {
+  const next = { ...note };
+  if (verse <= 1) {
+    if (value) next.lyric = value;
+    else delete next.lyric;
+    return next;
+  }
+  const verses = [...(note.verses ?? [])];
+  while (verses.length < verse - 1) verses.push('');
+  verses[verse - 2] = value;
+  while (verses.length && !verses[verses.length - 1]) verses.pop();
+  if (verses.length) next.verses = verses;
+  else delete next.verses;
+  return next;
+}
+
+/** How many verses of lyrics a score has (at least 1). */
+export function verseCount(sheet: Sheet): number {
+  let count = 1;
+  for (const staff of sheet.staves) for (const measure of staff.measures) for (const note of measure.notes) {
+    if (note.verses?.length) count = Math.max(count, note.verses.length + 1);
+  }
+  return count;
 }

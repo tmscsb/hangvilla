@@ -87,3 +87,42 @@ describe('OMR clefs', () => {
     expect(page.systems[1][0].bars).toEqual(['G2:q']);
   });
 });
+
+describe('verses', () => {
+  const text = `key: 0
+time: 2/4
+
+system 1
+S: C4:q D4:q | E4:h
+
+lyrics S: Ma- gasz- tal
+lyrics S 2: Csen- des éj
+lyrics S 3: _ Ó- ra
+`;
+
+  test('page text carries verse 2 and 3 onto the notes and back', () => {
+    const parsed = parsePageText(text);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(checkPage(parsed.page)).toEqual([]);
+    const notes = pageTextToSheet(parsed.page).staves[0].measures.flatMap(measure => measure.notes);
+    expect(notes.map(note => [note.lyric, ...(note.verses ?? [])])).toEqual([
+      ['Ma-', 'Csen-'],
+      ['gasz-', 'des', 'Ó-'],
+      ['tal', 'éj', 'ra'],
+    ]);
+    expect(parsePageText(formatPageText(parsed.page))).toEqual(parsed);
+  });
+
+  test('every verse reaches MusicXML and the share link', async () => {
+    const { buildScoreMusicXml } = await import('./musicxml');
+    const { encodeSheet, decodeSheet } = await import('./sheet-url');
+    const parsed = parsePageText(text);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const sheet = pageTextToSheet(parsed.page);
+    const { xml } = buildScoreMusicXml(sheet);
+    expect(xml).toContain('<lyric number="2"><syllabic>begin</syllabic><text>Csen</text></lyric>');
+    expect(xml).toContain('<lyric number="3"><syllabic>end</syllabic><text>ra</text></lyric>');
+    const back = decodeSheet(encodeSheet(sheet));
+    expect(back?.staves[0].measures.flatMap(measure => measure.notes).map(note => note.verses)).toEqual([['Csen-'], ['des', 'Ó-'], ['éj', 'ra']]);
+  });
+});

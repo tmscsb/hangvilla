@@ -77,6 +77,8 @@ export class AppState {
   /** Tap on the staff to place notes (MuseScore "note input" mode). */
   inputMode = $state(false);
   lyricEditing = $state(false);
+  /** Which verse the lyrics bar types into (1-based). */
+  lyricVerse = $state(1);
   hoveredMidi = $state<number | null>(null);
 
   // Playback
@@ -547,7 +549,8 @@ export class AppState {
   // ───────────────────────────── lyrics
 
   setLyricFor(noteId: string, text: string): void {
-    this.edit(sheet => setLyric(sheet, noteId, text));
+    const verse = this.lyricVerse;
+    this.edit(sheet => setLyric(sheet, noteId, text, verse));
   }
 
   /** Next pitched chord group after `noteId` in the same staff voice (rests are skipped). */

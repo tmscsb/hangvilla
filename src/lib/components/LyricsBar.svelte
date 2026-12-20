@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
   import { locateNote } from '$lib/editor';
-  import { notePitchLabel } from '$lib/music';
+  import { notePitchLabel, noteLyrics, verseCount, type Note } from '$lib/music';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import Check from '@lucide/svelte/icons/check';
@@ -27,12 +27,22 @@
     queueMicrotask(() => inputEl?.focus());
   }
 
-  const existing = $derived(location?.note.lyric ?? '');
+  /** The note's syllable in the verse being typed. */
+  const lyricIn = (note: Note | undefined): string => (note ? noteLyrics(note)[app.lyricVerse - 1] ?? '' : '');
+  const existing = $derived(lyricIn(location?.note));
+  // Verses to offer: those the score has, plus one more to start.
+  const verses = $derived(Math.max(verseCount(app.currentSheet), app.lyricVerse) + 1);
+
+  function pickVerse(verse: number): void {
+    commit();
+    app.lyricVerse = verse;
+    load(app.selectedNoteId);
+  }
 
   /** Save typed text; an empty box keeps the syllable that is already there. */
   function commit(): void {
     if (!target || !text.trim()) return;
-    const current = locateNote(app.currentSheet, target)?.note.lyric ?? '';
+    const current = lyricIn(locateNote(app.currentSheet, target)?.note);
     if (current !== text.trim()) app.setLyricFor(target, text.trim());
   }
 
@@ -40,7 +50,7 @@
   function advance(direction: 1 | -1, hyphen = false, word = text): boolean {
     const current = app.selectedNoteId;
     if (!current) return false;
-    const stored = locateNote(app.currentSheet, current)?.note.lyric ?? '';
+    const stored = lyricIn(locateNote(app.currentSheet, current)?.note);
     let value = word.trim() || stored.replace(/-$/, '');
     if (hyphen && value && !value.endsWith('-')) value = `${value}-`;
     if (stored !== value) app.setLyricFor(current, value);
@@ -108,6 +118,13 @@
 </script>
 
 <div class="lyrics-bar">
+  <div class="verses" role="group" aria-label="Verse">
+    {#each Array.from({ length: verses }, (_, index) => index + 1) as verse (verse)}
+      <button class="verse" class:on={app.lyricVerse === verse} onclick={() => pickVerse(verse)} aria-pressed={app.lyricVerse === verse}>
+        {verse === verses && verse > verseCount(app.currentSheet) ? '+' : `Verse ${verse}`}
+      </button>
+    {/each}
+  </div>
   <span class="hint">
     {#if location && !location.note.isRest}Lyric for {notePitchLabel(location.note)} · m.{location.measureIndex + 1}{:else}Select a note{/if}
   </span>
@@ -134,6 +151,24 @@
 </div>
 
 <style>
+  .verses {
+    display: flex;
+    gap: 0.3rem;
+    flex-wrap: wrap;
+  }
+  .verse {
+    border: 1px solid var(--color-base-300, #ccc);
+    border-radius: 999px;
+    padding: 0.1rem 0.6rem;
+    font-size: 0.75rem;
+    background: transparent;
+    color: inherit;
+  }
+  .verse.on {
+    background: var(--color-primary, #b5452f);
+    border-color: var(--color-primary, #b5452f);
+    color: var(--color-primary-content, #fff);
+  }
   .lyrics-bar {
     display: grid;
     gap: 5px;
