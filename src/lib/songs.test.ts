@@ -34,6 +34,13 @@ describe('the real songs', () => {
     expect(verseSyllables(verseText(sheet.staves[0], 1, 1)).slice(0, 3)).toEqual(['Csen-', '_', 'des']);
   });
 
+  test('Csendes éj: "Drá-ga kis-de-dük ál-ma-i-nál" as printed on the page', () => {
+    const sheet = songs.find(([name]) => name === 'csendes')![1];
+    const bars = (index: number) => sheet.staves.map(staff => staff.measures[index].notes.map(note => `${note.noteName}${note.octave}`).join(' '));
+    expect(bars(6)).toEqual(['G4 G4 B4 A4 G4', 'B3 E4 G4 F4 E4', 'E3 B3 G3 A3 B3', 'E3 E3 E3 F3 G3']);
+    expect(bars(7)).toEqual(['F4 G4 F4 D4', 'D4 E4 D4 B3', 'B3 B3 B3 F3', 'B3 B3 B3 B2']);
+  });
+
   test('editing a word elsewhere keeps the held syllables', () => {
     const sheet = songs.find(([name]) => name === 'csendes')![1];
     const staff = sheet.staves[0];
