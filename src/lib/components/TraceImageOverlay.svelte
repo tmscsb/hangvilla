@@ -51,6 +51,7 @@
   import { DEFAULT_DARKNESS, type PageView } from '$lib/page-enhance';
   import { detectPageBlob, enhancePageBlob } from '$lib/page-enhance-client';
   import { detectionToRows, type DetectLayout } from '$lib/page-detect';
+  import { readDetection } from '$lib/page-read';
   import WandSparkles from '@lucide/svelte/icons/wand-sparkles';
 
   import Square from '@lucide/svelte/icons/square';
@@ -526,12 +527,12 @@
     localStorage.setItem('hangvilla-detect-layout', layout);
   }
 
-  async function runAutoDetect(): Promise<void> {
+  async function runAutoDetect(options: { confirmReplace?: boolean } = {}): Promise<{ rows: number; checkBars: string[] } | null> {
     const page = currentPage;
     const url = currentPageUrl;
-    if (!page || !url || detecting) return;
+    if (!page || !url || detecting) return null;
     const replace = pageRows.length > 0;
-    if (replace && !window.confirm('Replace the rows already on this page with the detected ones? (Undo brings them back.)')) return;
+    if (replace && options.confirmReplace !== false && !window.confirm('Replace the rows already on this page with the detected ones? (Undo brings them back.)')) return null;
     detecting = true;
     detectMessage = '';
     try {
@@ -540,12 +541,17 @@
       const plans = detectionToRows(detection, detectLayout, clefForVoice);
       const rows = session.addDetectedRows(page.id, plans, replace);
       const notes = plans.reduce((sum, plan) => sum + plan.marks.filter(mark => !mark.barline).length, 0);
+      // Bars whose beats do not add up, or with notes unusual for the voice: where to look first.
+      const reading = readDetection(detection, { keySignature: app.currentSheet.keySignature, timeSignature: app.currentSheet.timeSignature, layout: detectLayout });
+      const checkBars = [...new Set(reading.problems.map(problem => `system ${problem.system} bar ${problem.position}`))];
       detectMessage = rows.length
-        ? `Found ${detection.staffs.length} staffs, ${notes} notes. A draft: play it, then fix what is off (rests, accidentals and ties are not read). Undo removes it.`
+        ? `Found ${detection.staffs.length} staffs, ${notes} notes. ${checkBars.length ? `Check first: ${checkBars.join(', ')}.` : 'Every bar adds up.'} Rests, accidentals and ties are not read. Undo removes it.`
         : 'No staffs found. Try a straighter, sharper photo, or draw the rows by hand.';
       if (rows.length) setTool('note');
+      return { rows: rows.length, checkBars };
     } catch (error) {
       detectMessage = `Could not read the page: ${error instanceof Error ? error.message : String(error)}`;
+      return null;
     } finally {
       detecting = false;
     }
@@ -793,7 +799,9 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
   addRow(pageNumber, topLeft {x,y} of the top staff line, bottomRight {x,y} of the bottom staff line, voice) → row id
   setNotes(rowId, text) → { ok, notes } or { ok: false, error }
   setClef(rowId, 'treble' | 'treble8' | 'bass')
-  selectRow(rowId), removeRow(rowId), undo()`,
+  selectRow(rowId), removeRow(rowId), undo()
+  autoDetect(layout?: 'satb-2' | 'one-per-staff') → { rows, checkBars }: rows and notes found in the picture
+    (replacing this page's rows); start here, then fix only the checkBars and what sounds wrong.`,
       pages: () => project?.pages.map(page => ({ pageNumber: page.pageNumber, width: page.width, height: page.height })) ?? [],
       rows: () => orderedRows.map(row => ({
         id: row.id,
@@ -811,6 +819,10 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
         return session.addRow(page.id, topLeft, bottomRight)?.id ?? null;
       },
       setNotes: (rowId: string, text: string) => session.setRowText(rowId, text),
+      autoDetect: async (layout?: DetectLayout) => {
+        if (layout) chooseDetectLayout(layout);
+        return runAutoDetect({ confirmReplace: false });
+      },
       setClef: (rowId: string, clef: Clef) => {
         if (!findRow(rowId)) return false;
         session.selectRow(rowId);
@@ -1657,7 +1669,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 
 {#snippet autoDetect()}
   <div class="auto-detect">
-    <button type="button" class="button full-button button-primary" disabled={detecting || !currentPageUrl} onclick={runAutoDetect}>
+    <button type="button" class="button full-button button-primary" disabled={detecting || !currentPageUrl} onclick={() => runAutoDetect()}>
       <WandSparkles size={15} /> {detecting ? 'Reading the page…' : 'Auto-detect this page'}
     </button>
     <div class="chip-row" role="group" aria-label="How the voices sit on the staffs">

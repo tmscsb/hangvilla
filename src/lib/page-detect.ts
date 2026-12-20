@@ -254,14 +254,20 @@ function findStaffs(ink: Ink): DetectedStaff[] {
       const last = track[track.length - 1];
       if (last.strip >= group.strip || group.strip - last.strip > 6) continue;
       const distance = Math.abs(last.top - group.top);
-      if (distance < spacing * 1.5 && distance < bestDistance) { bestDistance = distance; target = track; }
+      // Tight: a group one line off (a missed top line, a beam taken for a line) must not join.
+      if (distance < spacing * 0.6 && distance < bestDistance) { bestDistance = distance; target = track; }
     }
     if (target) target.push(group);
     else tracks.push([group]);
   }
 
   const staffs: DetectedStaff[] = [];
-  for (const track of tracks) {
+  for (const rawTrack of tracks) {
+    // Drop strips that disagree with their neighbours (a line off): compare with the median nearby.
+    const track = rawTrack.filter((group, index) => {
+      const near = rawTrack.slice(Math.max(0, index - 3), index + 4).map(other => other.top).sort((a, b) => a - b);
+      return Math.abs(group.top - near[Math.floor(near.length / 2)]) < spacing * 0.4;
+    });
     if (track.length < 4 || track[track.length - 1].x - track[0].x < width * 0.15) continue;
     const sp = track.reduce((sum, group) => sum + group.spacing, 0) / track.length;
     const tops = track.map(group => ({ x: group.x, y: group.top }));
@@ -289,7 +295,19 @@ function findStaffs(ink: Ink): DetectedStaff[] {
     const right = walk(track[track.length - 1].x, 1);
     staffs.push({ left, right, spacing: sp, tops: [{ x: left, y: topAt(left) }, ...tops.filter(p => p.x > left && p.x < right), { x: right, y: topAt(right) }] });
   }
-  return staffs.sort((a, b) => a.tops[0].y - b.tops[0].y);
+  // Two tracks over the same lines (one a line off in places): keep the longer one.
+  const byLength = staffs.sort((a, b) => (b.right - b.left) - (a.right - a.left));
+  const kept: DetectedStaff[] = [];
+  for (const staff of byLength) {
+    const middle = (staff.left + staff.right) / 2;
+    const overlaps = kept.some(other => {
+      const at = Math.max(other.left, Math.min(other.right, middle));
+      return Math.abs(interpolate(other.tops, at) - interpolate(staff.tops, at)) < other.spacing * 4.5
+        && Math.min(other.right, staff.right) > Math.max(other.left, staff.left);
+    });
+    if (!overlaps) kept.push(staff);
+  }
+  return kept.sort((a, b) => a.tops[0].y - b.tops[0].y);
 }
 
 // ─────────────────────────────────────────────────────────── heads

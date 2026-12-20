@@ -44,7 +44,7 @@ interface TextPitch {
   octave: number;
 }
 
-type TextItem =
+export type TextItem =
   | { kind: 'note'; pitches: TextPitch[]; duration: Duration; dotted: boolean }
   | { kind: 'rest'; duration: Duration; dotted: boolean }
   | { kind: 'bar' };
@@ -67,7 +67,8 @@ function printedClef(clef: Clef): Clef {
   return clef === 'treble8' ? 'treble' : clef;
 }
 
-function parseItems(text: string): { ok: true; items: TextItem[] } | { ok: false; error: string } {
+/** Parse note text (see ROW_TEXT_HELP) into notes, rests and barlines. */
+export function parseNoteText(text: string): { ok: true; items: TextItem[] } | { ok: false; error: string } {
   const items: TextItem[] = [];
   let duration: Duration = '4';
   let dotted = false;
@@ -149,7 +150,7 @@ export function rowMarksFromText(
   existing: TraceMark[],
   genId: () => string = defaultGenId,
 ): RowTextResult {
-  const parsed = parseItems(text);
+  const parsed = parseNoteText(text);
   if (!parsed.ok) return parsed;
   const rowMarks = existing.filter(mark => mark.rowId === row.id);
   const xs = slotXs(row, parsed.items, rowMarks);

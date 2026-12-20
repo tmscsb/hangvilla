@@ -1,0 +1,157 @@
+#!/usr/bin/env bun
+/**
+ * Read a photographed or scanned page of a choir score into Hangvilla, cheaply.
+ *
+ *   bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|one-per-staff] [--title "…"] [--out DIR] [--no-homr]
+ *     Reads the page with homr (open-source OMR, if installed: see docs/reading-a-page.md),
+ *     cross-checked by Hangvilla's own Auto-detect (or Auto-detect alone), and writes to DIR:
+ *       page.txt     every voice as short note text, bar by bar, plus the bars to check
+ *       bar-N.png    a small picture of each bar to check, detected notes boxed in red
+ *       score.json   the score, ready for Hangvilla's Import
+ *       link.txt     a hangvilla.pages.dev link that opens the score
+ *
+ *   bun scripts/read-page.ts apply DIR/page.txt
+ *     After correcting page.txt (and adding "lyrics S: …" lines): re-checks every bar and
+ *     rewrites score.json and link.txt next to it.
+ *
+ * Needs ImageMagick (`magick`) to open the picture. See docs/reading-a-page.md.
+ */
+import { mkdirSync, existsSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { detectPage } from '../src/lib/page-detect';
+import { compareReadings, readDetection, type BarBox } from '../src/lib/page-read';
+import { readOmrMusicXml } from '../src/lib/omr-musicxml';
+import { homedir } from 'node:os';
+import { checkPage, formatPageText, pageTextToSheet, parsePageText, type BarProblem } from '../src/lib/score-text';
+import { encodeSheet } from '../src/lib/sheet-url';
+import { flattenLighting } from '../src/lib/page-enhance';
+import { encodePngRgb } from './png';
+
+const SITE = 'https://hangvilla.pages.dev';
+
+function arg(args: string[], name: string): string | undefined {
+  const index = args.indexOf(`--${name}`);
+  return index >= 0 ? args[index + 1] : undefined;
+}
+
+function fail(message: string): never {
+  console.error(message);
+  process.exit(1);
+}
+
+async function loadGray(path: string): Promise<{ gray: Uint8Array; width: number; height: number }> {
+  const size = Bun.spawnSync(['magick', path, '-auto-orient', '-format', '%w %h\n', 'info:']);
+  if (size.exitCode !== 0) fail(`Could not open ${path} with ImageMagick: ${size.stderr.toString().trim() || 'is "magick" installed?'}`);
+  const [width, height] = size.stdout.toString().trim().split('\n')[0].split(' ').map(Number);
+  const pixels = Bun.spawnSync(['magick', path, '-auto-orient', '-colorspace', 'Gray', '-depth', '8', 'gray:-']);
+  if (pixels.exitCode !== 0) fail(`Could not read ${path}: ${pixels.stderr.toString().trim()}`);
+  return { gray: new Uint8Array(pixels.stdout), width, height };
+}
+
+async function writeOutputs(dir: string, text: string): Promise<{ problems: BarProblem[] }> {
+  const parsed = parsePageText(text);
+  if (!parsed.ok) fail(`page.txt: ${parsed.error}`);
+  const problems = checkPage(parsed.page);
+  const sheet = pageTextToSheet(parsed.page);
+  await Bun.write(join(dir, 'score.json'), JSON.stringify(sheet, null, 1));
+  await Bun.write(join(dir, 'link.txt'), `${SITE}/?s=${encodeSheet(sheet)}\n`);
+  return { problems };
+}
+
+async function read(args: string[]): Promise<void> {
+  const photo = args.find(value => !value.startsWith('--') && !args[args.indexOf(value) - 1]?.startsWith('--'));
+  if (!photo) fail('Usage: bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|one-per-staff] [--title "…"] [--out DIR]');
+  const key = Number(arg(args, 'key') ?? 0);
+  const [beats, unit] = (arg(args, 'time') ?? '4/4').split('/').map(Number);
+  const layout = arg(args, 'layout') === 'one-per-staff' ? 'one-per-staff' : 'satb-2';
+  const out = resolve(arg(args, 'out') ?? join(dirname(photo), `${basename(photo).replace(/\.[^.]+$/, '')}-read`));
+  mkdirSync(out, { recursive: true });
+
+  const { gray, width, height } = await loadGray(photo);
+  const detection = detectPage(gray, width, height, { keyAccidentals: Math.abs(key) });
+  if (!detection.staffs.length) fail('No staffs found. Try a straighter, sharper photo with even light.');
+  const title = arg(args, 'title') ?? basename(photo).replace(/\.[^.]+$/, '');
+  const auto = readDetection(detection, { title, keySignature: key, timeSignature: [beats || 4, unit || 4], layout });
+  let reading: { page: typeof auto.page; problems: typeof auto.problems; boxes: BarBox[] } = auto;
+  let reader = 'Auto-detect';
+
+  const homr = args.includes('--no-homr') ? null : homrPath(arg(args, 'homr'));
+  if (homr) {
+    console.log('Reading with homr (about half a minute)…');
+    const picture = join(out, 'page.png');
+    Bun.spawnSync(['magick', photo, '-auto-orient', picture]);
+    const run = Bun.spawnSync([homr, picture], { cwd: out });
+    const xmlPath = join(out, 'page.musicxml');
+    if (run.exitCode === 0 && existsSync(xmlPath)) {
+      const omr = readOmrMusicXml(await Bun.file(xmlPath).text(), { layout, title, height });
+      if (args.includes('--key') && omr.page.keySignature !== key) console.log(`Note: homr read key ${omr.page.keySignature}, you gave ${key}; using homr's (correct "key:" in page.txt if needed).`);
+      reading = { page: omr.page, problems: [...checkPage(omr.page), ...compareReadings(omr.page, auto.page, 'Auto-detect')], boxes: omr.boxes.length ? omr.boxes : auto.boxes };
+      reader = 'homr, checked by Auto-detect';
+    } else {
+      console.log(`homr failed, using Auto-detect alone: ${run.stderr.toString().trim().split('\n').pop()}`);
+    }
+  }
+  await Bun.write(join(out, 'page.txt'), formatPageText(reading.page, reading.problems));
+  await writeOutputs(out, formatPageText(reading.page));
+
+  // A picture of each bar to check, lighting flattened, detected heads boxed.
+  const flat = flattenLighting(gray, width, height);
+  const bars = [...new Set(reading.problems.map(problem => problem.bar))];
+  for (const bar of bars) {
+    const box = reading.boxes.find(candidate => candidate.bar === bar);
+    if (box) await Bun.write(join(out, `bar-${bar}.png`), cropPng(flat, width, box, detection.heads.filter(head => head.x >= box.left && head.x <= box.right && head.y >= box.top && head.y <= box.bottom)));
+  }
+
+  const notes = reading.page.systems.flat().reduce((sum, line) => sum + line.bars.join(' ').split(/\s+/).filter(Boolean).length, 0);
+  console.log(`Read with ${reader}: ${reading.page.systems.length} systems, ${notes} notes → ${out}`);
+  console.log(bars.length
+    ? `Check ${bars.length} bar(s): ${bars.join(', ')} — pictures bar-N.png; fix them in page.txt, then: bun scripts/read-page.ts apply ${join(out, 'page.txt')}`
+    : 'Every bar adds up. Listen to it, then add lyrics lines and run apply.');
+}
+
+function cropPng(flat: Uint8Array, width: number, box: { left: number; right: number; top: number; bottom: number }, heads: Array<{ x: number; y: number }>): Uint8Array {
+  const x0 = Math.round(box.left), y0 = Math.round(box.top);
+  const w0 = Math.round(box.right) - x0, h0 = Math.round(box.bottom) - y0;
+  // Small enough to look at cheaply, large enough to tell lines apart.
+  const scale = Math.max(1, Math.ceil(w0 / 520));
+  const w = Math.floor(w0 / scale), h = Math.floor(h0 / scale);
+  const rgb = new Uint8Array(w * h * 3);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let sum = 0;
+      for (let dy = 0; dy < scale; dy++) for (let dx = 0; dx < scale; dx++) sum += flat[(y0 + y * scale + dy) * width + x0 + x * scale + dx];
+      const value = sum / (scale * scale);
+      rgb.set([value, value, value], (y * w + x) * 3);
+    }
+  }
+  for (const head of heads) {
+    const cx = (head.x - x0) / scale, cy = (head.y - y0) / scale, r = Math.max(4, 12 / scale);
+    for (let t = -r; t <= r; t++) {
+      for (const [px, py] of [[cx + t, cy - r], [cx + t, cy + r], [cx - r, cy + t], [cx + r, cy + t]]) {
+        const xi = Math.round(px), yi = Math.round(py);
+        if (xi >= 0 && yi >= 0 && xi < w && yi < h) rgb.set([220, 30, 30], (yi * w + xi) * 3);
+      }
+    }
+  }
+  return encodePngRgb(rgb, w, h);
+}
+
+/** homr's command: --homr PATH, $HANGVILLA_HOMR, or the install from docs/reading-a-page.md. */
+function homrPath(given?: string): string | null {
+  for (const candidate of [given, process.env.HANGVILLA_HOMR, join(homedir(), '.local/share/hangvilla-omr/venv/bin/homr')]) {
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+async function apply(args: string[]): Promise<void> {
+  const file = args[0];
+  if (!file || !existsSync(file)) fail('Usage: bun scripts/read-page.ts apply DIR/page.txt');
+  const { problems } = await writeOutputs(dirname(resolve(file)), await Bun.file(file).text());
+  for (const problem of problems) console.log(`bar ${problem.bar}${problem.voice ? ` ${problem.voice}` : ''}: ${problem.message}`);
+  console.log(problems.length ? `${problems.length} thing(s) still to check. score.json and link.txt written anyway.` : 'Every bar adds up. score.json and link.txt written.');
+}
+
+const [command, ...rest] = process.argv.slice(2);
+if (command === 'apply') await apply(rest);
+else await read(process.argv.slice(2));

@@ -30,3 +30,11 @@ Domain terms used in the code and in design discussions.
 **Interchange** (`interchange.ts`): every way a score comes in (saved JSON, MusicXML, share links) ending in a normalised score.
 
 **Practice focus**: the part (or staff) a playback concentrates on; the others are muted, softened or left at full volume.
+
+**Page text**: a whole page of a choir score as short text, one line per voice per
+system, bars separated by `|` (`S: A4:q | A4:q. B4:e …`), plus optional `lyrics S: …`
+lines. What `scripts/read-page.ts` writes and reads back (`score-text.ts`); notes are
+written as printed, the key signature applies. See docs/reading-a-page.md.
+
+**Pickup bar**: a shorter first bar (upbeat), `Sheet.pickup` in quarter beats. Drawn
+as bar 0, played straight into bar 1.
