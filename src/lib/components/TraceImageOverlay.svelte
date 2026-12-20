@@ -49,7 +49,9 @@
   import TypeIcon from '@lucide/svelte/icons/type';
   import { AI_TRACING_GUIDE, ROW_TEXT_HELP } from '$lib/trace-text';
   import { DEFAULT_DARKNESS, type PageView } from '$lib/page-enhance';
-  import { enhancePageBlob } from '$lib/page-enhance-client';
+  import { detectPageBlob, enhancePageBlob } from '$lib/page-enhance-client';
+  import { detectionToRows, type DetectLayout } from '$lib/page-detect';
+  import WandSparkles from '@lucide/svelte/icons/wand-sparkles';
 
   import Square from '@lucide/svelte/icons/square';
   import Camera from '@lucide/svelte/icons/camera';
@@ -512,6 +514,41 @@
   function staffForVoice(voice: ChoirVoice) {
     const part = partForRole(app.currentSheet, voice);
     return (part && app.currentSheet.staves[part.staffIndex]) ?? app.currentSheet.staves[0] ?? null;
+  }
+
+  // ── Auto-detect: a first draft of the page's rows and notes, read from the picture.
+  let detectLayout = $state<DetectLayout>(localStorage.getItem('hangvilla-detect-layout') === 'one-per-staff' ? 'one-per-staff' : 'satb-2');
+  let detecting = $state(false);
+  let detectMessage = $state('');
+
+  function chooseDetectLayout(layout: DetectLayout): void {
+    detectLayout = layout;
+    localStorage.setItem('hangvilla-detect-layout', layout);
+  }
+
+  async function runAutoDetect(): Promise<void> {
+    const page = currentPage;
+    const url = currentPageUrl;
+    if (!page || !url || detecting) return;
+    const replace = pageRows.length > 0;
+    if (replace && !window.confirm('Replace the rows already on this page with the detected ones? (Undo brings them back.)')) return;
+    detecting = true;
+    detectMessage = '';
+    try {
+      const blob = await (await fetch(url)).blob();
+      const detection = await detectPageBlob(blob, { keyAccidentals: Math.abs(app.currentSheet.keySignature) });
+      const plans = detectionToRows(detection, detectLayout, clefForVoice);
+      const rows = session.addDetectedRows(page.id, plans, replace);
+      const notes = plans.reduce((sum, plan) => sum + plan.marks.filter(mark => !mark.barline).length, 0);
+      detectMessage = rows.length
+        ? `Found ${detection.staffs.length} staffs, ${notes} notes. A draft: play it, then fix what is off (rests, accidentals and ties are not read). Undo removes it.`
+        : 'No staffs found. Try a straighter, sharper photo, or draw the rows by hand.';
+      if (rows.length) setTool('note');
+    } catch (error) {
+      detectMessage = `Could not read the page: ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      detecting = false;
+    }
   }
 
   function clefForVoice(voice: ChoirVoice): Clef {
@@ -1618,6 +1655,19 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
   </div>
 {/snippet}
 
+{#snippet autoDetect()}
+  <div class="auto-detect">
+    <button type="button" class="button full-button button-primary" disabled={detecting || !currentPageUrl} onclick={runAutoDetect}>
+      <WandSparkles size={15} /> {detecting ? 'Reading the page…' : 'Auto-detect this page'}
+    </button>
+    <div class="chip-row" role="group" aria-label="How the voices sit on the staffs">
+      <button type="button" class="chip" class:active={detectLayout === 'satb-2'} onclick={() => chooseDetectLayout('satb-2')} title="Soprano + alto on the upper staff, tenor + bass on the lower">Hymn: S+A / T+B</button>
+      <button type="button" class="chip" class:active={detectLayout === 'one-per-staff'} onclick={() => chooseDetectLayout('one-per-staff')} title="Each staff is one voice: soprano, alto, tenor, bass, then again">One voice per staff</button>
+    </div>
+    {#if detectMessage}<p class="detect-message">{detectMessage}</p>{/if}
+  </div>
+{/snippet}
+
 {#snippet pageViewControls()}
   <div class="page-view" role="group" aria-label="Page view">
     <div class="chip-group">
@@ -1936,6 +1986,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                   {#if pageHasRows}<p class="menu-note">Rotation is available while the page has no rows.</p>{/if}
                   <button type="button" class="menu-item" onclick={() => { fitWidth(); menuOpen = false; }}><Maximize2 size={17} /> Fit page width</button>
                   <div class="menu-block">{@render pageViewControls()}</div>
+                  <div class="menu-block">{@render autoDetect()}</div>
                   <button type="button" class="menu-item" onclick={savePicture} disabled={!currentPageUrl}><ImageDown size={17} /> Save picture{(project?.pages.length ?? 0) > 1 ? ' (this page)' : ''}</button>
                 </div>
               {/if}
@@ -2003,6 +2054,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 
               <section class="step-card">
                 <div class="step-heading"><span>2</span><div><h3>Staff rows</h3><p>Top line → bottom line, one per voice</p></div></div>
+                {@render autoDetect()}
                 {@render voiceChips(false)}
                 <button type="button" class="button full-button" class:button-primary={tool !== 'row'} class:button-active={tool === 'row'} onclick={() => setTool('row')}>
                   <Rows3 size={15} /> {tool === 'row' ? 'Drag over a staff…' : `Draw ${CHOIR_VOICE_LABELS[selectedVoice]} row`}
@@ -2550,6 +2602,9 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
   .page-view .darkness input { flex: 1; min-width: 0; accent-color: #2563eb; }
   .enhance-status { color: var(--ink-3); font-size: 12px; font-weight: 600; }
   .enhance-error { margin: 0; color: #b91c1c; font-size: 12px; }
+  .auto-detect { display: grid; gap: 6px; margin-bottom: 8px; }
+  .auto-detect .chip-row { display: flex; flex-wrap: wrap; gap: 4px; }
+  .detect-message { margin: 0; font-size: 12px; line-height: 1.35; color: color-mix(in srgb, currentColor 75%, transparent); }
   .menu-block { padding: 6px 12px; border-bottom: 1px solid var(--line); }
   .type-notes { justify-self: start; display: inline-flex; align-items: center; gap: 6px; }
   .workspace-empty .error-banner { margin-top: 16px; }

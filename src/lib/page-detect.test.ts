@@ -1,0 +1,43 @@
+import { describe, expect, test } from 'bun:test';
+import { detectPage, detectionToRows } from './page-detect';
+import { choirVoiceClef } from './music';
+
+/** A white page with one staff (line spacing 16px) and filled heads at the given steps. */
+function page(steps: number[], { stems = true } = {}) {
+  const W = 900, H = 300, sp = 16, top = 100;
+  const gray = new Uint8Array(W * H).fill(235);
+  const ink = (x: number, y: number) => { if (x >= 0 && y >= 0 && x < W && y < H) gray[Math.round(y) * W + Math.round(x)] = 20; };
+  for (let k = 0; k < 5; k++) for (let x = 40; x < 860; x++) { ink(x, top + k * sp); ink(x, top + k * sp + 1); }
+  for (let x = 450; x < 452; x++) for (let y = top; y <= top + 4 * sp; y++) ink(x, y); // barline
+  steps.forEach((step, i) => {
+    const cx = 200 + i * 60 + (i >= 4 ? 30 : 0);
+    const cy = top + 4 * sp - (step * sp) / 2;
+    for (let dy = -7; dy <= 7; dy++) for (let dx = -10; dx <= 10; dx++) if ((dx / 10) ** 2 + (dy / 6.5) ** 2 <= 1) ink(cx + dx, cy + dy);
+    if (stems) for (let y = cy - 56; y <= cy; y++) { ink(cx + 9, y); ink(cx + 10, y); }
+  });
+  return { gray, W, H };
+}
+
+describe('detectPage', () => {
+  test('finds the staff, the note heads with their pitch, and the barline', () => {
+    const steps = [0, 2, 4, 6, 1, 3, 5, 8];
+    const { gray, W, H } = page(steps);
+    const result = detectPage(gray, W, H);
+    expect(result.staffs).toHaveLength(1);
+    expect(result.staffs[0].spacing).toBeCloseTo(16, 0);
+    expect(result.heads.map(head => head.step)).toEqual(steps);
+    expect(result.heads.every(head => head.duration === '4' && head.stem === 'up')).toBe(true);
+    expect(result.barlines).toHaveLength(1);
+    expect(result.barlines[0].x).toBeCloseTo(450, -1);
+  });
+
+  test('turns a staff into tracer rows (one voice per staff)', () => {
+    const { gray, W, H } = page([0, 2, 4]);
+    const rows = detectionToRows(detectPage(gray, W, H), 'one-per-staff', choirVoiceClef);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].voice).toBe('soprano');
+    expect(rows[0].marks.filter(mark => !mark.barline).map(mark => mark.staffStep)).toEqual([0, 2, 4]);
+    expect(rows[0].x).toBeCloseTo(40 / W, 2);
+    expect(rows[0].height).toBeCloseTo(64 / H, 2);
+  });
+});

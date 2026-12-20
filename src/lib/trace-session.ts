@@ -42,6 +42,7 @@ import {
   type TraceToNotesOptions,
 } from '$lib/trace-project';
 import { formatRowText, rowMarksFromText, type RowTextResult } from '$lib/trace-text';
+import type { DetectedRowPlan } from '$lib/page-detect';
 
 // ---------------------------------------------------------------------------
 // Ports
@@ -171,6 +172,11 @@ export interface TraceSession {
 
   // rows
   addRow(pageId: string, start: PagePoint, end: PagePoint): TraceRow | null;
+  /**
+   * Rows with their notes, as found by Auto-detect; one undo step. With `replace`, the
+   * page's own rows (and their notes) go first. Returns the rows added.
+   */
+  addDetectedRows(pageId: string, plans: DetectedRowPlan[], replace?: boolean): TraceRow[];
   updateSelectedRow(patch: Partial<TraceRow>): void;
   /** Add a bend point to the row's lines at page x (middle of the longest section if omitted). Returns its index. */
   addBend(rowId: string, x?: number): number | null;
@@ -731,6 +737,59 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
     return row;
   }
 
+  function addDetectedRows(pageId: string, plans: DetectedRowPlan[], replace = false): TraceRow[] {
+    if (!state.project) return [];
+    const rows: TraceRow[] = [];
+    const marks: TraceMark[] = [];
+    for (const plan of plans) {
+      const targetStaffId = parts.staffIdFor(plan.voice);
+      if (!targetStaffId) continue;
+      const row = normalizeTraceRow({
+        id: genId(),
+        pageId,
+        x: plan.x,
+        y: plan.y,
+        width: plan.width,
+        height: plan.height,
+        tilt: plan.tilt,
+        bends: plan.bends.length ? plan.bends : undefined,
+        choirVoice: plan.voice,
+        clef: plan.clef,
+        targetStaffId,
+      });
+      rows.push(row);
+      for (const planned of plan.marks) {
+        const staffStep = planned.barline ? MIDDLE_LINE_STEP : Math.max(MIN_STAFF_STEP, Math.min(MAX_STAFF_STEP, planned.staffStep));
+        marks.push({
+          id: genId(),
+          rowId: row.id,
+          x: planned.x,
+          y: rowStepY(row, planned.x, staffStep),
+          staffStep,
+          duration: planned.duration,
+          dotted: planned.dotted,
+          isRest: false,
+          accidental: '',
+          chord: false,
+          ...(planned.barline ? { barline: true } : {}),
+        });
+      }
+    }
+    if (!rows.length) return [];
+    commit(
+      project => {
+        const gone = new Set(replace ? project.rows.filter(row => row.pageId === pageId).map(row => row.id) : []);
+        return {
+          ...project,
+          rows: [...project.rows.filter(row => !gone.has(row.id)), ...rows],
+          marks: [...project.marks.filter(mark => !gone.has(mark.rowId)), ...marks],
+        };
+      },
+      { selectedRowId: rows[0].id, selectedMarkId: null },
+    );
+    return rows;
+  }
+
   function updateSelectedRow(patch: Partial<TraceRow>): void {
     const rowId = state.selectedRowId;
     if (!rowId) return;
@@ -882,6 +941,7 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
     deleteActiveMark,
     stepSelection,
     addRow,
+    addDetectedRows,
     updateSelectedRow,
     changeRowVoice,
     deleteSelectedRow,

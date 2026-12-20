@@ -19,8 +19,8 @@ export interface EnhanceOptions {
 export const DEFAULT_DARKNESS = 0.5;
 
 /** Paper brightness around each pixel, from a coarse grid of block maxima (ink is ignored). */
-function paperBackground(gray: Uint8Array, width: number, height: number): (x: number, y: number) => number {
-  const cell = Math.max(8, Math.round(Math.max(width, height) / 160));
+function paperBackground(gray: Uint8Array, width: number, height: number): { at: (x: number, y: number) => number; level: number } {
+  const cell = Math.max(12, Math.round(Math.max(width, height) / 90));
   const gw = Math.ceil(width / cell);
   const gh = Math.ceil(height / cell);
   const grid = new Float32Array(gw * gh);
@@ -29,9 +29,12 @@ function paperBackground(gray: Uint8Array, width: number, height: number): (x: n
       let max = 0;
       const y1 = Math.min(height, (gy + 1) * cell);
       const x1 = Math.min(width, (gx + 1) * cell);
-      for (let y = gy * cell; y < y1; y += 2) {
-        for (let x = gx * cell; x < x1; x += 2) {
-          const value = gray[y * width + x];
+      // Brightest small neighbourhood (3x3 mean), not the brightest pixel: camera
+      // noise and glare specks would set the paper too bright and grey it all.
+      for (let y = Math.max(1, gy * cell); y < Math.min(height - 1, y1); y += 2) {
+        for (let x = Math.max(1, gx * cell); x < Math.min(width - 1, x1); x += 2) {
+          const i = y * width + x;
+          const value = (gray[i - width - 1] + gray[i - width] + gray[i - width + 1] + gray[i - 1] + gray[i] + gray[i + 1] + gray[i + width - 1] + gray[i + width] + gray[i + width + 1]) / 9;
           if (value > max) max = value;
         }
       }
@@ -61,7 +64,10 @@ function paperBackground(gray: Uint8Array, width: number, height: number): (x: n
     current = next;
   }
   const smooth = current;
-  return (x, y) => {
+  // The page's typical paper brightness: most cells are paper.
+  const sorted = Array.from(smooth).sort((a, b) => a - b);
+  const level = sorted[Math.floor(sorted.length * 0.75)] ?? 255;
+  const at = (x: number, y: number) => {
     // Bilinear between cell centres.
     const fx = Math.min(gw - 1, Math.max(0, x / cell - 0.5));
     const fy = Math.min(gh - 1, Math.max(0, y / cell - 0.5));
@@ -75,6 +81,22 @@ function paperBackground(gray: Uint8Array, width: number, height: number): (x: n
     const bottom = smooth[y1 * gw + x0] * (1 - tx) + smooth[y1 * gw + x1] * tx;
     return Math.max(24, top * (1 - ty) + bottom * ty);
   };
+  return { at, level };
+}
+
+/** Black pixels with at most one black neighbour are noise, not ink. */
+function despeckle(bw: Uint8Array, width: number, height: number): Uint8Array {
+  const out = bw.slice();
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const i = y * width + x;
+      if (bw[i]) continue;
+      let black = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if ((dx || dy) && !bw[i + dy * width + dx]) black += 1;
+      if (black <= 1) out[i] = 255;
+    }
+  }
+  return out;
 }
 
 /** 3x3 box blur of an 8-bit image. */
@@ -98,34 +120,45 @@ function blur3(source: Uint8Array, width: number, height: number): Uint8Array {
   return out;
 }
 
-/** Enhance an 8-bit grayscale page; returns a new 8-bit grayscale image of the same size. */
-export function enhanceGray(gray: Uint8Array, width: number, height: number, options: EnhanceOptions): Uint8Array {
-  const darkness = Math.min(1, Math.max(0, Number.isFinite(options.darkness) ? options.darkness : DEFAULT_DARKNESS));
+/** Uneven lighting and shadows removed: paper ≈ 255, ink keeps its contrast against the paper around it. */
+export function flattenLighting(gray: Uint8Array, width: number, height: number): Uint8Array {
   const background = paperBackground(gray, width, height);
-
-  // Lighting flattened: paper ≈ 255, ink keeps its contrast against the paper around it.
+  // Far darker than the paper is not paper (the table around the page, a hand): left
+  // white instead of being brightened into grey mush.
+  const notPaper = background.level * 0.38;
   const flat = new Uint8Array(width * height);
   for (let y = 0; y < height; y++) {
     const row = y * width;
     for (let x = 0; x < width; x += 4) {
-      const scale = 255 / background(x, y);
+      const paper = background.at(x, y);
       const end = Math.min(width, x + 4);
+      if (paper < notPaper) {
+        flat.fill(255, row + x, row + end);
+        continue;
+      }
+      const scale = 255 / paper;
       for (let xx = x; xx < end; xx++) flat[row + xx] = Math.min(255, gray[row + xx] * scale);
     }
   }
+  return flat;
+}
+
+/** Enhance an 8-bit grayscale page; returns a new 8-bit grayscale image of the same size. */
+export function enhanceGray(gray: Uint8Array, width: number, height: number, options: EnhanceOptions): Uint8Array {
+  const darkness = Math.min(1, Math.max(0, Number.isFinite(options.darkness) ? options.darkness : DEFAULT_DARKNESS));
+  const flat = flattenLighting(gray, width, height);
 
   // Unsharp mask: strokes blurred by the camera get firmer edges.
   const soft = blur3(flat, width, height);
   const out = new Uint8Array(width * height);
-  const amount = 1.2;
+  const amount = 0.8;
 
   if (options.mode === 'bw') {
-    const threshold = 255 * (0.55 + darkness * 0.37);
-    for (let i = 0; i < out.length; i++) {
-      const sharp = flat[i] + amount * (flat[i] - soft[i]);
-      out[i] = sharp < threshold ? 0 : 255;
-    }
-    return out;
+    // Decided on the lightly smoothed page (not the sharpened one, which multiplies the
+    // paper's grain into specks), then lone specks are cleared.
+    const threshold = 255 * (0.5 + darkness * 0.4);
+    for (let i = 0; i < out.length; i++) out[i] = soft[i] < threshold ? 0 : 255;
+    return despeckle(out, width, height);
   }
 
   const black = 255 * 0.12;
