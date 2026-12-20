@@ -1,6 +1,6 @@
-import { createEmptyMeasure, createEmptyStaff, createNewSheet, BEAT_EPS, durationToBeats, genId, getMeasureCapacity, measureCapacity, pickupBeats, keySignatureAccidentalFor, normalizeAccidentalForKey, normalizeChordFlags, noteDurationBeats, CHOIR_VOICES, type Accidental, type ChoirVoice, type Clef, type Duration, type Measure, type Note, type NoteName, type Sheet, type Staff, noteLyrics, withVerseLyric } from './music';
+import { createEmptyMeasure, createEmptyStaff, createNewSheet, BEAT_EPS, durationToBeats, genId, getMeasureCapacity, measureCapacity, pickupBeats, keySignatureAccidentalFor, normalizeAccidentalForKey, normalizeChordFlags, noteDurationBeats, CHOIR_VOICES, type Accidental, type ChoirVoice, type Clef, type Duration, type Measure, type Note, type NoteName, type Sheet, type Staff, noteLyrics, withVerseLyric, lyricsShown } from './music';
 import { chordGroups, midiOf, lyricContinues, lyricText, tieTargets, voiceNotes, type Voice } from './editor';
-import { drawnClef, staffPartsLabel } from './parts';
+import { drawnClef, staffHasVoice2, staffPartsLabel } from './parts';
 
 /** 24 divisions per quarter represent 16ths, dotted 16ths and 16th triplets exactly. */
 const DIVISIONS = 24;
@@ -34,6 +34,8 @@ const REST_SPLIT_CANDIDATES: Array<{ duration: Duration; dotted: boolean; beats:
   { duration: '16', dotted: false, beats: 0.25 },
 ];
 
+export type PartNameStyle = 'full' | 'letters' | 'none';
+
 export interface MusicXmlOptions {
   title?: string;
   composer?: string;
@@ -42,6 +44,8 @@ export interface MusicXmlOptions {
   measureCount?: number;
   /** Use short part names (S, A, T, B) instead of full names. */
   shortNames?: boolean;
+  /** Voice names before the staves: full (Soprano…), letters (S…) or none (drawn without names). Wins over shortNames. */
+  partNames?: PartNameStyle;
   /** Restrict to these staves (default: all). */
   staffIds?: string[];
 }
@@ -87,13 +91,14 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
     xml.push('  <identification>', `    <creator type="composer">${escapeXml(composer)}</creator>`, '  </identification>');
   }
   xml.push('  <part-list>');
+  const style: PartNameStyle = options.partNames ?? (options.shortNames ? 'letters' : 'full');
   staves.forEach((staff, index) => {
     const sheetIndex = sheet.staves.indexOf(staff);
     const name = staffPartsLabel(staff, sheetIndex);
     const short = staffPartsLabel(staff, sheetIndex, true);
     xml.push(
       `    <score-part id="P${index + 1}">`,
-      `      <part-name>${escapeXml(options.shortNames ? short : name)}</part-name>`,
+      `      <part-name>${escapeXml(style === 'full' ? name : short)}</part-name>`,
       `      <part-abbreviation>${escapeXml(short)}</part-abbreviation>`,
       '      <score-instrument id="P' + (index + 1) + '-I1"><instrument-name>Voice</instrument-name></score-instrument>',
       '    </score-part>',
@@ -167,6 +172,7 @@ function buildVoiceXml(
   const out: string[] = [];
   const groups = chordGroups(voiceNotes(measure, voice));
   const capacity = measureCapacity(sheet, measureIndex);
+  const showLyrics = lyricsShown(sheet, sheet.staves.indexOf(staff), voice);
   const accidentalState = new Map<string, number>();
   const tiedInto = new Set<string>();
 
@@ -178,6 +184,8 @@ function buildVoiceXml(
   }
 
   const tupletState = { open: false, beats: 0 };
+  const beams = beamLines(sheet, measureIndex, groups.map(group => group[0]));
+  const stem = voice === 2 ? 'down' : staffHasVoice2(staff) ? 'up' : undefined;
   let used = 0;
   // The last sung note before this bar: a word split over the bar line ("gasz- | tal") goes on.
   let previousLyrics: Array<string | undefined> = [];
@@ -222,9 +230,12 @@ function buildVoiceXml(
         accidentalState,
         tieStart: !!note.tie && tieTargets(sheet, note.id).length > 0,
         tieStop: tiedInto.has(note.id),
-        lyrics: index === 0 && !root.isRest ? noteLyrics(root) : undefined,
+        lyrics: index === 0 && !root.isRest && showLyrics ? noteLyrics(root) : undefined,
         previousLyrics,
         slur: index === 0 ? slurs.get(root.id) : undefined,
+        slurPlacement: voice === 1 && staffHasVoice2(staff) ? 'above' : 'below',
+        stem,
+        beams: index === 0 ? beams.get(root.id) : undefined,
       }));
     });
     if (!root.isRest) previousLyrics = noteLyrics(root);
@@ -306,6 +317,12 @@ function formatNoteXml(
     lyrics?: Array<string | undefined>;
     previousLyrics: Array<string | undefined>;
     slur?: 'start' | 'stop';
+    /** Where the slur curves: below by the lyrics, or above for the upper voice of a shared staff. */
+    slurPlacement?: 'above' | 'below';
+    /** Stem direction: fixed when two voices share a staff, else left to the engraver. */
+    stem?: 'up' | 'down';
+    /** <beam> elements of this note. */
+    beams?: string[];
   },
 ): string[] {
   const lines: string[] = ['      <note>'];
@@ -334,12 +351,14 @@ function formatNoteXml(
   if (note.triplet) {
     lines.push('        <time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>');
   }
-  if (context.voice === 2 && !note.isRest) lines.push('        <stem>down</stem>');
+  if (context.stem && !note.isRest) lines.push(`        <stem>${context.stem}</stem>`);
+  for (const beam of context.beams ?? []) lines.push(`        ${beam}`);
   const notations: string[] = [];
   if (context.tieStop) notations.push('<tied type="stop"/>');
   if (context.tieStart) notations.push('<tied type="start"/>');
-  // Held-syllable slurs sit below the notes, by the lyrics.
-  if (context.slur) notations.push(`<slur type="${context.slur}" number="1" placement="below"/>`);
+  // Held-syllable slurs sit below the notes, by the lyrics; on a staff of two voices the
+  // upper voice's go above, so they never cross the lower voice.
+  if (context.slur) notations.push(`<slur type="${context.slur}" number="1" placement="${context.slurPlacement ?? 'below'}"/>`);
   if (context.tuplet === 'start' || context.tuplet === 'both') notations.push('<tuplet type="start" bracket="yes"/>');
   if (context.tuplet === 'stop' || context.tuplet === 'both') notations.push('<tuplet type="stop"/>');
   if (notations.length) lines.push(`        <notations>${notations.join('')}</notations>`);
@@ -606,3 +625,54 @@ function escapeXml(value: string): string {
 function textContent(node: Element | null | undefined): string {
   return node?.textContent?.trim() ?? '';
 }
+
+/** Beams group eighths and sixteenths by the beat: a quarter, or a dotted quarter in 6/8, 9/8 and 12/8. */
+function beamUnit(timeSignature: [number, number]): number {
+  const [count, unit] = timeSignature;
+  return unit === 8 && count % 3 === 0 ? 1.5 : 1;
+}
+
+/**
+ * The <beam> elements of each note (chord root) of one voice in a bar. Written out
+ * rather than left to the engraver, whose guesses go wrong when two voices share a staff.
+ */
+export function beamLines(sheet: Sheet, measureIndex: number, roots: Note[]): Map<string, string[]> {
+  const unit = beamUnit(sheet.timeSignature);
+  // A pickup bar is the end of a full bar: its beats sit on the full bar's grid.
+  const gridOffset = getMeasureCapacity(sheet.timeSignature) - measureCapacity(sheet, measureIndex);
+  const runs: Note[][] = [];
+  let run: Note[] = [];
+  let runBeat = -1;
+  let at = 0;
+  for (const root of roots) {
+    const beamable = !root.isRest && (root.duration === '8' || root.duration === '16');
+    const beat = Math.floor((at + gridOffset + 1e-6) / unit);
+    if (beamable && beat === runBeat) {
+      run.push(root);
+    } else {
+      if (run.length > 1) runs.push(run);
+      run = beamable ? [root] : [];
+      runBeat = beamable ? beat : -1;
+    }
+    at += noteDurationBeats(root);
+  }
+  if (run.length > 1) runs.push(run);
+
+  const lines = new Map<string, string[]>();
+  for (const notes of runs) {
+    notes.forEach((note, index) => {
+      const first = index === 0;
+      const last = index === notes.length - 1;
+      const out = [`<beam number="1">${first ? 'begin' : last ? 'end' : 'continue'}</beam>`];
+      if (note.duration === '16') {
+        const before = notes[index - 1]?.duration === '16';
+        const after = notes[index + 1]?.duration === '16';
+        const kind = before && after ? 'continue' : after ? 'begin' : before ? 'end' : first ? 'forward hook' : 'backward hook';
+        out.push(`<beam number="2">${kind}</beam>`);
+      }
+      lines.set(note.id, out);
+    });
+  }
+  return lines;
+}
+

@@ -31,7 +31,7 @@ export interface ProfileOptions {
 const BASE_OPTIONS = {
   autoResize: false,
   backend: 'svg',
-  autoBeam: true,
+  autoBeam: false, // beams are written into the MusicXML (see beamLines)
   drawSubtitle: false,
   drawLyricist: false,
   drawMeasureNumbers: true,
@@ -103,6 +103,12 @@ export async function createScoreDisplay(host: HTMLElement, profile: EngravingPr
     async draw(sheet, drawOptions = {}) {
       const current = ++version;
       const { zoom, ...xmlOptions } = drawOptions;
+      // No voice names: OSMD would print a placeholder ("Instr. P1") for an empty name, so switch the names off.
+      const hideNames = xmlOptions.partNames === 'none';
+      osmd.setOptions({
+        drawPartNames: hideNames ? false : options.drawPartNames,
+        drawPartAbbreviations: hideNames ? false : options.drawPartAbbreviations,
+      });
       const data = buildScoreMusicXml(sheet, xmlOptions);
       await osmd.load(data.xml);
       if (current !== version) throw new SupersededDraw();

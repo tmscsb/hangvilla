@@ -177,6 +177,7 @@ export function normalizeSheet(value: unknown, fallbackTitle = 'Untitled'): Shee
   const pickup = finiteNumber(value.pickup, 0);
   return equalizeMeasureCounts({
     ...(pickup > 0 && pickup < (numerator / denominator) * 4 ? { pickup } : {}),
+    ...(value.sharedLyrics === 'between' || value.sharedLyrics === 'between-and-below' ? { sharedLyrics: value.sharedLyrics } : {}),
     id: normalizedId(value.id),
     title: typeof value.title === 'string' && value.title.trim() ? value.title.trim() : fallbackTitle,
     timeSignature: [numerator, denominator],

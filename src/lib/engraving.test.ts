@@ -33,10 +33,10 @@ function drawnMeasure(staffIndex: number, events: DrawnMeasure['events'], topLin
 }
 
 describe('engraving profiles', () => {
-  test('every profile beams automatically and wraps systems', () => {
+  test('no profile guesses beams (the MusicXML has them) and every one wraps systems', () => {
     for (const profile of ['screen', 'preview', 'export'] as const) {
       const { options, rules } = profileSettings(profile);
-      expect(options.autoBeam).toBe(true);
+      expect(options.autoBeam).toBe(false);
       expect(rules.RenderSingleHorizontalStaffline).toBe(false);
     }
   });

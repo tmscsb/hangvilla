@@ -76,11 +76,14 @@ html, body {
   box-sizing: border-box;
 }
 
-button,
-input,
-select,
-textarea {
-  font: inherit;
+@layer base {
+  /* In the base layer, so Tailwind's text-* utilities on buttons still win. */
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
 }
 
 .btn {
@@ -294,3 +297,31 @@ button:focus-visible,
   }
   .fade-in { animation: none; }
 }
+
+/* Printing: only the pages made by the Print button (see printSheet). */
+#print-pages {
+  display: none;
+}
+
+@media print {
+  body:has(#print-pages) > *:not(#print-pages) {
+    display: none !important;
+  }
+
+  #print-pages {
+    display: block;
+  }
+
+  #print-pages .print-page {
+    break-after: page;
+  }
+
+  #print-pages .print-page:last-child {
+    break-after: auto;
+  }
+
+  #print-pages svg {
+    display: block;
+  }
+}
+

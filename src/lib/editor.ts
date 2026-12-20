@@ -17,6 +17,7 @@ import {
   noteDurationBeats,
   noteToMidiInKey,
   normalizeChordFlags,
+  noteLyrics,
   packIntoMeasures,
   type Accidental,
   type Measure,
@@ -719,4 +720,43 @@ function onsets(groups: Note[][]): Array<{ onset: number; group: Note[] }> {
     onset += groupBeats(group);
     return entry;
   });
+}
+
+/** The words of one staff voice: per verse, its syllables in order. */
+function voiceWords(staff: Staff): string[] {
+  const verses: string[][] = [];
+  for (const measure of staff.measures) {
+    for (const note of voiceNotes(measure, 1)) {
+      if (note.chord || note.isRest) continue;
+      noteLyrics(note).forEach((lyric, verse) => {
+        if (lyric && lyricText(lyric)) (verses[verse] ??= []).push(lyric);
+      });
+    }
+  }
+  return verses.map(syllables => syllables.join(' '));
+}
+
+/**
+ * Choir on two staves: Soprano + Alto on the top staff (treble clef), Tenor + Bass on
+ * the bottom one (bass clef). Needs four one-voice staves with those parts, in that
+ * order. When all four sing the same words, they are printed once, between the staves.
+ * Returns null when the score is not laid out like that.
+ */
+export function choirOnTwoStaves(sheet: Sheet): Sheet | null {
+  const roles = sheet.staves.map(staff => staffHasVoice2(staff) ? null : staff.choirVoice);
+  if (roles.join() !== 'soprano,alto,tenor,bass') return null;
+  const [soprano, alto, tenor, bass] = sheet.staves;
+  let merged = mergeStavesAsVoices(sheet, soprano.id, alto.id);
+  merged = mergeStavesAsVoices(merged, tenor.id, bass.id);
+  if (merged.staves.length !== 2) return null;
+  const words = sheet.staves.map(staff => voiceWords(staff).join('\n'));
+  const sameWords = words[0] !== '' && words.every(text => text === words[0]);
+  return {
+    ...merged,
+    ...(sameWords ? { sharedLyrics: 'between' as const } : {}),
+    staves: [
+      { ...merged.staves[0], clef: 'treble' },
+      { ...merged.staves[1], clef: 'bass' },
+    ],
+  };
 }

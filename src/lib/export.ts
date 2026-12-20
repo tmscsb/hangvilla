@@ -1,6 +1,6 @@
 import { staffLabel, type Sheet } from './music';
 import { contentMeasureCount } from './editor';
-import { sheetToMusicXml } from './musicxml';
+import { sheetToMusicXml, type PartNameStyle } from './musicxml';
 import { createScoreDisplay } from './engraving';
 import { buildPlaybackTimeline } from './playback-timeline';
 
@@ -20,7 +20,16 @@ export interface ExportOptions {
   paper: PaperSize;
   title: string;
   composer?: string;
+  /** Size of the notes and lyrics (1 = OSMD's default); bigger means fewer bars per line and more pages. */
+  scale?: number;
+  /** Voice names before the staves. */
+  partNames?: PartNameStyle;
 }
+
+/** Print size steps offered in the export dialog. */
+export const PRINT_SCALE_MIN = 0.5;
+export const PRINT_SCALE_MAX = 1.5;
+export const PRINT_SCALE_DEFAULT = 0.8;
 
 /** The score without trailing empty bars (at least one bar). */
 export function trimmedSheet(sheet: Sheet): Sheet {
@@ -29,7 +38,7 @@ export function trimmedSheet(sheet: Sheet): Sheet {
 }
 
 /** Engrave the score offscreen with OSMD and return the rendered page SVGs. */
-async function renderScoreSvgs(sheet: Sheet, opts: ExportOptions, paged: boolean): Promise<SVGSVGElement[]> {
+async function renderScoreSvgs(sheet: Sheet, opts: Omit<ExportOptions, 'format'>, paged: boolean): Promise<SVGSVGElement[]> {
   const host = document.createElement('div');
   host.style.cssText = `position:fixed;left:-20000px;top:0;width:${paged ? 1000 : 1100}px;background:#fff;`;
   document.body.appendChild(host);
@@ -38,7 +47,7 @@ async function renderScoreSvgs(sheet: Sheet, opts: ExportOptions, paged: boolean
       pageFormat: paged ? (opts.paper === 'letter' ? 'Letter_P' : 'A4_P') : 'Endless',
       drawComposer: !!opts.composer,
     });
-    await display.draw(trimmedSheet(sheet), { title: opts.title, composer: opts.composer });
+    await display.draw(trimmedSheet(sheet), { title: opts.title, composer: opts.composer, partNames: opts.partNames, zoom: opts.scale ?? 1 });
     const svgs = Array.from(host.querySelectorAll('svg')).map(svg => svg.cloneNode(true) as SVGSVGElement);
     if (!svgs.length) throw new Error('Nothing to export');
     for (const svg of svgs) {
@@ -121,7 +130,7 @@ export async function exportSheet(sheet: Sheet, opts: ExportOptions): Promise<vo
   const base = sanitizeFilename(opts.title || sheet.title);
 
   if (opts.format === 'musicxml') {
-    const xml = sheetToMusicXml(trimmedSheet(sheet), { title: opts.title, composer: opts.composer });
+    const xml = sheetToMusicXml(trimmedSheet(sheet), { title: opts.title, composer: opts.composer, partNames: opts.partNames });
     downloadBlob(new Blob([xml], { type: 'application/vnd.recordare.musicxml+xml' }), `${base}.musicxml`);
     return;
   }
@@ -146,7 +155,7 @@ export async function exportSheet(sheet: Sheet, opts: ExportOptions): Promise<vo
   const [pageW, pageH] = PAGE_DIMS_MM[opts.paper];
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: opts.paper });
   for (let index = 0; index < pages.length; index++) {
-    const { blob, width, height } = await svgToPngBlob(pages[index], 2);
+    const { blob, width, height } = await svgToPngBlob(pages[index], 3);
     if (index > 0) pdf.addPage(opts.paper, 'portrait');
     const ratio = width / height;
     let w = pageW;
@@ -246,3 +255,49 @@ function varLen(value: number): number[] {
   }
   return bytes;
 }
+
+/** The score laid out on printed pages (paper, size, title), as SVGs. */
+export function renderPrintPages(sheet: Sheet, opts: Omit<ExportOptions, 'format'>): Promise<SVGSVGElement[]> {
+  return renderScoreSvgs(sheet, opts, true);
+}
+
+/** An object URL showing one page (revoke it when done). */
+export function svgObjectUrl(svg: SVGSVGElement): string {
+  return URL.createObjectURL(new Blob([serializeSvg(svg)], { type: 'image/svg+xml;charset=utf-8' }));
+}
+
+const PRINT_HOLDER_ID = 'print-pages';
+
+/**
+ * Print through the browser's print dialog: the engraved pages (vector, so sharp),
+ * one per sheet of paper. The pages stay in the document, hidden on screen, until
+ * `clearPrintPages`, since a phone may read them after print() has returned.
+ */
+export async function printSheet(sheet: Sheet, opts: Omit<ExportOptions, 'format'>): Promise<void> {
+  const pages = await renderPrintPages(sheet, opts);
+  clearPrintPages();
+  const [pageW, pageH] = PAGE_DIMS_MM[opts.paper];
+  const holder = document.createElement('div');
+  holder.id = PRINT_HOLDER_ID;
+  const style = document.createElement('style');
+  // A hair under the paper height, so rounding never spills a blank page.
+  style.textContent = `@page { size: ${pageW}mm ${pageH}mm; margin: 0; } #${PRINT_HOLDER_ID} svg { width: ${pageW}mm; height: ${pageH - 0.6}mm; }`;
+  holder.appendChild(style);
+  for (const svg of pages) {
+    svg.removeAttribute('width');
+    svg.removeAttribute('height');
+    svg.setAttribute('preserveAspectRatio', 'xMidYMin meet');
+    const page = document.createElement('div');
+    page.className = 'print-page';
+    page.appendChild(svg);
+    holder.appendChild(page);
+  }
+  document.body.appendChild(holder);
+  await new Promise(resolve => requestAnimationFrame(() => resolve(null)));
+  window.print();
+}
+
+export function clearPrintPages(): void {
+  document.getElementById(PRINT_HOLDER_ID)?.remove();
+}
+

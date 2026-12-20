@@ -27,7 +27,9 @@
     "wrangler": "^4.92.0"
   },
   "dependencies": {
+    "@breezystack/lamejs": "1.2.7",
     "@lucide/svelte": "^1.16.0",
+    "@vexflow-fonts/bravura": "1.0.2",
     "jspdf": "^4.2.1",
     "opensheetmusicdisplay": "^1.9.9",
     "pdfjs-dist": "^6.1.200",

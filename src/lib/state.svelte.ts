@@ -6,13 +6,14 @@
  * (debounced) and performs side effects (notices, auditioning pitches).
  * Sheets, cursor and palette are immutable values: replace them, never mutate.
  */
+import type { PartNameStyle } from '$lib/musicxml';
 import {
-  type Sheet, type Measure, type Clef, type ChoirVoice,
+  type Sheet, type Measure, type Clef, type ChoirVoice, type SharedLyrics,
   createNewSheet, createEmptyStaff, genId, choirVoiceClef, CHOIR_VOICES, measureCapacity,
 } from '$lib/music';
 import {
   cloneMeasureContent, deleteMeasure, equalizeMeasureCounts, groupOf, insertMeasure, locateNote, measureCount,
-  mergeStavesAsVoices, neighborGroup, pasteMeasures, pushReflow, reflowMeasuresForTimeSignature, replaceStaffVoices, setLyric, splitStaffVoices, transposeSheet,
+  choirOnTwoStaves, mergeStavesAsVoices, neighborGroup, pasteMeasures, pushReflow, reflowMeasuresForTimeSignature, replaceStaffVoices, setLyric, splitStaffVoices, transposeSheet,
   voiceNotes, type StaffVoiceUpdate,
 } from '$lib/editor';
 import {
@@ -98,6 +99,11 @@ export class AppState {
   traceOpen = $state(false);
   scoreSettingsOpen = $state(false);
   scoreZoom = $state(readZoomPref());
+  /** Voice names before the staves, on screen and in print. Phones start with letters. */
+  partNames = $state<PartNameStyle>(readPref('hangvilla-part-names', ['full', 'letters', 'none'] as const,
+    typeof window !== 'undefined' && window.innerWidth < 640 ? 'letters' : 'full'));
+  /** The note keys at the bottom; hidden gives the score more room. */
+  pianoVisible = $state(readPref('hangvilla-piano', ['shown', 'hidden'] as const, 'shown') === 'shown');
   /** Little staves on the input keys showing where each pitch is written. */
   keyHints = $state(readPref('hangvilla-key-hints', ['on', 'off'] as const, 'on') === 'on');
   notice = $state<Notice | null>(null);
@@ -455,6 +461,26 @@ export class AppState {
     if (typeof this.playbackFocus === 'object' && this.playbackFocus.staffId === next.id) this.playbackFocus = { staffId };
   }
 
+  /** Soprano + Alto on one staff, Tenor + Bass on another (see choirOnTwoStaves). */
+  choirOnTwoStaves(): void {
+    const changed = this.edit(sheet => choirOnTwoStaves(sheet));
+    if (!changed) {
+      this.notify('Needs four staves: Soprano, Alto, Tenor, Bass, one part each', 'warn');
+      return;
+    }
+    this.moveCursor({ staffId: this.currentSheet.staves[0].id, selectedNoteId: null, voice: 1 });
+    this.playbackFocus = 'all';
+  }
+
+  /** Print the words once for everyone (between the staves, or also at the bottom), or per part. */
+  setSharedLyrics(value: SharedLyrics | null): void {
+    this.edit(sheet => {
+      if ((sheet.sharedLyrics ?? null) === value) return null;
+      const { sharedLyrics: _previous, ...rest } = sheet;
+      return value ? { ...rest, sharedLyrics: value } : rest;
+    });
+  }
+
   splitVoices(staffId: string): void {
     const changed = this.edit(sheet => splitStaffVoices(sheet, staffId)?.sheet ?? null);
     if (changed) this.moveCursor({ selectedNoteId: null, lastInputNoteId: null, voice: 1 });
@@ -593,6 +619,16 @@ export class AppState {
     const value = Math.max(SCORE_ZOOM_MIN, Math.min(SCORE_ZOOM_MAX, Math.round(zoom * 20) / 20));
     this.scoreZoom = value;
     writePref('hangvilla-zoom', String(value));
+  }
+
+  setPartNames(style: PartNameStyle): void {
+    this.partNames = style;
+    writePref('hangvilla-part-names', style);
+  }
+
+  setPianoVisible(visible: boolean): void {
+    this.pianoVisible = visible;
+    writePref('hangvilla-piano', visible ? 'shown' : 'hidden');
   }
 
   setKeyHints(on: boolean): void {

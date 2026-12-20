@@ -1,11 +1,12 @@
 <script lang="ts">
+  import type { PartNameStyle } from '$lib/musicxml';
   import { app } from '$lib/state.svelte';
   import {
     CHOIR_VOICES, CHOIR_VOICE_LABELS, CLEF_LABELS, KEY_SIGNATURES, TIME_SIGNATURES, staffLabel,
     type ChoirVoice, type Clef,
   } from '$lib/music';
   import { measureCount } from '$lib/editor';
-  import { pickupBeats } from '$lib/music';
+  import { pickupBeats, type SharedLyrics } from '$lib/music';
 
   /** Upbeat lengths that fit a bar: 1 … (n−1) of the time signature's beat unit. */
   function pickupOptions(ts: [number, number]): Array<{ beats: number; label: string }> {
@@ -26,6 +27,8 @@
   import Plus from '@lucide/svelte/icons/plus';
 
   const sheet = $derived(app.currentSheet);
+  const canUseTwoStaves = $derived(sheet.staves.map(staff => staffHasVoice2(staff) ? null : staff.choirVoice).join() === 'soprano,alto,tenor,bass');
+  const LYRIC_PLACES: Array<[SharedLyrics | null, string]> = [[null, 'Under every part'], ['between', 'Once, between'], ['between-and-below', 'Between and bottom']];
   const CLEFS: Clef[] = ['treble', 'treble8', 'bass'];
   let dialogEl = $state<HTMLDialogElement | null>(null);
 
@@ -175,7 +178,21 @@
             </li>
           {/each}
         </ul>
-        <button class="btn" onclick={() => app.addStaff()}><Plus size={15} /> Add staff</button>
+        <div class="row-actions">
+          <button class="btn" onclick={() => app.addStaff()}><Plus size={15} /> Add staff</button>
+          {#if canUseTwoStaves}
+            <button class="btn" onclick={() => app.choirOnTwoStaves()} title="Soprano + Alto on the top staff, Tenor + Bass on the bottom one"><Merge size={15} /> Choir on two staves</button>
+          {/if}
+        </div>
+        <div class="field full lyric-place">
+          <span>Lyrics</span>
+          <div class="choice" role="group" aria-label="Where the lyrics are printed">
+            {#each LYRIC_PLACES as [value, label] (label)}
+              <button class:on={(sheet.sharedLyrics ?? null) === value} aria-pressed={(sheet.sharedLyrics ?? null) === value} onclick={() => app.setSharedLyrics(value)}>{label}</button>
+            {/each}
+          </div>
+          <span class="muted small">When every part sings the same words, print them once: under the top staff, which with two staves is between them, or there and under the bottom staff too.</span>
+        </div>
       </section>
 
       <section>
@@ -184,12 +201,62 @@
           <span>Score size {Math.round(app.scoreZoom * 100)}%</span>
           <input type="range" min="0.5" max="2" step="0.05" value={app.scoreZoom} oninput={(event) => app.setScoreZoom(Number((event.currentTarget as HTMLInputElement).value))} />
         </label>
+        <div class="field full">
+          <span>Voice names before the staves (screen and print)</span>
+          <div class="choice" role="group" aria-label="Voice names">
+            {#each [['full', 'Soprano, Alto…'], ['letters', 'S, A, T, B'], ['none', 'None']] as [value, label] (value)}
+              <button class:on={app.partNames === value} aria-pressed={app.partNames === value} onclick={() => app.setPartNames(value as PartNameStyle)}>{label}</button>
+            {/each}
+          </div>
+        </div>
+        <label class="check">
+          <input type="checkbox" checked={app.pianoVisible} onchange={(event) => app.setPianoVisible(event.currentTarget.checked)} />
+          <span>Show the note keys at the bottom</span>
+        </label>
       </section>
     </div>
   </div>
 </dialog>
 
 <style>
+  .choice {
+    display: flex;
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--surface-2);
+  }
+
+  .choice button {
+    flex: 1;
+    min-height: 34px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ink-3);
+    font: 600 12px Inter, sans-serif;
+  }
+
+  .choice button.on {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 1px 4px rgb(18 24 29 / 0.1);
+  }
+
+  .lyric-place {
+    margin-top: 12px;
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+
   .sheet-dialog {
     width: min(560px, 100vw);
     max-width: 100vw;

@@ -1,11 +1,21 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { app } from '$lib/state.svelte';
-  import type { ExportFormat, PaperSize } from '$lib/export';
+  import { PRINT_SCALE_DEFAULT, PRINT_SCALE_MAX, PRINT_SCALE_MIN, clearPrintPages, exportSheet, printSheet, renderPrintPages, svgObjectUrl, type ExportFormat, type PaperSize } from '$lib/export';
+  import { renderPiano } from '$lib/audio';
+  import Printer from '@lucide/svelte/icons/printer';
+  import Minus from '@lucide/svelte/icons/minus';
+  import Plus from '@lucide/svelte/icons/plus';
   import X from '@lucide/svelte/icons/x';
   import FileDown from '@lucide/svelte/icons/file-down';
   import FileImage from '@lucide/svelte/icons/file-image';
   import FileCode from '@lucide/svelte/icons/file-code';
   import Music from '@lucide/svelte/icons/music';
+  import Headphones from '@lucide/svelte/icons/headphones';
+  import Share2 from '@lucide/svelte/icons/share-2';
+  import Download from '@lucide/svelte/icons/download';
+  import { audioMixes, exportAudio, type AudioFile } from '$lib/audio-export';
+  import type { OthersLevel } from '$lib/parts';
 
   interface Props {
     open: boolean;
@@ -15,19 +25,145 @@
   let { open, onClose }: Props = $props();
 
   const sheet = $derived(app.currentSheet);
-  let format = $state<ExportFormat>('pdf');
+  let format = $state<ExportFormat | 'audio'>('pdf');
   let paper = $state<PaperSize>('a4');
   let title = $state('');
   let composer = $state('');
   let busy = $state(false);
+  // Print size: remembered between visits.
+  let scale = $state(readScale());
+  let previews = $state<string[]>([]);
+  let previewing = $state(false);
+
+  function readScale(): number {
+    const value = Number(typeof localStorage !== 'undefined' ? localStorage.getItem('hangvilla-print-size') : NaN);
+    return Number.isFinite(value) && value >= PRINT_SCALE_MIN && value <= PRINT_SCALE_MAX ? value : PRINT_SCALE_DEFAULT;
+  }
+
+  function setScale(value: number) {
+    scale = Math.max(PRINT_SCALE_MIN, Math.min(PRINT_SCALE_MAX, Math.round(value * 20) / 20));
+    try { localStorage.setItem('hangvilla-print-size', String(scale)); } catch { /* private mode */ }
+  }
+
+  // Live preview of the printed pages: redrawn (shortly after the last change) when the size, paper or title change.
+  let previewVersion = 0;
+  $effect(() => {
+    if (!open || !sheet || format !== 'pdf') return;
+    const options = { paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames };
+    const version = ++previewVersion;
+    previewing = true;
+    const timer = setTimeout(async () => {
+      try {
+        const pages = await renderPrintPages(sheet, options);
+        if (version !== previewVersion) return;
+        previews.forEach(url => URL.revokeObjectURL(url));
+        previews = pages.map(svgObjectUrl);
+      } catch {
+        // The preview is a convenience; the export itself reports errors.
+      } finally {
+        if (version === previewVersion) previewing = false;
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    if (open) return;
+    clearPrintPages();
+    untrack(() => {
+      previews.forEach(url => URL.revokeObjectURL(url));
+      previews = [];
+    });
+  });
+
+  async function handlePrint() {
+    if (!sheet) return;
+    busy = true;
+    error = null;
+    try {
+      await printSheet(sheet, { paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames });
+    } catch (e) {
+      error = (e as Error).message ?? 'Printing failed';
+    } finally {
+      busy = false;
+    }
+  }
   let error = $state<string | null>(null);
+  // Audio: which files, how loud the other voices are, what was made.
+  const mixes = $derived(sheet ? audioMixes(sheet) : []);
+  let chosenMixes = $state<string[]>([]);
+  let others = $state<Extract<OthersLevel, 'soft' | 'mute'>>('soft');
+  let progress = $state('');
+  let audioFiles = $state<AudioFile[]>([]);
+  const canShare = $derived(typeof navigator !== 'undefined' && typeof navigator.canShare === 'function');
 
   $effect(() => {
     if (open && sheet) {
       title = sheet.title;
       error = null;
+      audioFiles = [];
+      chosenMixes = audioMixes(sheet).map(mix => mix.key);
     }
   });
+
+  function toggleMix(key: string) {
+    chosenMixes = chosenMixes.includes(key) ? chosenMixes.filter(other => other !== key) : [...chosenMixes, key];
+    audioFiles = [];
+  }
+
+  async function makeAudio() {
+    if (!sheet || !chosenMixes.length) return;
+    busy = true;
+    error = null;
+    audioFiles = [];
+    try {
+      const baseName = (title.trim() || sheet.title).replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '-').toLowerCase() || 'sheet';
+      audioFiles = await exportAudio(sheet, {
+        mixes: chosenMixes,
+        others,
+        baseName,
+        render: (events, seconds) => renderPiano(events, seconds),
+        onProgress: text => { progress = text; },
+      });
+    } catch (e) {
+      error = (e as Error).message || 'Could not make the audio (are the piano sounds loaded?)';
+    } finally {
+      busy = false;
+      progress = '';
+    }
+  }
+
+  function asFiles(list: AudioFile[]): File[] {
+    return list.map(file => new File([file.blob], file.name, { type: 'audio/mpeg' }));
+  }
+
+  async function shareAudio() {
+    const files = asFiles(audioFiles);
+    if (!navigator.canShare?.({ files })) {
+      error = 'This browser cannot share files; use Download.';
+      return;
+    }
+    try {
+      await navigator.share({ files, title: title.trim() || sheet?.title });
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') error = (e as Error).message;
+    }
+  }
+
+  function downloadAudio(file: AudioFile) {
+    const url = URL.createObjectURL(file.blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = file.name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function sizeText(bytes: number): string {
+    return bytes > 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.round(bytes / 1e3)} kB`;
+  }
 
   $effect(() => {
     if (!open) return;
@@ -38,11 +174,11 @@
 
   async function handleExport() {
     if (!sheet) return;
+    if (format === 'audio') return makeAudio();
     busy = true;
     error = null;
     try {
-      const { exportSheet } = await import('$lib/export');
-      await exportSheet(sheet, { format, paper, title: title.trim() || sheet.title, composer: composer.trim() || undefined });
+      await exportSheet(sheet, { format, paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames });
       onClose();
     } catch (e) {
       error = (e as Error).message ?? 'Export failed';
@@ -88,6 +224,7 @@
       </label>
 
       <!-- Composer -->
+      {#if format !== 'audio'}
       <label class="flex flex-col gap-1.5">
         <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Composer (optional)</span>
         <input
@@ -96,17 +233,19 @@
           placeholder="e.g. arr. by ..."
         />
       </label>
+      {/if}
 
       <!-- Format -->
       <div class="flex flex-col gap-1.5">
         <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Format</span>
-        <div class="grid grid-cols-5 gap-2">
+        <div class="grid grid-cols-3 gap-2">
           {#each [
             { v: 'pdf' as const, label: 'PDF', Icon: FileDown },
             { v: 'png' as const, label: 'PNG', Icon: FileImage },
             { v: 'svg' as const, label: 'SVG', Icon: FileCode },
             { v: 'midi' as const, label: 'MIDI', Icon: Music },
             { v: 'musicxml' as const, label: 'XML', Icon: FileCode },
+            { v: 'audio' as const, label: 'Audio', Icon: Headphones },
           ] as opt}
             {@const active = format === opt.v}
             <button
@@ -141,19 +280,88 @@
         </div>
       {/if}
 
+      {#if format === 'pdf' || format === 'png' || format === 'svg'}
+        <div class="flex flex-col gap-1.5">
+          <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Size of notes and lyrics</span>
+          <div class="flex items-center gap-2">
+            <button class="grid h-9 w-9 place-items-center rounded-lg border border-[var(--line)] text-[var(--ink-2)] hover:bg-[var(--surface-2)] disabled:opacity-40" onclick={() => setScale(scale - 0.05)} disabled={scale <= PRINT_SCALE_MIN} aria-label="Smaller"><Minus size={15} strokeWidth={1.8} /></button>
+            <input class="flex-1 accent-[var(--accent)]" type="range" min={PRINT_SCALE_MIN} max={PRINT_SCALE_MAX} step="0.05" value={scale} oninput={event => setScale(Number(event.currentTarget.value))} aria-label="Size of notes and lyrics" />
+            <button class="grid h-9 w-9 place-items-center rounded-lg border border-[var(--line)] text-[var(--ink-2)] hover:bg-[var(--surface-2)] disabled:opacity-40" onclick={() => setScale(scale + 0.05)} disabled={scale >= PRINT_SCALE_MAX} aria-label="Larger"><Plus size={15} strokeWidth={1.8} /></button>
+            <span class="w-11 text-right text-[12px] font-semibold tabular-nums text-[var(--ink-2)]">{Math.round(scale * 100)}%</span>
+          </div>
+          {#if format === 'pdf'}
+            <div class="flex items-start gap-2 overflow-x-auto rounded-lg bg-[var(--surface-2)] p-2" class:opacity-60={previewing}>
+              {#each previews as url, index (url)}
+                <img src={url} alt="Page {index + 1}" class="h-[150px] w-auto flex-none rounded-sm bg-white shadow-[0_1px_4px_rgb(18_24_29/0.18)]" />
+              {:else}
+                <span class="h-[150px] text-[12px] text-[var(--ink-3)]">Laying out pages…</span>
+              {/each}
+            </div>
+            <span class="text-[11px] text-[var(--ink-3)]">{previews.length} {previews.length === 1 ? 'page' : 'pages'}. Bigger notes fit fewer bars on a line.</span>
+          {/if}
+        </div>
+      {/if}
+
+      {#if format === 'audio'}
+        <div class="flex flex-col gap-1.5">
+          <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Files (MP3)</span>
+          <div class="flex flex-wrap gap-1.5">
+            {#each mixes as mix (mix.key)}
+              {@const on = chosenMixes.includes(mix.key)}
+              <button
+                class="h-8 rounded-full border px-3 text-[12px] font-semibold transition-colors {on ? 'border-[var(--accent)] bg-[color:color-mix(in_oklch,_var(--accent)_12%,_var(--surface))] text-[var(--ink)]' : 'border-[var(--line)] text-[var(--ink-3)]'}"
+                onclick={() => toggleMix(mix.key)}
+                aria-pressed={on}
+              >{mix.label}</button>
+            {/each}
+          </div>
+          <span class="text-[11px] text-[var(--ink-3)]">One file per choice: in a voice's file that voice is loud. At the score's tempo ({sheet?.tempo} bpm).</span>
+        </div>
+        <div class="flex flex-col gap-1.5">
+          <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Other voices in a voice's file</span>
+          <div class="inline-flex h-9 items-center gap-0.5 rounded-lg border border-[var(--line)] bg-[color:color-mix(in_oklch,_var(--surface-2)_60%,_transparent)] p-[3px]">
+            <button class="h-full flex-1 rounded-md text-[12px] font-semibold transition-colors {others === 'soft' ? 'bg-[var(--surface)] text-[var(--ink-2)] shadow-[0_1px_4px_rgb(18_24_29/0.10)]' : 'text-[var(--ink-3)] hover:text-[var(--ink-2)]'}" onclick={() => { others = 'soft'; audioFiles = []; }}>Soft</button>
+            <button class="h-full flex-1 rounded-md text-[12px] font-semibold transition-colors {others === 'mute' ? 'bg-[var(--surface)] text-[var(--ink-2)] shadow-[0_1px_4px_rgb(18_24_29/0.10)]' : 'text-[var(--ink-3)] hover:text-[var(--ink-2)]'}" onclick={() => { others = 'mute'; audioFiles = []; }}>Silent</button>
+          </div>
+        </div>
+        {#if busy && progress}
+          <p class="text-[12px] text-[var(--ink-3)]">{progress}</p>
+        {/if}
+        {#if audioFiles.length}
+          <ul class="flex flex-col gap-1">
+            {#each audioFiles as file (file.key)}
+              <li class="flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] px-3 py-1.5 text-[12px] text-[var(--ink-2)]">
+                <span class="truncate">{file.name} <span class="text-[var(--ink-3)]">· {sizeText(file.blob.size)}</span></span>
+                <button class="grid h-7 w-7 place-items-center rounded-md hover:bg-[var(--surface-2)]" onclick={() => downloadAudio(file)} aria-label="Download {file.name}"><Download size={15} strokeWidth={1.8} /></button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {/if}
+
       {#if error}
         <p class="text-[12px] text-[var(--accent)]">{error}</p>
       {/if}
 
       <div class="flex items-center justify-end gap-2 pt-2">
         <button class="btn btn-ghost" onclick={onClose} disabled={busy}>Cancel</button>
+        {#if format === 'pdf'}
+          <button class="btn" onclick={handlePrint} disabled={busy}><Printer size={14} strokeWidth={1.8} />Print</button>
+        {/if}
+        {#if format === 'audio' && audioFiles.length}
+          {#if canShare}
+            <button class="btn" onclick={shareAudio}><Share2 size={14} strokeWidth={1.8} />Share</button>
+          {/if}
+          <button class="btn" onclick={() => audioFiles.forEach(downloadAudio)}><Download size={14} strokeWidth={1.8} />Download all</button>
+        {:else}
         <button
           class="inline-flex items-center justify-center gap-2 h-9 px-4 rounded-lg border border-[color:color-mix(in_oklch,_var(--accent)_70%,_black)] bg-[var(--accent)] text-[var(--key-white)] text-[13px] font-semibold transition-opacity hover:opacity-92 disabled:opacity-50"
           onclick={handleExport}
-          disabled={busy}
+          disabled={busy || (format === 'audio' && !chosenMixes.length)}
         >
-          {busy ? 'Exporting…' : 'Download'}
+          {busy ? 'Exporting…' : format === 'audio' ? 'Make audio' : format === 'pdf' ? 'Download PDF' : 'Download'}
         </button>
+        {/if}
       </div>
     </div>
   </div>

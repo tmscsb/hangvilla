@@ -23,12 +23,16 @@
   import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
   import Download from '@lucide/svelte/icons/download';
   import Keyboard from '@lucide/svelte/icons/keyboard';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import EllipsisVertical from '@lucide/svelte/icons/ellipsis-vertical';
   import Plus from '@lucide/svelte/icons/plus';
   import Music from '@lucide/svelte/icons/music';
   import X from '@lucide/svelte/icons/x';
   import ZoomIn from '@lucide/svelte/icons/zoom-in';
   import ZoomOut from '@lucide/svelte/icons/zoom-out';
+  import { stopPlayback } from '$lib/playback';
+  import { untrack } from 'svelte';
 
   const urlSheet = typeof window !== 'undefined' ? sheetFromLink(window.location.href) : null;
 
@@ -47,6 +51,15 @@
   const keyLabel = $derived(KEY_SIGNATURES.find(key => key.value === sheet.keySignature)?.label.split(' — ')[0] ?? 'C');
   const metaLine = $derived(`${sheet.timeSignature[0]}/${sheet.timeSignature[1]} · ${keyLabel} major · ${sheet.tempo} bpm · ${measureCount(sheet)} bars`);
 
+  // Switching to another sheet stops the playback of the one before.
+  let playedSheetId = app.currentSheetId;
+  $effect(() => {
+    const id = app.currentSheetId;
+    if (id === playedSheetId) return;
+    playedSheetId = id;
+    if (untrack(() => app.isPlaying)) stopPlayback();
+  });
+
   $effect(() => {
     if (!helpDialog) return;
     if (helpOpen && !helpDialog.open) helpDialog.showModal();
@@ -64,6 +77,12 @@
   }
 
   function onKeydown(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'p') {
+      // The browser would print the whole app; the Export dialog prints the score pages.
+      event.preventDefault();
+      exportOpen = true;
+      return;
+    }
     if (app.importOpen) return; // the dialog handles its own keys
     if (helpOpen || exportOpen || app.scoreSettingsOpen || app.sidebarOpen) {
       if (event.key === 'Escape') { closeOverlays(); event.preventDefault(); }
@@ -174,10 +193,15 @@
   </main>
 
   <footer class="editor-dock">
+    {#if !app.lyricEditing}
+      <button class="keys-toggle" onclick={() => app.setPianoVisible(!app.pianoVisible)} aria-pressed={app.pianoVisible} title={app.pianoVisible ? 'Hide the note keys' : 'Show the note keys'}>
+        {#if app.pianoVisible}<ChevronDown size={14} /> Hide keys{:else}<ChevronUp size={14} /> Keys{/if}
+      </button>
+    {/if}
     <EditorPalette compact={phone} />
     {#if app.lyricEditing}
       <LyricsBar />
-    {:else}
+    {:else if app.pianoVisible}
       <EntryPanel {phone} />
     {/if}
   </footer>
@@ -417,6 +441,28 @@
     background: var(--surface);
   }
 
+  .keys-toggle {
+    position: absolute;
+    right: 12px;
+    bottom: 100%;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-bottom: 0;
+    border-radius: 8px 8px 0 0;
+    background: color-mix(in oklch, var(--surface) 85%, var(--bg));
+    color: var(--ink-3);
+    font: 600 11px Inter, sans-serif;
+  }
+
+  .keys-toggle:hover {
+    color: var(--ink);
+  }
+
   .practice {
     border-bottom: 1px solid var(--line);
     background: color-mix(in oklch, var(--surface) 70%, var(--bg));
@@ -472,6 +518,7 @@
   }
 
   .editor-dock {
+    position: relative;
     min-width: 0;
     padding-bottom: env(safe-area-inset-bottom);
     border-top: 1px solid var(--line);

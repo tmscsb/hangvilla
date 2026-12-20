@@ -55,7 +55,21 @@ export interface Sheet {
    * full bar: the first bar is a normal one.
    */
   pickup?: number;
+  /**
+   * Every part sings the same words: print them once, under the top staff (between the
+   * staves), or there and under the bottom staff too. Absent: each part has its own.
+   */
+  sharedLyrics?: SharedLyrics;
   staves: Staff[];
+}
+
+export type SharedLyrics = 'between' | 'between-and-below';
+
+/** Whether a staff voice prints its lyrics (see Sheet.sharedLyrics). */
+export function lyricsShown(sheet: Pick<Sheet, 'sharedLyrics' | 'staves'>, staffIndex: number, voice: 1 | 2): boolean {
+  if (!sheet.sharedLyrics) return true;
+  if (voice !== 1) return false;
+  return staffIndex === 0 || (sheet.sharedLyrics === 'between-and-below' && staffIndex === sheet.staves.length - 1);
 }
 
 export const BEAT_EPS = 1e-6;

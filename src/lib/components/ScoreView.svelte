@@ -49,6 +49,7 @@
     musicSignature;
     zoom;
     width;
+    app.partNames;
     if (!hostEl || width <= 0) return;
     scheduleRender();
   });
@@ -80,7 +81,7 @@
     try {
       display ??= await createScoreDisplay(hostEl, 'screen');
       const drawnSheet = sheet;
-      const groups = await display.draw(drawnSheet, { includeTempoMarking: false, shortNames: isNarrow, zoom });
+      const groups = await display.draw(drawnSheet, { includeTempoMarking: false, partNames: app.partNames, zoom });
       const svg = hostEl.querySelector('svg');
       svg?.setAttribute('aria-label', `Score: ${drawnSheet.title}`);
       svg?.setAttribute('role', 'img');

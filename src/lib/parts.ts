@@ -102,6 +102,11 @@ export function partIsFocused(sheet: Pick<Sheet, 'staves'>, focus: PlaybackFocus
 /** Playback gain for a staff voice under a focus. */
 export function partGain(sheet: Pick<Sheet, 'staves'>, focus: PlaybackFocus, others: OthersLevel, staffId: string, voice: Voice): number {
   if (partIsFocused(sheet, focus, staffId, voice)) return 1;
+  return othersGain(others);
+}
+
+/** Playback gain of the voices not being practised. */
+export function othersGain(others: OthersLevel): number {
   return others === 'mute' ? 0 : others === 'soft' ? 0.32 : 0.9;
 }
 

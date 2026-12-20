@@ -1,8 +1,8 @@
 import { app } from '$lib/state.svelte';
 import { audioNow, ensureAudioReady, playClickAt, playMidiAt, stopAllMidi } from '$lib/audio';
 import { partGain } from '$lib/parts';
-import { getMeasureCapacity, type Sheet } from '$lib/music';
-import { buildPlaybackTimeline, type PlaybackTimeline } from '$lib/playback-timeline';
+import { type Sheet } from '$lib/music';
+import { buildPlaybackTimeline, gate, velocity, type PlaybackTimeline } from '$lib/playback-timeline';
 
 /**
  * Sounds are booked on the audio clock this far ahead. A phone busy repainting
@@ -161,15 +161,3 @@ export function stopPlayback(): void {
 
 /** Re-export for tests and tools. */
 export type { PlaybackTimeline };
-
-function gate(durationSec: number): number {
-  if (durationSec <= 0.08) return durationSec * 0.9;
-  return Math.max(0.03, durationSec - Math.min(0.035, durationSec * 0.08));
-}
-
-function velocity(beat: number, timeSignature: [number, number]): number {
-  const capacity = getMeasureCapacity(timeSignature);
-  const inMeasure = ((beat % capacity) + capacity) % capacity;
-  if (inMeasure < 0.001) return 0.84;
-  return Math.abs(inMeasure - Math.round(inMeasure)) < 0.001 ? 0.76 : 0.68;
-}

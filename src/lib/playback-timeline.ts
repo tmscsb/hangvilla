@@ -184,3 +184,34 @@ function buildTieChains(sheet: Sheet, measures: Measure[], voice: Voice): Map<st
 function round(value: number): number {
   return Math.round(value * 1e6) / 1e6;
 }
+
+/** How long a note sounds: a little shorter than written, so repeated notes are heard. */
+export function gate(durationSec: number): number {
+  if (durationSec <= 0.08) return durationSec * 0.9;
+  return Math.max(0.03, durationSec - Math.min(0.035, durationSec * 0.08));
+}
+
+/** Accent: the first beat of a bar loudest, other beats a little, offbeats least. */
+export function velocity(beat: number, timeSignature: [number, number]): number {
+  const capacity = getMeasureCapacity(timeSignature);
+  const inMeasure = ((beat % capacity) + capacity) % capacity;
+  if (inMeasure < 0.001) return 0.84;
+  return Math.abs(inMeasure - Math.round(inMeasure)) < 0.001 ? 0.76 : 0.68;
+}
+
+/** A timeline's notes as sounds in seconds (as live playback plays them), with their part. */
+export function timelineSounds(
+  timeline: PlaybackTimeline,
+  timeSignature: [number, number],
+  secPerBeat: number,
+): Array<{ staffId: string; voice: Voice; midi: number; time: number; duration: number; velocity: number }> {
+  return timeline.notes.map(note => ({
+    staffId: note.staffId,
+    voice: note.voice,
+    midi: note.midi,
+    time: note.beat * secPerBeat,
+    duration: gate(note.beats * secPerBeat),
+    velocity: velocity(note.beat + timeline.barOffset, timeSignature),
+  }));
+}
+

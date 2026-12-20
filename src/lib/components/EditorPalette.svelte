@@ -76,9 +76,9 @@
     <button class="tool" class:on={!!focusNote?.tie} onclick={() => app.run({ kind: 'tie' })} disabled={!hasFocusPitch} title="Tie (+)" aria-label="Tie">
       <NoteIcon kind="tie" />
     </button>
-    <button class="tool text" class:on={focusNote?.accidental === '#'} onclick={() => { app.run({ kind: 'accidental', accidental: '#' }); }} disabled={!hasFocusPitch} title="Sharp (#)" aria-label="Sharp">♯</button>
-    <button class="tool text" class:on={focusNote?.accidental === 'b'} onclick={() => { app.run({ kind: 'accidental', accidental: 'b' }); }} disabled={!hasFocusPitch} title="Flat (-)" aria-label="Flat">♭</button>
-    <button class="tool text" class:on={focusNote?.accidental === 'n'} onclick={() => { app.run({ kind: 'accidental', accidental: 'n' }); }} disabled={!hasFocusPitch} title="Natural (=)" aria-label="Natural">♮</button>
+    <button class="tool" class:on={focusNote?.accidental === '#'} onclick={() => { app.run({ kind: 'accidental', accidental: '#' }); }} disabled={!hasFocusPitch} title="Sharp (#)" aria-label="Sharp"><NoteIcon kind="sharp" /></button>
+    <button class="tool" class:on={focusNote?.accidental === 'b'} onclick={() => { app.run({ kind: 'accidental', accidental: 'b' }); }} disabled={!hasFocusPitch} title="Flat (-)" aria-label="Flat"><NoteIcon kind="flat" /></button>
+    <button class="tool" class:on={focusNote?.accidental === 'n'} onclick={() => { app.run({ kind: 'accidental', accidental: 'n' }); }} disabled={!hasFocusPitch} title="Natural (=)" aria-label="Natural"><NoteIcon kind="natural" /></button>
   </div>
 
   <div class="group">
@@ -177,12 +177,6 @@
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
-  }
-
-  .tool.text {
-    font-size: 19px;
-    font-weight: 500;
-    font-family: Georgia, 'Times New Roman', serif;
   }
 
   .tool:hover:not(:disabled) {
