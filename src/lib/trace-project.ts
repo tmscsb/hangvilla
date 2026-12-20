@@ -3,6 +3,7 @@ import {
   durationToBeats,
   genId,
   getMeasureCapacity,
+  packIntoMeasures,
   staffStepToNote,
   type Accidental,
   type ChoirVoice,
@@ -345,9 +346,6 @@ export function rowMarksToMeasures(
     }
   }
 
-  const measures: Measure[] = [{ id: genId(), notes: [] }];
-  let used = 0;
-
   const toNote = (mark: TraceMark, chord: boolean): Note => {
     const pitch = markPitch(row, mark);
     return {
@@ -362,21 +360,14 @@ export function rowMarksToMeasures(
     };
   };
 
-  for (const group of groups) {
-    const beats = durationToBeats(group.root.duration, group.root.dotted);
-    if (used > 0 && used + beats > capacity + 0.001) {
-      measures.push({ id: genId(), notes: [] });
-      used = 0;
-    }
-    const notes = measures[measures.length - 1].notes;
-    notes.push(toNote(group.root, false));
-    for (const stacked of group.stacked) {
-      notes.push(toNote({ ...stacked, duration: group.root.duration, dotted: group.root.dotted }, true));
-    }
-    used += beats;
-  }
-
-  return measures;
+  return packIntoMeasures(groups, group => durationToBeats(group.root.duration, group.root.dotted), capacity)
+    .map(measureGroups => ({
+      id: genId(),
+      notes: measureGroups.flatMap(group => [
+        toNote(group.root, false),
+        ...group.stacked.map(stacked => toNote({ ...stacked, duration: group.root.duration, dotted: group.root.dotted }, true)),
+      ]),
+    }));
 }
 
 export function sortedTraceRows(project: TraceProject): TraceRow[] {

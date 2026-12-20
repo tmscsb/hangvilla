@@ -6,7 +6,6 @@
     CHOIR_VOICE_LABELS,
     CLEF_LABELS,
     choirVoiceClef,
-    genId,
     noteToMidiInKey,
     accidentalSymbol,
     type Accidental,
@@ -18,17 +17,11 @@
   import { partForRole, staffParts, staffPartsLabel } from '$lib/parts';
   import { importSourceFile, rotatePageBlob } from '$lib/source-import';
   import {
-    MAX_STAFF_STEP,
     MIDDLE_LINE_STEP,
-    MIN_STAFF_STEP,
-    createTraceProject,
     ledgerSteps,
     markPitch,
     markPoint,
-    moveRow,
-    normalizeTraceRow,
     pickRowAtPoint,
-    resizeRowWithHandle,
     rowFromDrag,
     rowHandlePoints,
     rowLineY,
@@ -36,21 +29,13 @@
     rowStepY,
     snapPointToRow,
     sortedTraceRows,
-    syncRowMarks,
-    traceProjectToStaffUpdates,
     type PagePoint,
     type RowHandle,
     type TraceMark,
-    type TraceProject,
     type TraceRow,
   } from '$lib/trace-project';
-  import {
-    loadTraceAsset,
-    loadTraceProject,
-    replaceTraceAsset,
-    replaceTraceProject,
-    saveTraceProject,
-  } from '$lib/trace-storage';
+  import { createTraceSession } from '$lib/trace-session';
+  import { indexedDbTraceStorage } from '$lib/trace-storage';
   import OsmdStaffRenderer from '$lib/components/OsmdStaffRenderer.svelte';
   import Camera from '@lucide/svelte/icons/camera';
   import Check from '@lucide/svelte/icons/check';
@@ -80,9 +65,9 @@
   type Gesture =
     | { kind: 'pan'; pointerId: number; startX: number; startY: number; scrollLeft: number; scrollTop: number; moved: boolean; tapRowId: string | null }
     | { kind: 'draw-row'; pointerId: number; start: PagePoint; current: PagePoint }
-    | { kind: 'move-row'; pointerId: number; rowId: string; start: PagePoint; original: TraceRow; before: TraceProject; moved: boolean }
-    | { kind: 'resize-row'; pointerId: number; rowId: string; handle: RowHandle; original: TraceRow; before: TraceProject }
-    | { kind: 'move-mark'; pointerId: number; markId: string; startX: number; startY: number; before: TraceProject; moved: boolean }
+    | { kind: 'move-row'; pointerId: number; rowId: string; start: PagePoint; moved: boolean }
+    | { kind: 'resize-row'; pointerId: number; rowId: string; handle: RowHandle }
+    | { kind: 'move-mark'; pointerId: number; markId: string; startX: number; startY: number; moved: boolean }
     | { kind: 'place-note'; pointerId: number; rowId: string }
     | { kind: 'pinch'; startDistance: number; startZoom: number; anchor: PagePoint }
     | { kind: 'blocked' };
@@ -122,24 +107,37 @@
   const PHONE_QUERY = '(max-width: 899.98px), (max-height: 520px) and (pointer: coarse)';
   const COARSE_QUERY = '(pointer: coarse)';
 
-  // --- persistent project state -------------------------------------------------
-  let project = $state<TraceProject | null>(null);
+  // --- trace session (project, history, selection, palette, saving) --------------
+  const session = createTraceSession({
+    storage: indexedDbTraceStorage,
+    parts: {
+      clefFor: clefForVoice,
+      staffIdFor: voice => staffForVoice(voice)?.id ?? null,
+    },
+    onSaveError: text => { errorMessage = text; },
+  });
+  let traceState = $state.raw(session.state);
+  const unsubscribeSession = session.subscribe(next => { traceState = next; });
+
+  const project = $derived(traceState.project);
+  const selectedRowId = $derived(traceState.selectedRowId);
+  const selectedMarkId = $derived(traceState.selectedMarkId);
+  const lastPlacedId = $derived(traceState.lastPlacedId);
+  const selectedVoice = $derived(traceState.palette.voice);
+  const selectedDuration = $derived(traceState.palette.duration);
+  const selectedAccidental = $derived(traceState.palette.accidental);
+  const dotMode = $derived(traceState.palette.dot);
+  const restMode = $derived(traceState.palette.rest);
+  const chordMode = $derived(traceState.palette.chord);
+  const loading = $derived(traceState.loading);
+  const saveStatus = $derived(traceState.saveStatus);
+
+  // --- page images ----------------------------------------------------------------
   let pageUrls = $state<Record<string, string>>({});
   let pageIndex = $state(0);
-  let undoHistory = $state<TraceProject[]>([]);
-  let redoHistory = $state<TraceProject[]>([]);
 
   // --- editing state --------------------------------------------------------------
   let tool = $state<Tool>('hand');
-  let selectedRowId = $state<string | null>(null);
-  let selectedMarkId = $state<string | null>(null);
-  let lastPlacedId = $state<string | null>(null);
-  let selectedVoice = $state<ChoirVoice>('soprano');
-  let selectedDuration = $state<Duration>('4');
-  let selectedAccidental = $state<Accidental>('');
-  let dotMode = $state(false);
-  let restMode = $state(false);
-  let chordMode = $state(false);
 
   // --- view state -----------------------------------------------------------------
   let zoom = $state(0.5);
@@ -156,21 +154,14 @@
   let stageEl = $state<HTMLDivElement | null>(null);
 
   // --- status ---------------------------------------------------------------------
-  let loading = $state(false);
   let importing = $state(false);
   let rotating = $state(false);
-  let saveStatus = $state<'idle' | 'saving' | 'saved' | 'error'>('idle');
   let message = $state('');
   let errorMessage = $state('');
   let messageTimer: ReturnType<typeof setTimeout> | null = null;
 
   // --- non-reactive bookkeeping ---------------------------------------------------
   const pointers = new Map<number, { x: number; y: number }>();
-  let saveTimer: ReturnType<typeof setTimeout> | null = null;
-  let saveQueue: Promise<void> = Promise.resolve();
-  let dirtyRevision = 0;
-  let savedRevision = 0;
-  let loadGeneration = 0;
 
   // --- derived --------------------------------------------------------------------
   const currentPage = $derived(project?.pages[pageIndex] ?? null);
@@ -247,11 +238,6 @@
   );
 
   // --- helpers --------------------------------------------------------------------
-  function cloneProject(value: TraceProject): TraceProject {
-    // `$state` proxies cannot go through structuredClone; the data is JSON-safe.
-    return JSON.parse(JSON.stringify(value)) as TraceProject;
-  }
-
   function clamp(value: number, min: number, max: number): number {
     return Math.max(min, Math.min(max, value));
   }
@@ -310,68 +296,40 @@
     pageUrls = {};
   }
 
-  async function createPageUrls(value: TraceProject, generation: number): Promise<void> {
-    const urls: Record<string, string> = {};
-    try {
-      for (const page of value.pages) {
-        const blob = await loadTraceAsset(page.assetId);
-        if (!blob) throw new Error(`The saved image for page ${page.pageNumber} is missing`);
-        urls[page.id] = URL.createObjectURL(blob);
-      }
-      if (generation !== loadGeneration) {
-        for (const url of Object.values(urls)) URL.revokeObjectURL(url);
-        return;
-      }
-      clearPageUrls();
-      pageUrls = urls;
-    } catch (error) {
-      for (const url of Object.values(urls)) URL.revokeObjectURL(url);
-      throw error;
-    }
+  function setPageUrls(blobs: Record<string, Blob>): void {
+    clearPageUrls();
+    pageUrls = Object.fromEntries(Object.entries(blobs).map(([pageId, blob]) => [pageId, URL.createObjectURL(blob)]));
   }
 
-  function resetSelection(): void {
-    selectedRowId = null;
-    selectedMarkId = null;
-    lastPlacedId = null;
+  function resetPointerState(): void {
     gesture = null;
     ghost = null;
     pointers.clear();
   }
 
   async function hydrate(sheetId: string): Promise<void> {
-    const generation = ++loadGeneration;
-    loading = true;
     errorMessage = '';
     message = '';
     sheetOpen = false;
     menuOpen = false;
-    resetSelection();
-    try {
-      const stored = await loadTraceProject(sheetId);
-      if (generation !== loadGeneration) return;
-      project = stored;
-      pageIndex = 0;
-      undoHistory = [];
-      redoHistory = [];
-      fitMode = true;
-      if (stored) {
-        await createPageUrls(stored, generation);
-        const firstRow = sortedTraceRows(stored).find(row => row.pageId === stored.pages[0]?.id);
-        if (firstRow) selectRow(firstRow);
-        tool = 'hand';
-        showMessage('Reference restored from this browser');
-      } else {
-        untrack(clearPageUrls);
-      }
-    } catch (error) {
-      if (generation === loadGeneration) {
-        project = null;
-        errorMessage = error instanceof Error ? error.message : 'Could not open the saved reference';
-      }
-    } finally {
-      if (generation === loadGeneration) loading = false;
+    resetPointerState();
+    const result = await session.open(sheetId);
+    if (result.status === 'stale') return;
+    if (result.status === 'error') {
+      errorMessage = result.message;
+      return;
     }
+    pageIndex = 0;
+    fitMode = true;
+    if (result.status === 'empty') {
+      clearPageUrls();
+      return;
+    }
+    // Another sheet started opening before this continuation ran.
+    if (session.state.project !== result.project) return;
+    setPageUrls(result.pageBlobs);
+    tool = 'hand';
+    showMessage('Reference restored from this browser');
   }
 
   $effect(() => {
@@ -380,142 +338,43 @@
     if (open) untrack(() => { void hydrate(sheetId); });
   });
 
-  function scheduleSave(): void {
-    if (!project) return;
-    dirtyRevision += 1;
-    saveStatus = 'saving';
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => { void flushSave(); }, 320);
-  }
-
-  async function flushSave(): Promise<void> {
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-    }
-    if (!project) return;
-    const value = cloneProject(project);
-    const revision = dirtyRevision;
-    saveStatus = 'saving';
-    const task = saveQueue
-      .catch(() => undefined)
-      .then(() => saveTraceProject(value));
-    saveQueue = task;
-    try {
-      await task;
-      savedRevision = Math.max(savedRevision, revision);
-      saveStatus = savedRevision === dirtyRevision ? 'saved' : 'saving';
-    } catch (error) {
-      if (revision === dirtyRevision) {
-        saveStatus = 'error';
-        errorMessage = error instanceof Error ? error.message : 'Could not save the trace project';
-      }
-    }
-  }
-
   async function closeWorkspace(): Promise<void> {
     cancelGesture();
-    await flushSave();
+    await session.close();
     sheetOpen = false;
     menuOpen = false;
     app.closeTraceImage();
   }
 
   onDestroy(() => {
-    loadGeneration += 1;
+    unsubscribeSession();
+    session.dispose();
     clearPageUrls();
     if (messageTimer) clearTimeout(messageTimer);
-    if (saveTimer) void flushSave();
   });
 
   // --- history --------------------------------------------------------------------
-  function setProjectWithoutHistory(next: TraceProject): void {
-    project = { ...next, updatedAt: Date.now() };
-  }
-
-  function commitProject(change: (draft: TraceProject) => TraceProject): void {
-    if (!project) return;
-    const before = cloneProject(project);
-    const next = change(cloneProject(project));
-    undoHistory = [...undoHistory, before].slice(-100);
-    redoHistory = [];
-    setProjectWithoutHistory(next);
-    scheduleSave();
-  }
-
-  function finishDragHistory(before: TraceProject): void {
-    if (!project || JSON.stringify(before.rows) + JSON.stringify(before.marks) === JSON.stringify(project.rows) + JSON.stringify(project.marks)) return;
-    undoHistory = [...undoHistory, before].slice(-100);
-    redoHistory = [];
-    scheduleSave();
-  }
-
-  function dropStaleSelection(): void {
-    if (!project) return;
-    if (selectedRowId && !project.rows.some(row => row.id === selectedRowId)) selectedRowId = null;
-    if (selectedMarkId && !project.marks.some(mark => mark.id === selectedMarkId)) selectedMarkId = null;
-    if (lastPlacedId && !project.marks.some(mark => mark.id === lastPlacedId)) lastPlacedId = null;
-  }
-
   function undo(): void {
-    if (!project) return;
     cancelGesture();
-    const previous = undoHistory[undoHistory.length - 1];
-    if (!previous) return;
-    redoHistory = [...redoHistory, cloneProject(project)].slice(-100);
-    undoHistory = undoHistory.slice(0, -1);
-    project = cloneProject(previous);
-    dropStaleSelection();
-    scheduleSave();
+    session.undo();
   }
 
   function redo(): void {
-    if (!project) return;
     cancelGesture();
-    const next = redoHistory[redoHistory.length - 1];
-    if (!next) return;
-    undoHistory = [...undoHistory, cloneProject(project)].slice(-100);
-    redoHistory = redoHistory.slice(0, -1);
-    project = cloneProject(next);
-    dropStaleSelection();
-    scheduleSave();
+    session.redo();
   }
 
   // --- selection ------------------------------------------------------------------
   function selectRow(row: TraceRow): void {
-    selectedRowId = row.id;
-    if (selectedMark && selectedMark.rowId !== row.id) selectedMarkId = null;
-    selectedVoice = row.choirVoice;
+    session.selectRow(row.id);
   }
 
-  /** Note-input settings to restore once an inspected note is deselected. */
-  let inputDefaults: { duration: Duration; accidental: Accidental; dot: boolean; rest: boolean; chord: boolean } | null = null;
-
   function selectMark(mark: TraceMark): void {
-    if (!selectedMarkId || !inputDefaults) {
-      inputDefaults = { duration: selectedDuration, accidental: selectedAccidental, dot: dotMode, rest: restMode, chord: chordMode };
-    }
-    selectedMarkId = mark.id;
-    selectedRowId = mark.rowId;
-    const row = rowsById.get(mark.rowId);
-    if (row) selectedVoice = row.choirVoice;
-    selectedDuration = mark.duration;
-    selectedAccidental = mark.accidental;
-    dotMode = mark.dotted;
-    restMode = mark.isRest;
-    chordMode = mark.chord;
+    session.selectMark(mark.id);
   }
 
   function clearMarkSelection(): void {
-    selectedMarkId = null;
-    if (inputDefaults) {
-      selectedDuration = inputDefaults.duration;
-      selectedAccidental = inputDefaults.accidental;
-      dotMode = inputDefaults.dot;
-      restMode = inputDefaults.rest;
-      chordMode = inputDefaults.chord;
-      inputDefaults = null;
-    }
+    session.clearMarkSelection();
   }
 
   function setTool(next: Tool): void {
@@ -527,7 +386,7 @@
   }
 
   function chooseVoice(voice: ChoirVoice): void {
-    selectedVoice = voice;
+    session.setVoice(voice);
     if (tool !== 'row') setTool('row');
   }
 
@@ -537,8 +396,7 @@
     cancelGesture();
     pageIndex = clamp(nextIndex, 0, activeProject.pages.length - 1);
     const pageId = activeProject.pages[pageIndex]?.id;
-    selectedRowId = sortedTraceRows(activeProject).find(row => row.pageId === pageId)?.id ?? null;
-    selectedMarkId = null;
+    if (pageId) session.selectPage(pageId);
     if (canvasEl) canvasEl.scrollTop = 0;
   }
 
@@ -563,22 +421,8 @@
 
   // --- note editing ---------------------------------------------------------------
   function addMark(row: TraceRow, x: number, staffStep: number): void {
-    const step = restMode ? MIDDLE_LINE_STEP : staffStep;
-    const mark: TraceMark = {
-      id: genId(),
-      rowId: row.id,
-      x,
-      y: rowStepY(row, x, step),
-      staffStep: step,
-      duration: selectedDuration,
-      dotted: dotMode,
-      isRest: restMode,
-      accidental: restMode ? '' : selectedAccidental,
-      chord: chordMode && !restMode,
-    };
-    commitProject(value => ({ ...value, marks: [...value.marks, mark] }));
-    lastPlacedId = mark.id;
-    if (!restMode) void audition(row, mark);
+    const mark = session.addMark(row.id, x, staffStep);
+    if (mark && !mark.isRest) void audition(row, mark);
   }
 
   async function audition(row: TraceRow, mark: TraceMark): Promise<void> {
@@ -588,67 +432,20 @@
     playMidi(noteToMidiInKey(pitch.noteName, mark.accidental, pitch.octave, app.currentSheet.keySignature), 0.5);
   }
 
-  function updateMark(markId: string, patch: Partial<TraceMark>): void {
-    commitProject(value => ({
-      ...value,
-      marks: value.marks.map(mark => {
-        if (mark.id !== markId) return mark;
-        const next = { ...mark, ...patch };
-        const row = value.rows.find(candidate => candidate.id === next.rowId);
-        return row ? { ...next, y: markPoint(row, next).y } : next;
-      }),
-    }));
-  }
-
-  function chooseDuration(duration: Duration): void {
-    selectedDuration = duration;
-    if (selectedMark) updateMark(selectedMark.id, { duration });
-  }
-
-  function chooseAccidental(accidental: Accidental): void {
-    selectedAccidental = accidental;
-    if (selectedMark && !selectedMark.isRest) updateMark(selectedMark.id, { accidental });
-  }
-
-  function toggleDot(): void {
-    dotMode = !dotMode;
-    if (selectedMark) updateMark(selectedMark.id, { dotted: dotMode });
-  }
-
-  function toggleRest(): void {
-    restMode = !restMode;
-    if (selectedMark) {
-      updateMark(selectedMark.id, {
-        isRest: restMode,
-        chord: false,
-        accidental: restMode ? '' : selectedAccidental,
-        staffStep: restMode ? MIDDLE_LINE_STEP : selectedMark.staffStep,
-      });
-    }
-  }
-
-  function toggleChord(): void {
-    chordMode = !chordMode;
-    if (selectedMark && !selectedMark.isRest) updateMark(selectedMark.id, { chord: chordMode });
-  }
+  const chooseDuration = (duration: Duration) => session.chooseDuration(duration);
+  const chooseAccidental = (accidental: Accidental) => session.chooseAccidental(accidental);
+  const toggleDot = () => session.toggleDot();
+  const toggleRest = () => session.toggleRest();
+  const toggleChord = () => session.toggleChord();
 
   function shiftActivePitch(amount: number): void {
-    const mark = activeMark;
     const row = activeMarkRow;
-    if (!mark || !row || mark.isRest) return;
-    const staffStep = clamp(mark.staffStep + amount, MIN_STAFF_STEP, MAX_STAFF_STEP);
-    if (staffStep === mark.staffStep) return;
-    updateMark(mark.id, { staffStep });
-    void audition(row, { ...mark, staffStep });
+    const mark = session.shiftActivePitch(amount);
+    if (mark && row) void audition(row, mark);
   }
 
   function deleteActiveMark(): void {
-    const mark = activeMark;
-    if (!mark) return;
-    commitProject(value => ({ ...value, marks: value.marks.filter(candidate => candidate.id !== mark.id) }));
-    if (selectedMarkId === mark.id) clearMarkSelection();
-    if (lastPlacedId === mark.id) lastPlacedId = null;
-    showMessage('Note removed');
+    if (session.deleteActiveMark()) showMessage('Note removed');
   }
 
   function listenActive(): void {
@@ -656,68 +453,26 @@
   }
 
   function stepSelection(direction: 1 | -1): void {
-    const reference = activeMark;
-    const rowId = reference?.rowId ?? selectedRowId;
-    if (!project || !rowId) return;
-    const marks = project.marks.filter(mark => mark.rowId === rowId).sort((a, b) => a.x - b.x || b.staffStep - a.staffStep);
-    if (!marks.length) return;
-    const index = reference ? marks.findIndex(mark => mark.id === reference.id) : -1;
-    const next = marks[clamp(index === -1 ? (direction > 0 ? 0 : marks.length - 1) : index + direction, 0, marks.length - 1)];
-    selectMark(next);
-    const row = rowsById.get(next.rowId);
-    if (row) void audition(row, next);
+    const next = session.stepSelection(direction);
+    const row = next ? rowsById.get(next.rowId) : null;
+    if (next && row) void audition(row, next);
   }
 
   // --- row editing ----------------------------------------------------------------
   function deleteSelectedRow(): void {
-    if (!selectedRowId) return;
-    const rowId = selectedRowId;
-    commitProject(value => ({
-      ...value,
-      rows: value.rows.filter(row => row.id !== rowId),
-      marks: value.marks.filter(mark => mark.rowId !== rowId),
-    }));
-    selectedRowId = null;
-    selectedMarkId = null;
-    showMessage('Staff row removed');
+    if (session.deleteSelectedRow()) showMessage('Staff row removed');
   }
 
-  function updateSelectedRow(patch: Partial<TraceRow>): void {
-    if (!selectedRowId) return;
-    const rowId = selectedRowId;
-    commitProject(value => {
-      const rows = value.rows.map(row => row.id === rowId ? normalizeTraceRow({ ...row, ...patch }) : row);
-      const row = rows.find(candidate => candidate.id === rowId);
-      return { ...value, rows, marks: row ? syncRowMarks(row, value.marks) : value.marks };
-    });
-  }
-
-  function changeRowVoice(choirVoice: ChoirVoice): void {
-    selectedVoice = choirVoice;
-    updateSelectedRow({
-      choirVoice,
-      clef: clefForVoice(choirVoice),
-      targetStaffId: staffForVoice(choirVoice)?.id ?? selectedRow?.targetStaffId ?? '',
-    });
-  }
+  const updateSelectedRow = (patch: Partial<TraceRow>) => session.updateSelectedRow(patch);
+  const changeRowVoice = (voice: ChoirVoice) => session.changeRowVoice(voice);
 
   function finishDrawRow(start: PagePoint, end: PagePoint): void {
     if (!project || !currentPage) return;
-    const targetStaffId = staffForVoice(selectedVoice)?.id ?? '';
-    if (!targetStaffId) {
+    const row = session.addRow(currentPage.id, start, end);
+    if (!row) {
       errorMessage = 'Add a staff to the score before tracing rows';
       return;
     }
-    const row = rowFromDrag(start, end, {
-      id: genId(),
-      pageId: currentPage.id,
-      choirVoice: selectedVoice,
-      clef: clefForVoice(selectedVoice),
-      targetStaffId,
-    });
-    commitProject(value => ({ ...value, rows: [...value.rows, row] }));
-    selectedRowId = row.id;
-    selectedMarkId = null;
     tool = 'note';
     showMessage(`${CHOIR_VOICE_LABELS[row.choirVoice]} row added. Fine-tune it with the hand tool, or start placing notes.`);
   }
@@ -733,23 +488,13 @@
     showMessage(file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf') ? 'Rendering PDF pages…' : 'Preparing image…');
     try {
       cancelGesture();
-      await flushSave();
       const imported = await importSourceFile(file);
-      const pages = imported.pages.map(({ blob: _blob, ...page }) => page);
-      const next = createTraceProject(app.currentSheetId, imported.name, imported.type, pages);
-      await replaceTraceProject(next, imported.pages.map(page => ({ id: page.assetId, blob: page.blob })));
-      clearPageUrls();
-      pageUrls = Object.fromEntries(imported.pages.map(page => [page.id, URL.createObjectURL(page.blob)]));
-      project = next;
+      const next = await session.replaceSource(imported);
+      if (!next) return;
+      setPageUrls(Object.fromEntries(imported.pages.map(page => [page.id, page.blob])));
       pageIndex = 0;
-      resetSelection();
-      selectedVoice = 'soprano';
-      undoHistory = [];
-      redoHistory = [];
-      dirtyRevision = 0;
-      savedRevision = 0;
+      resetPointerState();
       tool = 'row';
-      saveStatus = 'saved';
       fitMode = true;
       void tick().then(fitWidth);
       showMessage(`${imported.pages.length} page${imported.pages.length === 1 ? '' : 's'} ready. Pick a voice and draw the first staff row.`);
@@ -773,24 +518,12 @@
     errorMessage = '';
     try {
       cancelGesture();
-      await flushSave();
-      const page = currentPage;
-      const blob = await loadTraceAsset(page.assetId);
-      if (!blob) throw new Error('The page image is missing');
-      const rotated = await rotatePageBlob(blob, direction);
-      const assetId = `trace-${genId()}`;
-      const next = cloneProject(project);
-      next.pages = next.pages.map(candidate => candidate.id === page.id
-        ? { ...candidate, assetId, width: rotated.width, height: rotated.height }
-        : candidate);
-      await replaceTraceAsset(next, page.assetId, { id: assetId, blob: rotated.blob });
-      const previousUrl = pageUrls[page.id];
-      pageUrls = { ...pageUrls, [page.id]: URL.createObjectURL(rotated.blob) };
+      const pageId = currentPage.id;
+      const blob = await session.rotatePage(pageId, source => rotatePageBlob(source, direction));
+      if (!blob) return;
+      const previousUrl = pageUrls[pageId];
+      pageUrls = { ...pageUrls, [pageId]: URL.createObjectURL(blob) };
       if (previousUrl) URL.revokeObjectURL(previousUrl);
-      project = next;
-      // History snapshots still point at the old image.
-      undoHistory = [];
-      redoHistory = [];
       fitMode = true;
       void tick().then(fitWidth);
       showMessage('Page rotated');
@@ -804,14 +537,13 @@
   async function applyToSheet(): Promise<void> {
     if (!project) return;
     const validStaffIds = new Set(app.currentSheet.staves.map(staff => staff.id));
-    const updates = traceProjectToStaffUpdates(project, app.currentSheet.timeSignature, voiceForRow)
-      .filter(update => validStaffIds.has(update.staffId));
+    const updates = session.staffUpdates(app.currentSheet.timeSignature, voiceForRow, validStaffIds);
     if (!updates.length) {
       errorMessage = 'Place at least one note in a row assigned to a staff of this score';
       return;
     }
     const count = app.replaceStaffVoices(updates);
-    await flushSave();
+    await session.flushSave();
     errorMessage = '';
     showMessage(`${count} staff${count === 1 ? '' : 's'} updated in the score. Undo in the editor restores the previous notes.`);
   }
@@ -1014,10 +746,7 @@
 
   /** Abort the one-finger action in progress and undo its live preview. */
   function cancelGesture(): void {
-    const active = gesture;
-    if (active && 'before' in active && project) {
-      project = cloneProject(active.before);
-    }
+    session.cancelGesture();
     gesture = null;
     ghost = null;
   }
@@ -1077,7 +806,8 @@
     if (tool !== 'note') {
       const hit = handleAt(point, radius);
       if (hit) {
-        gesture = { kind: 'resize-row', pointerId: event.pointerId, rowId: hit.row.id, handle: hit.handle, original: { ...hit.row }, before: cloneProject(project) };
+        session.beginGesture();
+        gesture = { kind: 'resize-row', pointerId: event.pointerId, rowId: hit.row.id, handle: hit.handle };
         return;
       }
     }
@@ -1089,7 +819,8 @@
       const mark = markAt(point, radius, radiusY);
       if (mark) {
         selectMark(mark);
-        gesture = { kind: 'move-mark', pointerId: event.pointerId, markId: mark.id, startX: event.clientX, startY: event.clientY, before: cloneProject(project), moved: false };
+        session.beginGesture();
+        gesture = { kind: 'move-mark', pointerId: event.pointerId, markId: mark.id, startX: event.clientX, startY: event.clientY, moved: false };
         return;
       }
     }
@@ -1124,7 +855,8 @@
     if (row && (!touch || row.id === selectedRowId)) {
       selectRow(row);
       clearMarkSelection();
-      gesture = { kind: 'move-row', pointerId: event.pointerId, rowId: row.id, start: point, original: { ...row }, before: cloneProject(project), moved: false };
+      session.beginGesture();
+      gesture = { kind: 'move-row', pointerId: event.pointerId, rowId: row.id, start: point, moved: false };
       return;
     }
     startPan(event, row?.id ?? null);
@@ -1176,22 +908,12 @@
         if (Math.hypot(sx, sy) < 4) return;
         active.moved = true;
       }
-      const moved = moveRow(active.original, dx, dy);
-      setProjectWithoutHistory({
-        ...project,
-        rows: project.rows.map(row => row.id === moved.id ? moved : row),
-        marks: syncRowMarks(moved, active.before.marks, moved.x - active.original.x),
-      });
+      session.dragRow(active.rowId, dx, dy);
       return;
     }
 
     if (active.kind === 'resize-row') {
-      const resized = resizeRowWithHandle(active.original, active.handle, clampPoint(point));
-      setProjectWithoutHistory({
-        ...project,
-        rows: project.rows.map(row => row.id === resized.id ? resized : row),
-        marks: syncRowMarks(resized, active.before.marks),
-      });
+      session.dragRowHandle(active.rowId, active.handle, clampPoint(point));
       return;
     }
 
@@ -1200,19 +922,10 @@
         if (Math.hypot(event.clientX - active.startX, event.clientY - active.startY) < (isTouchLike(event) ? 8 : 4)) return;
         active.moved = true;
       }
-      const mark = project.marks.find(candidate => candidate.id === active.markId);
-      const row = mark ? rowsById.get(mark.rowId) : null;
-      if (!mark || !row) return;
-      const snapped = snapPointToRow(row, point.x, point.y);
-      const staffStep = mark.isRest ? MIDDLE_LINE_STEP : snapped.staffStep;
-      setProjectWithoutHistory({
-        ...project,
-        marks: project.marks.map(candidate => candidate.id === mark.id
-          ? { ...candidate, x: snapped.x, staffStep, y: rowStepY(row, snapped.x, staffStep) }
-          : candidate),
-      });
-      const next = makeGhost(row, point, event);
-      ghost = { ...next, staffStep, y: rowStepY(row, snapped.x, staffStep) };
+      const moved = session.dragMark(active.markId, point);
+      const row = moved ? rowsById.get(moved.rowId) : null;
+      if (!moved || !row) return;
+      ghost = { ...makeGhost(row, point, event), staffStep: moved.staffStep, y: moved.y };
       return;
     }
 
@@ -1242,10 +955,7 @@
       if (tool === 'hand') {
         const row = active.tapRowId ? rowsById.get(active.tapRowId) : null;
         if (row) selectRow(row);
-        else {
-          selectedRowId = null;
-          clearMarkSelection();
-        }
+        else session.deselect();
       } else if (tool === 'note') {
         showMessage(pageRows.length ? 'Tap on (or just above / below) a staff row to place a note' : 'Draw a staff row first');
       }
@@ -1266,7 +976,7 @@
     }
 
     if (active.kind === 'move-row' || active.kind === 'resize-row') {
-      finishDragHistory(active.before);
+      session.endGesture();
       return;
     }
 
@@ -1274,7 +984,7 @@
       ghost = null;
       const mark = project?.marks.find(candidate => candidate.id === active.markId);
       const row = mark ? rowsById.get(mark.rowId) : null;
-      if (active.moved) finishDragHistory(active.before);
+      session.endGesture();
       if (mark && row) void audition(row, mark);
       return;
     }
@@ -1783,8 +1493,8 @@
               <div class="canvas-toolbar">
                 {@render toolButtons(true)}
                 <div class="toolbar-group">
-                  <button type="button" class="icon-button" onclick={undo} disabled={!undoHistory.length} aria-label="Undo" title="Undo (Ctrl+Z)"><Undo2 size={16} /></button>
-                  <button type="button" class="icon-button" onclick={redo} disabled={!redoHistory.length} aria-label="Redo" title="Redo (Ctrl+Y)"><Redo2 size={16} /></button>
+                  <button type="button" class="icon-button" onclick={undo} disabled={!traceState.canUndo} aria-label="Undo" title="Undo (Ctrl+Z)"><Undo2 size={16} /></button>
+                  <button type="button" class="icon-button" onclick={redo} disabled={!traceState.canRedo} aria-label="Redo" title="Redo (Ctrl+Y)"><Redo2 size={16} /></button>
                 </div>
                 <div class="toolbar-group">
                   <button type="button" class="icon-button" onclick={() => zoomBy(1 / 1.25)} aria-label="Zoom out"><ZoomOut size={16} /></button>
@@ -1881,8 +1591,8 @@
                 <div class="dock-main">
                   {@render toolButtons(true)}
                   <div class="dock-actions">
-                    <button type="button" class="icon-button" onclick={undo} disabled={!undoHistory.length} aria-label="Undo"><Undo2 size={19} /></button>
-                    <button type="button" class="icon-button" onclick={redo} disabled={!redoHistory.length} aria-label="Redo"><Redo2 size={19} /></button>
+                    <button type="button" class="icon-button" onclick={undo} disabled={!traceState.canUndo} aria-label="Undo"><Undo2 size={19} /></button>
+                    <button type="button" class="icon-button" onclick={redo} disabled={!traceState.canRedo} aria-label="Redo"><Redo2 size={19} /></button>
                     <button type="button" class="icon-button sheet-button" onclick={() => { sheetOpen = true; }} aria-label="Rows, preview and apply">
                       <List size={19} />
                       {#if orderedRows.length}<span class="trace-count">{orderedRows.length}</span>{/if}

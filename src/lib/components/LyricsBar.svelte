@@ -49,7 +49,7 @@
       if (direction === 1) finish(false);
       return false;
     }
-    app.selectNote(next);
+    app.run({ kind: 'select', noteId: next }, { silent: true });
     load(next);
     return true;
   }

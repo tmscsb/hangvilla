@@ -1,7 +1,6 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
-  import { locateNote } from '$lib/editor';
-  import { playMidi } from '$lib/audio';
+  import { locateNote, midiOf } from '$lib/editor';
   import { midi as midiInput } from '$lib/midi.svelte';
   import type { NoteName } from '$lib/music';
   import PianoKeyboard from './PianoKeyboard.svelte';
@@ -35,30 +34,22 @@
   const marked = $derived.by(() => {
     const location = locateNote(app.currentSheet, app.focusNoteId);
     if (!location || location.note.isRest) return [] as number[];
-    return [app.notePitchMidi(location.note)];
+    return [midiOf(location.note, app.currentSheet.keySignature)];
   });
 
-  function previewFocus(): void {
-    const location = locateNote(app.currentSheet, app.focusNoteId);
-    if (location && !location.note.isRest) playMidi(app.notePitchMidi(location.note), 0.5);
-  }
-
   function letter(name: NoteName): void {
-    app.enterLetter(name);
-    previewFocus();
+    app.run({ kind: 'letter', name });
   }
 
   function pianoKey(value: number, event: PointerEvent): void {
-    playMidi(value, 0.6);
-    app.enterMidi(value, { chord: event.shiftKey });
+    app.run({ kind: 'midi', midi: value, chord: event.shiftKey });
   }
 
   $effect(() => {
     void midiInput.init();
     const offOn = midiInput.onNoteOn(value => {
       if (app.traceOpen || app.lyricEditing) return;
-      playMidi(value, 0.6);
-      app.enterMidi(value);
+      app.run({ kind: 'midi', midi: value });
     });
     return () => { offOn(); };
   });
@@ -70,10 +61,10 @@
       {#each LETTERS as name (name)}
         <button class="letter" onclick={() => letter(name)} aria-label={`Enter ${name}`}>{name}</button>
       {/each}
-      <button class="letter side" onclick={() => app.enterRest()} aria-label="Enter rest"><NoteIcon kind="rest" size={22} /></button>
+      <button class="letter side" onclick={() => app.run({ kind: 'rest' })} aria-label="Enter rest"><NoteIcon kind="rest" size={22} /></button>
       <div class="octave">
-        <button onclick={() => { app.transposeFocus(12); previewFocus(); }} aria-label="Octave up"><ChevronsUp size={18} /></button>
-        <button onclick={() => { app.transposeFocus(-12); previewFocus(); }} aria-label="Octave down"><ChevronsDown size={18} /></button>
+        <button onclick={() => app.run({ kind: 'transpose', semitones: 12 })} aria-label="Octave up"><ChevronsUp size={18} /></button>
+        <button onclick={() => app.run({ kind: 'transpose', semitones: -12 })} aria-label="Octave down"><ChevronsDown size={18} /></button>
       </div>
     </div>
   {:else if effectiveMode === 'piano'}

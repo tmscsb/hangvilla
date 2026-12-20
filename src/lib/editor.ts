@@ -16,6 +16,7 @@ import {
   noteDurationBeats,
   noteToMidiInKey,
   normalizeChordFlags,
+  packIntoMeasures,
   type Accidental,
   type Measure,
   type Note,
@@ -501,8 +502,14 @@ export function tieTargets(sheet: Sheet, noteId: string): Note[] {
   const index = timeline.findIndex(entry => entry.group.some(note => note.id === noteId));
   const next = timeline[index + 1];
   if (!next) return [];
-  const midi = midiOf(location.note, sheet.keySignature);
-  return next.group.filter(note => !note.isRest && midiOf(note, sheet.keySignature) === midi);
+  return tieLandsOn(location.note, next.group, sheet.keySignature);
+}
+
+/** The tie rule: a tied note continues into the same pitch in the next chord group of its voice. */
+export function tieLandsOn(note: Note, nextGroup: Note[], keySignature: number): Note[] {
+  if (note.isRest || !note.tie) return [];
+  const midi = midiOf(note, keySignature);
+  return nextGroup.filter(candidate => !candidate.isRest && midiOf(candidate, keySignature) === midi);
 }
 
 /** Lyric display text without the hyphen marker. */
@@ -671,4 +678,36 @@ export function replaceStaffVoices(sheet: Sheet, updates: StaffVoiceUpdate[]): {
     return { ...staff, measures };
   });
   return { sheet: changed ? equalizeMeasureCounts({ ...sheet, staves }) : sheet, staves: changed };
+}
+
+/**
+ * Re-bar every voice of a staff for a new time signature: notes keep their
+ * order and are packed greedily into measures of the new length.
+ */
+export function reflowMeasuresForTimeSignature(measures: Measure[], timeSignature: [number, number]): Measure[] {
+  const capacity = getMeasureCapacity(timeSignature);
+  const pack = (voice: Voice) => packIntoMeasures(measures.flatMap(measure => chordGroups(voiceNotes(measure, voice))), groupBeats, capacity);
+  const voice1 = pack(1);
+  const voice2 = pack(2);
+  const count = Math.max(voice1.length, voice2.length, 1);
+  return Array.from({ length: count }, (_, index) => {
+    const template = measures[index] ?? createEmptyMeasure();
+    const entries = [
+      ...onsets(voice1[index] ?? []).map(entry => ({ ...entry, voice: 1 })),
+      ...onsets(voice2[index] ?? []).map(entry => ({ ...entry, voice: 2 })),
+    ];
+    const notes = entries
+      .sort((a, b) => (a.onset - b.onset) || (a.voice - b.voice))
+      .flatMap(entry => entry.group);
+    return { ...template, notes: normalizeChordFlags(notes) };
+  });
+}
+
+function onsets(groups: Note[][]): Array<{ onset: number; group: Note[] }> {
+  let onset = 0;
+  return groups.map(group => {
+    const entry = { onset, group };
+    onset += groupBeats(group);
+    return entry;
+  });
 }

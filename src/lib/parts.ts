@@ -66,7 +66,7 @@ export function drawnClef(staff: Staff): Clef {
 export function homeClef(staff: Staff, voice: Voice): Clef {
   if (voice === 1) return staff.clef;
   if (staff.voice2Clef) return staff.voice2Clef;
-  return staff.voice2ChoirVoice ? choirVoiceClef(staff.voice2ChoirVoice) : 'bass';
+  return staff.voice2ChoirVoice ? choirVoiceClef(staff.voice2ChoirVoice) : staff.clef;
 }
 
 export function staffParts(staff: Staff, staffIndex: number): Part[] {

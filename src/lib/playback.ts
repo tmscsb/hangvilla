@@ -1,6 +1,7 @@
 import { app } from '$lib/state.svelte';
 import { audioNow, ensureAudioReady, playClickAt, playMidiAt, stopAllMidi } from '$lib/audio';
 import { partGain } from '$lib/parts';
+import { getMeasureCapacity } from '$lib/music';
 import { buildPlaybackTimeline, type PlaybackTimeline } from '$lib/playback-timeline';
 
 const LOOKAHEAD_SEC = 0.25;
@@ -85,8 +86,7 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
     while (index + 1 < timeline.frames.length && timeline.frames[index + 1].beat <= beat + 1e-6) index += 1;
     if (index !== frameIndex && index >= 0) {
       frameIndex = index;
-      app.playingNoteIds = timeline.frames[index].noteIds;
-      app.playingMeasureIndex = timeline.frames[index].measureIndex;
+      app.showPlayback({ playing: true, noteIds: timeline.frames[index].noteIds, measureIndex: timeline.frames[index].measureIndex });
     }
     rafId = requestAnimationFrame(animate);
   };
@@ -94,7 +94,7 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
   const interval = setInterval(schedule, TICK_MS);
   schedule();
   rafId = requestAnimationFrame(animate);
-  app.isPlaying = true;
+  app.showPlayback({ playing: true });
 
   session = {
     stop: () => {
@@ -109,9 +109,7 @@ export function stopPlayback(): void {
   session?.stop();
   session = null;
   stopAllMidi();
-  app.isPlaying = false;
-  app.playingNoteIds = [];
-  app.playingMeasureIndex = null;
+  app.showPlayback({ playing: false });
 }
 
 /** Re-export for tests and tools. */
@@ -123,7 +121,7 @@ function gate(durationSec: number): number {
 }
 
 function velocity(beat: number, timeSignature: [number, number]): number {
-  const capacity = (timeSignature[0] / timeSignature[1]) * 4;
+  const capacity = getMeasureCapacity(timeSignature);
   const inMeasure = ((beat % capacity) + capacity) % capacity;
   if (inMeasure < 0.001) return 0.84;
   return Math.abs(inMeasure - Math.round(inMeasure)) < 0.001 ? 0.76 : 0.68;

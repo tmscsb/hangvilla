@@ -1,7 +1,5 @@
 import { app } from '$lib/state.svelte';
 import { togglePlayback, stopPlayback } from '$lib/playback';
-import { playMidi } from '$lib/audio';
-import { locateNote } from '$lib/editor';
 import type { Duration, NoteName } from '$lib/music';
 
 /** MuseScore digit → duration (3 = 16th … 7 = whole). */
@@ -78,11 +76,6 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-function previewFocus(): void {
-  const location = locateNote(app.currentSheet, app.focusNoteId);
-  if (location && !location.note.isRest) playMidi(app.notePitchMidi(location.note), 0.45);
-}
-
 /** Global editor shortcuts. Returns true when the key was handled. */
 export function handleEditorKey(event: KeyboardEvent, host: ShortcutHost): boolean {
   if (app.traceOpen || app.lyricEditing) return false;
@@ -95,8 +88,8 @@ export function handleEditorKey(event: KeyboardEvent, host: ShortcutHost): boole
   if (key === 'Escape') {
     if (host.closeOverlays()) return true;
     if (app.isPlaying) { stopPlayback(); return true; }
-    if (app.inputMode) { app.inputMode = false; return true; }
-    app.clearSelection();
+    if (app.inputMode) { app.toggleInputMode(false); return true; }
+    app.run({ kind: 'clearSelection' });
     return true;
   }
   if (typing) return false;
@@ -123,19 +116,17 @@ export function handleEditorKey(event: KeyboardEvent, host: ShortcutHost): boole
         app.appendMeasure();
         return true;
       case '3':
-        app.toggleTriplet();
+        app.run({ kind: 'triplet' });
         return true;
       case 's':
         app.saveNow();
         app.notify('Saved on this device');
         return true;
       case 'ArrowUp':
-        app.transposeFocus(12);
-        previewFocus();
+        app.run({ kind: 'transpose', semitones: 12 });
         return true;
       case 'ArrowDown':
-        app.transposeFocus(-12);
-        previewFocus();
+        app.run({ kind: 'transpose', semitones: -12 });
         return true;
       case 'Delete':
         if (app.measureSelected) app.deleteMeasureAt(app.cursorMeasureIndex);
@@ -145,83 +136,75 @@ export function handleEditorKey(event: KeyboardEvent, host: ShortcutHost): boole
   }
 
   if (mod && event.altKey) {
-    if (event.code === 'Digit1') { app.setSelectedVoice(1); return true; }
-    if (event.code === 'Digit2') { app.setSelectedVoice(2); return true; }
+    if (event.code === 'Digit1') { app.run({ kind: 'voice', voice: 1 }); return true; }
+    if (event.code === 'Digit2') { app.run({ kind: 'voice', voice: 2 }); return true; }
     return false;
   }
 
   if (event.altKey) {
-    if (key === 'ArrowUp') { app.moveStaffFocus(-1); return true; }
-    if (key === 'ArrowDown') { app.moveStaffFocus(1); return true; }
+    if (key === 'ArrowUp') { app.run({ kind: 'staffFocus', direction: -1 }); return true; }
+    if (key === 'ArrowDown') { app.run({ kind: 'staffFocus', direction: 1 }); return true; }
     return false;
   }
 
   if (/^[a-g]$/i.test(key)) {
     const name = key.toUpperCase() as NoteName;
-    app.enterLetter(name, { chord: event.shiftKey });
-    previewFocus();
+    app.run({ kind: 'letter', name, chord: event.shiftKey });
     return true;
   }
 
   const duration = DIGIT_DURATIONS[key];
   if (duration) {
-    app.setSelectedDuration(duration);
+    app.run({ kind: 'duration', duration });
     return true;
   }
 
   switch (key) {
     case '0':
-      app.enterRest();
+      app.run({ kind: 'rest' });
       return true;
     case '.':
-      app.toggleDotted();
+      app.run({ kind: 'dot' });
       return true;
     case '+':
-      app.toggleTie();
+      app.run({ kind: 'tie' });
       return true;
     case '#':
-      app.setAccidental('#');
-      previewFocus();
+      app.run({ kind: 'accidental', accidental: '#' });
       return true;
     case '-':
-      app.setAccidental('b');
-      previewFocus();
+      app.run({ kind: 'accidental', accidental: 'b' });
       return true;
     case '=':
-      app.setAccidental('n');
-      previewFocus();
+      app.run({ kind: 'accidental', accidental: 'n' });
       return true;
     case 'n':
     case 'N':
-      app.inputMode = !app.inputMode;
+      app.toggleInputMode();
       return true;
     case 'ArrowUp':
-      app.transposeFocus(1);
-      previewFocus();
+      app.run({ kind: 'transpose', semitones: 1 });
       return true;
     case 'ArrowDown':
-      app.transposeFocus(-1);
-      previewFocus();
+      app.run({ kind: 'transpose', semitones: -1 });
       return true;
     case 'ArrowLeft':
-      app.moveSelection(-1);
-      previewFocus();
+      app.run({ kind: 'move', direction: -1 });
       return true;
     case 'ArrowRight':
-      app.moveSelection(1);
-      previewFocus();
+      app.run({ kind: 'move', direction: 1 });
       return true;
     case 'Delete':
-      app.deleteSelection();
+      app.run({ kind: 'delete' });
       return true;
     case 'Backspace':
-      app.backspace();
+      app.run({ kind: 'backspace' });
       return true;
     case 'Insert':
       app.insertMeasureAt(app.cursorMeasureIndex);
       return true;
     case 'Home':
-      if (app.activeStaffId) app.placeCursor(app.activeStaffId, 0);
+      if (app.activeStaffId) app.run({ kind: 'placeCursor', staffId: app.activeStaffId, measureIndex: 0 });
       return true;
     case ' ':
       void togglePlayback();

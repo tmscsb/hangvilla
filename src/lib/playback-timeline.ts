@@ -1,5 +1,5 @@
-import { getMeasureCapacity, noteDurationBeats, noteToMidiInKey, type Measure, type Note, type Sheet } from '$lib/music';
-import { chordGroups, voiceNotes, type Voice } from '$lib/editor';
+import { countedBeatLength, getMeasureCapacity, noteDurationBeats, type Measure, type Note, type Sheet } from '$lib/music';
+import { chordGroups, contentMeasureCount, midiOf, tieLandsOn, voiceNotes, type Voice } from '$lib/editor';
 
 export interface TimelineNote {
   noteId: string;
@@ -47,11 +47,7 @@ export function buildPlaybackTimeline(
   options: { startMeasure?: number; endMeasure?: number; staffIds?: string[] } = {},
 ): PlaybackTimeline {
   const capacity = getMeasureCapacity(sheet.timeSignature);
-  const lastContent = Math.max(0, ...sheet.staves.map(staff => {
-    let last = -1;
-    staff.measures.forEach((measure, index) => { if (measure.notes.length) last = index; });
-    return last;
-  }));
+  const lastContent = Math.max(0, contentMeasureCount(sheet) - 1);
   const end = Math.min(options.endMeasure ?? lastContent, (sheet.staves[0]?.measures.length ?? 1) - 1);
   const written = (sheet.staves[0]?.measures ?? []).slice(0, end + 1);
   let order = measurePlayOrder(written);
@@ -82,7 +78,7 @@ export function buildPlaybackTimeline(
                 noteId: note.id,
                 staffId: staff.id,
                 voice,
-                midi: noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature),
+                midi: midiOf(note, sheet.keySignature),
                 beat: measureStart + beat,
                 beats: length + chain.reduce((sum, entry) => sum + entry.beats, 0),
                 highlightIds: [note.id, ...chain.map(entry => entry.id)],
@@ -132,9 +128,7 @@ export function buildPlaybackTimeline(
     };
   });
 
-  const beatUnit = 4 / sheet.timeSignature[1];
-  const compound = sheet.timeSignature[1] === 8 && sheet.timeSignature[0] % 3 === 0 && sheet.timeSignature[0] > 3;
-  const click = compound ? beatUnit * 3 : beatUnit;
+  const click = countedBeatLength(sheet.timeSignature);
   const beats: TimelineBeat[] = [];
   for (let beat = 0; beat < totalBeats - 1e-6; beat += click) {
     beats.push({ beat, accent: Math.abs(beat % capacity) < 1e-6 });
@@ -146,7 +140,6 @@ export function buildPlaybackTimeline(
 function buildTieChains(sheet: Sheet, measures: Measure[], voice: Voice): Map<string, Array<{ id: string; beats: number }>> {
   const sequence: Note[][] = measures.flatMap(measure => chordGroups(voiceNotes(measure, voice)));
   const chains = new Map<string, Array<{ id: string; beats: number }>>();
-  const midiOf = (note: Note) => noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature);
   for (let index = 0; index < sequence.length; index++) {
     for (const note of sequence[index]) {
       if (note.isRest || !note.tie) continue;
@@ -154,7 +147,7 @@ function buildTieChains(sheet: Sheet, measures: Measure[], voice: Voice): Map<st
       let current = note;
       let cursor = index;
       while (current.tie && cursor + 1 < sequence.length) {
-        const target = sequence[cursor + 1].find(candidate => !candidate.isRest && midiOf(candidate) === midiOf(current));
+        const target = tieLandsOn(current, sequence[cursor + 1], sheet.keySignature)[0];
         if (!target) break;
         chain.push({ id: target.id, beats: noteDurationBeats(target) });
         current = target;

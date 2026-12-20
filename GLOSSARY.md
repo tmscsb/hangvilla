@@ -1,0 +1,30 @@
+# Glossary
+
+Domain terms used in the code and in design discussions.
+
+**Score** (`Sheet`): a piece of music: title, key, time signature, tempo and its staves. All staves always have the same number of measures, so bar N lines up across the score.
+
+**Staff**: one five-line staff. It carries one part, or two when two staves were merged (e.g. S+A).
+
+**Part**: one notation voice of one staff, sung by (at most) one choir role (soprano, alto, tenor, bass). `parts.ts` answers every "which role / clef / label is this staff voice?" question.
+- *Drawn clef*: the clef a staff is engraved in; both parts of a merged staff are drawn in it.
+- *Home clef*: the clef a part would have on its own staff (used for its reference pitch and when splitting).
+
+**Voice**: notation voice 1 (stems up) or 2 (stems down) on a staff.
+
+**Chord group**: the notes of one voice that start together (a root note followed by its chord members).
+
+**Note entry** (`entry.ts`): the MuseScore-style editing session: cursor, selection, palette and the entry commands.
+- *Insertion point*: where the next note goes: right after the last entered note, or at the end of the cursor's measure. The drawn caret uses the same rule.
+- *Palette*: duration, dot, triplet and chord mode for the next note.
+- *Audition*: sounding the pitch the user just entered or selected.
+
+**Engraving** (`engraving.ts`): drawing a score with OSMD, in one of three profiles (screen, preview, export), and reading the drawing back as a **layout** (measure and note boxes) for hit-testing.
+
+**Gesture**: a continuous user action (e.g. dragging a note) that counts as one undo step.
+
+**Trace project** (`trace-project.ts`, `trace-session.ts`): the photographed pages, staff rows and note marks the user draws when copying music from a picture. Applying it replaces parts of the score.
+
+**Interchange** (`interchange.ts`): every way a score comes in (saved JSON, MusicXML, share links) ending in a normalised score.
+
+**Practice focus**: the part (or staff) a playback concentrates on; the others are muted, softened or left at full volume.

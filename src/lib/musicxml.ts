@@ -10,7 +10,6 @@ import {
   normalizeAccidentalForKey,
   normalizeChordFlags,
   noteDurationBeats,
-  noteToMidiInKey,
   CHOIR_VOICES,
   type Accidental,
   type ChoirVoice,
@@ -22,7 +21,7 @@ import {
   type Sheet,
   type Staff,
 } from './music';
-import { chordGroups, lyricContinues, lyricText, tieTargets, voiceNotes, type Voice } from './editor';
+import { chordGroups, midiOf, lyricContinues, lyricText, tieTargets, voiceNotes, type Voice } from './editor';
 import { drawnClef, staffPartsLabel } from './parts';
 
 /** 24 divisions per quarter represent 16ths, dotted 16ths and 16th triplets exactly. */
@@ -222,7 +221,7 @@ function buildVoiceXml(
 
     const sorted = root.isRest
       ? [root]
-      : [...group].sort((a, b) => midi(a, sheet) - midi(b, sheet));
+      : [...group].sort((a, b) => midiOf(a, sheet.keySignature) - midiOf(b, sheet.keySignature));
     sorted.forEach((note, index) => {
       out.push(...formatNoteXml(sheet, note, {
         voice,
@@ -264,10 +263,6 @@ function nextRootLyric(groups: Note[][], index: number): string | undefined {
     if (root && !root.isRest) return root.lyric;
   }
   return undefined;
-}
-
-function midi(note: Note, sheet: Sheet): number {
-  return noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature);
 }
 
 function formatNoteXml(

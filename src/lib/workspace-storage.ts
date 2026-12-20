@@ -15,6 +15,7 @@ import {
   type Sheet,
   type Staff,
 } from '$lib/music';
+import { equalizeMeasureCounts } from '$lib/editor';
 
 export const WORKSPACE_STORAGE_KEY = 'hangvilla-workspace-v2';
 export const LEGACY_WORKSPACE_STORAGE_KEY = 'hangvilla-v1';
@@ -152,16 +153,6 @@ function migrateLegacyRows(rawStaves: unknown[], staves: Staff[]): Staff[] {
   });
 }
 
-function equalizeStaves(staves: Staff[]): Staff[] {
-  const count = Math.max(1, ...staves.map(staff => staff.measures.length));
-  return staves.map(staff => {
-    if (staff.measures.length >= count) return staff;
-    const measures = [...staff.measures];
-    while (measures.length < count) measures.push(createEmptyMeasure());
-    return { ...staff, measures };
-  });
-}
-
 export function normalizeSheet(value: unknown, fallbackTitle = 'Untitled'): Sheet {
   if (!isRecord(value)) return createNewSheet(fallbackTitle);
 
@@ -171,17 +162,17 @@ export function normalizeSheet(value: unknown, fallbackTitle = 'Untitled'): Shee
   const denominator = [1, 2, 4, 8, 16].includes(denominatorValue) ? denominatorValue : 4;
   const rawStaves = Array.isArray(value.staves) ? value.staves : [];
   const staves = rawStaves.length
-    ? equalizeStaves(migrateLegacyRows(rawStaves, rawStaves.map(normalizeStaff)))
+    ? migrateLegacyRows(rawStaves, rawStaves.map(normalizeStaff))
     : createNewSheet(fallbackTitle).staves;
 
-  return {
+  return equalizeMeasureCounts({
     id: normalizedId(value.id),
     title: typeof value.title === 'string' && value.title.trim() ? value.title.trim() : fallbackTitle,
     timeSignature: [numerator, denominator],
     keySignature: Math.max(-7, Math.min(7, Math.trunc(finiteNumber(value.keySignature, 0)))),
     tempo: Math.max(20, Math.min(300, Math.trunc(finiteNumber(value.tempo, 120)))),
     staves,
-  };
+  });
 }
 
 export function normalizeWorkspace(value: unknown): StoredWorkspace {

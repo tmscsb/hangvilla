@@ -1,4 +1,5 @@
 import { normalizeTraceProject, type TraceProject } from '$lib/trace-project';
+import type { TraceStorage } from '$lib/trace-session';
 
 const DATABASE_NAME = 'hangvilla-trace';
 const DATABASE_VERSION = 1;
@@ -132,3 +133,12 @@ export async function replaceTraceAsset(
     database.close();
   }
 }
+
+/** The browser (IndexedDB) storage adapter for trace sessions. */
+export const indexedDbTraceStorage: TraceStorage = {
+  load: loadTraceProject,
+  save: saveTraceProject,
+  loadAsset: loadTraceAsset,
+  replace: replaceTraceProject,
+  replaceAsset: replaceTraceAsset,
+};

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { Measure, Note } from './music';
-import { measureUsedBeatsForVoice, reflowMeasuresForTimeSignature } from './music';
+import { reflowMeasuresForTimeSignature, voiceBeats } from './editor';
 
 function note(id: string, duration: Note['duration'], voice?: 1 | 2, chord?: boolean): Note {
   return {
@@ -55,7 +55,7 @@ describe('time signature reflow', () => {
     expect(result[0].notes.map(item => item.id)).toEqual(['v1a', 'v1chord', 'v2a', 'v1b']);
     expect(result[0].notes.find(item => item.id === 'v1chord')?.chord).toBe(true);
     expect(result[1].notes.map(item => item.id)).toEqual(['v1c', 'v2b']);
-    expect(result.every(item => measureUsedBeatsForVoice(item.notes, 1) <= 2)).toBe(true);
-    expect(result.every(item => measureUsedBeatsForVoice(item.notes, 2) <= 2)).toBe(true);
+    expect(result.every(item => voiceBeats(item, 1) <= 2)).toBe(true);
+    expect(result.every(item => voiceBeats(item, 2) <= 2)).toBe(true);
   });
 });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
-  import { parseMusicXml } from '$lib/musicxml';
+  import { importScore } from '$lib/interchange';
   import { getShareUrl } from '$lib/sheet-url';
   import type { Sheet } from '$lib/music';
   import Copy from '@lucide/svelte/icons/copy';
@@ -80,17 +80,14 @@
     if (!text) return;
 
     importError = null;
-    try {
-      if (text.startsWith('<')) {
-        app.importSheetObject(parseMusicXml(text));
-      } else {
-        app.importSheet(text);
-      }
-      importText = '';
-      showImport = false;
-    } catch (error) {
-      importError = (error as Error).message || 'Import failed';
+    const result = importScore(text);
+    if (!result.ok) {
+      importError = result.error;
+      return;
     }
+    app.addImportedSheet(result.sheet);
+    importText = '';
+    showImport = false;
   }
 
   function handleFileImport(e: Event) {

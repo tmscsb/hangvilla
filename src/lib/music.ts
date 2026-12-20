@@ -194,15 +194,7 @@ function noteCandidateForMidi(
   return null;
 }
 
-export function midiToFreq(midi: number): number {
-  return 440 * Math.pow(2, (midi - 69) / 12);
-}
 
-export function noteToStaffStep(name: NoteName, octave: number, clef: Clef): number {
-  const idx = NOTE_ORDER.indexOf(name);
-  const diatonic = octave * 7 + idx;
-  return diatonic - clefBottomLineDiatonic(clef);
-}
 
 /**
  * Diatonic index (octave * 7 + letter) of the pitch on the bottom staff line.
@@ -236,80 +228,20 @@ export function getMeasureCapacity(ts: [number, number]): number {
   return (ts[0] / ts[1]) * 4;
 }
 
-export function measureUsedBeats(notes: Array<Pick<Note, 'duration' | 'dotted'> & { chord?: boolean; triplet?: boolean }>): number {
-  return notes.reduce((sum, note) => {
-    if (note.chord) return sum;
-    return sum + noteDurationBeats(note);
-  }, 0);
-}
 
-export function measureUsedBeatsForVoice(notes: Note[], voice: 1 | 2): number {
-  return notes.reduce((sum, note) => {
-    const noteVoice = note.voice ?? 1;
-    if (noteVoice !== voice) return sum;
-    if (note.chord) return sum;
-    return sum + noteDurationBeats(note);
-  }, 0);
-}
 
-export function getBeatUnit(ts: [number, number]): number {
-  return 4 / ts[1];
-}
 
-export function getBeamGroupBeats(ts: [number, number]): number {
+/** Length in quarter beats of one counted beat: a dotted quarter in 6/8, 9/8, 12/8; otherwise the denominator. */
+export function countedBeatLength(ts: [number, number]): number {
   const [num, den] = ts;
-  const beat = getBeatUnit(ts);
-  if (den === 8 && num > 3 && num % 3 === 0) return beat * 3;
-  return beat;
+  const unit = 4 / den;
+  return den === 8 && num > 3 && num % 3 === 0 ? unit * 3 : unit;
 }
 
-export function fitsInMeasure(
-  notes: Note[],
-  ts: [number, number],
-  note: Pick<Note, 'duration' | 'dotted'>,
-  replaceNoteId?: string
-): boolean {
-  const cap = getMeasureCapacity(ts);
-  const need = noteDurationBeats(note);
-  if (need > cap + BEAT_EPS) return false;
-  const used = notes.reduce((sum, n) => {
-    if (n.id === replaceNoteId) return sum;
-    if (n.chord) return sum;
-    return sum + noteDurationBeats(n);
-  }, 0);
-  return used + need <= cap + BEAT_EPS;
-}
 
-export function getNoteOnsetBeats(notes: Note[], index: number): number {
-  const targetIndex = notes[index]?.chord ? getChordRootIndex(notes, index) : index;
-  let beats = 0;
-  for (let i = 0; i < targetIndex; i++) {
-    if (!notes[i].chord) beats += noteDurationBeats(notes[i]);
-  }
-  return beats;
-}
 
-export function getNoteOnsetBeatsForVoice(notes: Note[], index: number, voice: 1 | 2): number {
-  const targetIndex = notes[index]?.chord ? getChordRootIndex(notes, index) : index;
-  let beats = 0;
-  for (let i = 0; i < targetIndex; i++) {
-    if (!notes[i].chord && (notes[i].voice ?? 1) === voice) beats += noteDurationBeats(notes[i]);
-  }
-  return beats;
-}
 
-export function getChordRootIndex(notes: Note[], index: number): number {
-  let i = Math.max(0, Math.min(index, notes.length - 1));
-  while (i > 0 && notes[i].chord) i--;
-  return i;
-}
 
-export function getChordRange(notes: Note[], index: number): { start: number; end: number } {
-  const start = getChordRootIndex(notes, index);
-  let end = start;
-  while (end + 1 < notes.length && notes[end + 1].chord) end++;
-  return { start, end };
-}
 
 export function normalizeChordFlags(notes: Note[]): Note[] {
   return notes.map((note, index) => {
@@ -319,31 +251,6 @@ export function normalizeChordFlags(notes: Note[]): Note[] {
     if ((prev.voice ?? 1) !== (note.voice ?? 1)) return { ...note, chord: undefined };
     return note;
   });
-}
-
-type ReflowGroup = {
-  onset: number;
-  duration: number;
-  notes: Note[];
-};
-
-function voiceGroups(notes: Note[], voice: 1 | 2): ReflowGroup[] {
-  const voiceNotes = notes.filter(note => (note.voice ?? 1) === voice);
-  const groups: ReflowGroup[] = [];
-
-  for (let index = 0; index < voiceNotes.length; index++) {
-    const root = voiceNotes[index];
-    if (!root || root.chord) continue;
-
-    const group = [root];
-    while (voiceNotes[index + 1]?.chord) {
-      group.push(voiceNotes[index + 1]);
-      index++;
-    }
-    groups.push({ onset: 0, duration: noteDurationBeats(root), notes: group });
-  }
-
-  return groups;
 }
 
 /**
@@ -367,44 +274,6 @@ export function packIntoMeasures<T>(items: T[], beatsOf: (item: T) => number, ca
   }
   if (current.length > 0) packed.push(current);
   return packed;
-}
-
-function packReflowGroups(groups: ReflowGroup[], capacity: number): ReflowGroup[][] {
-  return packIntoMeasures(groups, group => group.duration, capacity).map(measure => {
-    let onset = 0;
-    return measure.map(group => {
-      const placed = { ...group, onset };
-      onset += group.duration;
-      return placed;
-    });
-  });
-}
-
-export function reflowMeasuresForTimeSignature(
-  measures: Measure[],
-  timeSignature: [number, number],
-): Measure[] {
-  const capacity = getMeasureCapacity(timeSignature);
-  const voice1 = packReflowGroups(measures.flatMap(measure => voiceGroups(measure.notes, 1)), capacity);
-  const voice2 = packReflowGroups(measures.flatMap(measure => voiceGroups(measure.notes, 2)), capacity);
-  const measureCount = Math.max(voice1.length, voice2.length, 1);
-
-  return Array.from({ length: measureCount }, (_, index) => {
-    const template = measures[index] ?? createEmptyMeasure();
-    const entries = [
-      ...(voice1[index] ?? []).map(group => ({ ...group, voice: 1 as const })),
-      ...(voice2[index] ?? []).map(group => ({ ...group, voice: 2 as const })),
-    ];
-    const notes = entries
-      .sort((a, b) => (a.onset - b.onset) || (a.voice - b.voice))
-      .flatMap(entry => entry.notes);
-
-    return { ...template, notes: normalizeChordFlags(notes) };
-  });
-}
-
-export function durationLabel(d: Duration): string {
-  return { '1': 'Whole', '2': 'Half', '4': 'Quarter', '8': 'Eighth', '16': '16th' }[d];
 }
 
 export function createEmptyMeasure(): Measure {
@@ -482,9 +351,6 @@ export function buildKeyboard(startOctave = 2, endOctave = 7): PianoKey[] {
   return keys;
 }
 
-export function noteLabelFull(n: Note): string {
-  return `${n.noteName}${n.accidental}${n.octave}`;
-}
 
 export function accidentalSymbol(accidental: Accidental): string {
   return accidental === '#' ? '♯' : accidental === 'b' ? '♭' : accidental === 'n' ? '♮' : '';

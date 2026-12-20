@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from '$lib/state.svelte';
-  import { loadSheetFromUrl, encodeSheet } from '$lib/sheet-url';
+  import { findLinkedSheet, sheetFromLink } from '$lib/interchange';
+  import { playMidi } from '$lib/audio';
   import { handleEditorKey, SHORTCUT_HELP } from '$lib/shortcuts';
   import { KEY_SIGNATURES } from '$lib/music';
   import { measureCount } from '$lib/editor';
@@ -28,8 +29,9 @@
   import ZoomIn from '@lucide/svelte/icons/zoom-in';
   import ZoomOut from '@lucide/svelte/icons/zoom-out';
 
-  const urlParam = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('s') : null;
-  const urlSheet = loadSheetFromUrl();
+  const urlSheet = typeof window !== 'undefined' ? sheetFromLink(window.location.href) : null;
+
+  app.onAudition = midis => { for (const midi of midis) playMidi(midi, 0.5); };
 
   const sheet = $derived(app.currentSheet);
 
@@ -48,12 +50,6 @@
     if (!helpDialog) return;
     if (helpOpen && !helpDialog.open) helpDialog.showModal();
     if (!helpOpen && helpDialog.open) helpDialog.close();
-  });
-
-  // Always keep an active staff.
-  $effect(() => {
-    const staves = sheet.staves;
-    if (!staves.some(staff => staff.id === app.activeStaffId)) app.activeStaffId = staves[0]?.id ?? null;
   });
 
   function closeOverlays(): boolean {
@@ -82,17 +78,20 @@
     const onResize = () => { viewportW = window.innerWidth; };
     window.addEventListener('resize', onResize);
     const onHide = () => { app.saveNow(); };
+    const onVisibility = () => { if (document.visibilityState === 'hidden') app.saveNow(); };
     window.addEventListener('pagehide', onHide);
+    document.addEventListener('visibilitychange', onVisibility);
 
-    if (urlSheet && urlParam) {
-      const existing = app.sheets.find(candidate => encodeSheet(candidate) === urlParam);
+    if (urlSheet) {
+      const existing = findLinkedSheet(app.sheets, urlSheet);
       if (existing) app.selectSheet(existing.id);
-      else app.importSheetObject(urlSheet);
+      else app.addImportedSheet(urlSheet);
       history.replaceState(null, '', window.location.pathname);
     }
     return () => {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('pagehide', onHide);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   });
 </script>

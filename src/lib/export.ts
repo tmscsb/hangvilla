@@ -1,6 +1,7 @@
 import { staffLabel, type Sheet } from './music';
 import { contentMeasureCount } from './editor';
-import { buildScoreMusicXml, sheetToMusicXml } from './musicxml';
+import { sheetToMusicXml } from './musicxml';
+import { createScoreDisplay } from './engraving';
 import { buildPlaybackTimeline } from './playback-timeline';
 
 export type ExportFormat = 'pdf' | 'png' | 'svg' | 'midi' | 'musicxml';
@@ -29,30 +30,15 @@ export function trimmedSheet(sheet: Sheet): Sheet {
 
 /** Engrave the score offscreen with OSMD and return the rendered page SVGs. */
 async function renderScoreSvgs(sheet: Sheet, opts: ExportOptions, paged: boolean): Promise<SVGSVGElement[]> {
-  const { OpenSheetMusicDisplay } = await import('opensheetmusicdisplay');
   const host = document.createElement('div');
   host.style.cssText = `position:fixed;left:-20000px;top:0;width:${paged ? 1000 : 1100}px;background:#fff;`;
   document.body.appendChild(host);
   try {
-    const osmd = new OpenSheetMusicDisplay(host, {
-      autoResize: false,
-      backend: 'svg',
-      drawTitle: true,
-      drawComposer: !!opts.composer,
-      drawCredits: true,
-      drawPartNames: true,
-      drawPartAbbreviations: true,
-      drawMeasureNumbers: true,
-      drawLyricist: false,
-      drawSubtitle: false,
+    const display = await createScoreDisplay(host, 'export', {
       pageFormat: paged ? (opts.paper === 'letter' ? 'Letter_P' : 'A4_P') : 'Endless',
-      pageBackgroundColor: EXPORT_BG,
-      newSystemFromXML: false,
+      drawComposer: !!opts.composer,
     });
-    osmd.EngravingRules.RenderSingleHorizontalStaffline = false;
-    const xml = buildScoreMusicXml(trimmedSheet(sheet), { title: opts.title, composer: opts.composer }).xml;
-    await osmd.load(xml);
-    osmd.render();
+    await display.draw(trimmedSheet(sheet), { title: opts.title, composer: opts.composer });
     const svgs = Array.from(host.querySelectorAll('svg')).map(svg => svg.cloneNode(true) as SVGSVGElement);
     if (!svgs.length) throw new Error('Nothing to export');
     for (const svg of svgs) {

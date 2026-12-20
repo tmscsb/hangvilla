@@ -1,34 +1,35 @@
+/**
+ * App state: the reactive adapter around the pure modules.
+ *
+ * Score edits and note entry are decided by `entry.ts` / `editor.ts`; undo by
+ * `history.ts`. This class holds the results in runes, persists the workspace
+ * (debounced) and performs side effects (notices, auditioning pitches).
+ * Sheets, cursor and palette are immutable values: replace them, never mutate.
+ */
 import {
-  type Sheet, type Note, type Measure, type Clef, type Duration, type Accidental, type NoteName,
-  type ChoirVoice,
-  createNewSheet, createEmptyStaff, genId, midiToNoteInKey, noteToMidiInKey, nearestPitchForLetter,
-  clefDefaultMidi, reflowMeasuresForTimeSignature, choirVoiceClef, CHOIR_VOICES, normalizeChordFlags,
+  type Sheet, type Measure, type Clef, type ChoirVoice,
+  createNewSheet, createEmptyStaff, genId, choirVoiceClef, CHOIR_VOICES,
 } from '$lib/music';
 import {
-  addChordTone, chordGroups, clearMeasure, cloneMeasureContent, deleteMeasure, equalizeMeasureCounts,
-  groupOf, insertGroup, insertMeasure, lastGroupBefore, locateNote, measureCount, mergeStavesAsVoices,
-  neighborGroup, pasteMeasures, removeGroup, removeNote, setGroupRest, setGroupRhythm, setLyric, setPitch,
-  setTie, splitStaffVoices, transposePitch, transposeSheet, voiceNotes, patchNotes, midiOf,
-  replaceStaffVoices, type Pitch, type Voice, type StaffVoiceUpdate,
+  cloneMeasureContent, deleteMeasure, equalizeMeasureCounts, groupOf, insertMeasure, locateNote, measureCount,
+  mergeStavesAsVoices, neighborGroup, pasteMeasures, reflowMeasuresForTimeSignature, replaceStaffVoices, setLyric, splitStaffVoices, transposeSheet,
+  voiceNotes, type StaffVoiceUpdate,
 } from '$lib/editor';
-import { loadWorkspace, normalizeSheet, saveWorkspace } from '$lib/workspace-storage';
+import {
+  DEFAULT_PALETTE, applyEntry, focusNoteId, initialCursor, insertionPoint, normalizeCursor,
+  type Cursor, type EntryCommand, type EntryResult, type EntryState, type InsertionPoint, type Palette,
+} from '$lib/entry';
+import { beginGesture, createHistory, endGesture, record, redo, undo, type History } from '$lib/history';
+import { unusedRoles, type OthersLevel, type PlaybackFocus } from '$lib/parts';
+import { loadWorkspace, normalizeSheet, saveWorkspace, type StoredWorkspace, type WorkspaceStorage } from '$lib/workspace-storage';
 import { deleteTraceProject } from '$lib/trace-storage';
-import type { OthersLevel, PlaybackFocus } from '$lib/parts';
-
-const SEGMENT_CLIPBOARD_KIND = 'hangvilla.segment';
-const HISTORY_LIMIT = 150;
-
-type HistorySnapshot = {
-  sheets: Sheet[];
-  currentSheetId: string;
-  activeStaffId: string | null;
-  selectedNoteId: string | null;
-  cursorMeasureIndex: number;
-  selectedVoice: Voice;
-  measureSelected: boolean;
-};
 
 export type { PlaybackFocus, OthersLevel };
+
+const SEGMENT_CLIPBOARD_KIND = 'hangvilla.segment';
+const SAVE_DELAY_MS = 400;
+
+type Snapshot = { sheets: Sheet[]; currentSheetId: string; cursor: Cursor };
 
 export interface Notice {
   id: number;
@@ -48,51 +49,31 @@ function writePref(key: string, value: string): void {
   } catch { /* preferences are optional */ }
 }
 
-/** Middle of each choir range: where letter entry starts in an empty part. */
-const CHOIR_VOICE_CENTER_MIDI: Record<ChoirVoice, number> = {
-  soprano: 71, // B4
-  alto: 64, // E4
-  tenor: 57, // A3
-  bass: 50, // D3
-};
-
 function readZoomPref(): number {
   if (typeof localStorage === 'undefined') return 1;
   const value = Number(localStorage.getItem('hangvilla-zoom'));
   return Number.isFinite(value) && value >= 0.6 && value <= 1.4 ? value : 1;
 }
 
-const _workspace = loadWorkspace();
-
-class AppState {
-  sheets = $state<Sheet[]>(_workspace.sheets);
-  currentSheetId = $state<string>(_workspace.currentSheetId);
+export class AppState {
+  sheets = $state.raw<Sheet[]>([]);
+  currentSheetId = $state<string>('');
   storageStatus = $state<'saved' | 'saving' | 'error'>('saved');
   storageError = $state<string>('');
-  lastSavedAt = $state<number | null>(_workspace.updatedAt);
+  lastSavedAt = $state<number | null>(null);
 
-  // Input palette
-  selectedDuration = $state<Duration>('4');
-  isDotted = $state(false);
-  isTriplet = $state(false);
-  chordMode = $state(false);
-  selectedVoice = $state<Voice>(1);
+  /** Input cursor and selection (see entry.ts). */
+  cursor = $state.raw<Cursor>({ staffId: null, measureIndex: 0, voice: 1, selectedNoteId: null, lastInputNoteId: null, measureSelected: false });
+  /** Duration, dot, triplet and chord mode for the next note. */
+  palette = $state.raw<Palette>({ ...DEFAULT_PALETTE });
   /** Tap on the staff to place notes (MuseScore "note input" mode). */
   inputMode = $state(false);
   lyricEditing = $state(false);
-
-  // Cursor and selection
-  activeStaffId = $state<string | null>(null);
-  cursorMeasureIndex = $state(0);
-  selectedNoteId = $state<string | null>(null);
-  /** The last note entered while nothing was selected (target for chord/tie/arrow keys). */
-  lastInputNoteId = $state<string | null>(null);
-  measureSelected = $state(false);
   hoveredMidi = $state<number | null>(null);
 
   // Playback
   isPlaying = $state(false);
-  playingNoteIds = $state<string[]>([]);
+  playingNoteIds = $state.raw<string[]>([]);
   playingMeasureIndex = $state<number | null>(null);
   playbackFocus = $state<PlaybackFocus>('all');
   othersLevel = $state<OthersLevel>(readPref('hangvilla-others', ['mute', 'soft', 'full'] as const, 'soft'));
@@ -106,36 +87,79 @@ class AppState {
   scoreSettingsOpen = $state(false);
   scoreZoom = $state(readZoomPref());
   notice = $state<Notice | null>(null);
-  segmentClipboard = $state<Measure[] | null>(null);
-  undoHistory = $state<HistorySnapshot[]>([]);
-  redoHistory = $state<HistorySnapshot[]>([]);
+  segmentClipboard = $state.raw<Measure[] | null>(null);
 
-  private historyDepth = 0;
-  private historyBefore: HistorySnapshot | null = null;
-  private historyChanged = false;
+  /** Sounds pitches the user just entered or selected (set by the app shell). */
+  onAudition: (midis: number[]) => void = () => {};
+
+  private history = $state.raw<History<Snapshot>>(createHistory(150));
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private storage: WorkspaceStorage | undefined;
+
+  constructor(workspace: StoredWorkspace, storage?: WorkspaceStorage) {
+    this.storage = storage;
+    this.sheets = workspace.sheets;
+    this.currentSheetId = workspace.currentSheetId;
+    this.lastSavedAt = workspace.updatedAt;
+    this.cursor = initialCursor(this.currentSheet);
+  }
+
+  // ───────────────────────────── reads
 
   get currentSheet(): Sheet {
     return this.sheets.find(s => s.id === this.currentSheetId) ?? this.sheets[0];
   }
 
-  get canUndo(): boolean { return this.undoHistory.length > 0; }
-  get canRedo(): boolean { return this.redoHistory.length > 0; }
+  get entryState(): EntryState {
+    return { sheet: this.currentSheet, cursor: this.cursor, palette: this.palette };
+  }
+
+  get canUndo(): boolean { return this.history.past.length > 0; }
+  get canRedo(): boolean { return this.history.future.length > 0; }
+
+  get activeStaffId(): string | null { return this.cursor.staffId; }
+  get cursorMeasureIndex(): number { return this.cursor.measureIndex; }
+  get selectedNoteId(): string | null { return this.cursor.selectedNoteId; }
+  get lastInputNoteId(): string | null { return this.cursor.lastInputNoteId; }
+  get measureSelected(): boolean { return this.cursor.measureSelected; }
+  get selectedVoice(): 1 | 2 { return this.cursor.voice; }
+  get selectedDuration() { return this.palette.duration; }
+  get isDotted(): boolean { return this.palette.dotted; }
+  get isTriplet(): boolean { return this.palette.triplet; }
+  get chordMode(): boolean { return this.palette.chordMode; }
 
   get activeStaff() {
     const sheet = this.currentSheet;
-    return sheet.staves.find(staff => staff.id === this.activeStaffId) ?? sheet.staves[0] ?? null;
-  }
-
-  get selectedNote(): Note | null {
-    return locateNote(this.currentSheet, this.selectedNoteId)?.note ?? null;
+    return sheet.staves.find(staff => staff.id === this.cursor.staffId) ?? sheet.staves[0] ?? null;
   }
 
   /** The note that palette changes apply to: the selection, or the note just entered. */
   get focusNoteId(): string | null {
-    if (this.selectedNoteId && locateNote(this.currentSheet, this.selectedNoteId)) return this.selectedNoteId;
-    if (this.lastInputNoteId && locateNote(this.currentSheet, this.lastInputNoteId)) return this.lastInputNoteId;
-    return null;
+    return focusNoteId(this.entryState);
+  }
+
+  /** Where the next note goes (also where the caret is drawn). */
+  get insertionPoint(): InsertionPoint | null {
+    return insertionPoint(this.entryState);
+  }
+
+  // ───────────────────────────── note entry
+
+  /** Run a note-entry command (typing, piano, tapping, navigation, palette). */
+  run(command: EntryCommand, options: { silent?: boolean } = {}): EntryResult {
+    const result = applyEntry(this.entryState, command);
+    this.setCurrentSheet(result.state.sheet);
+    this.cursor = result.state.cursor;
+    this.palette = result.state.palette;
+    if (result.notice) this.notify(result.notice.text, result.notice.tone);
+    if (result.audition.length && !options.silent) this.onAudition(result.audition);
+    return result;
+  }
+
+  toggleInputMode(on = !this.inputMode): void {
+    this.inputMode = on;
+    if (!on) this.hoveredMidi = null;
   }
 
   // ───────────────────────────── notices
@@ -148,10 +172,12 @@ class AppState {
 
   // ───────────────────────────── persistence & history
 
-  private persistWorkspace(): boolean {
-    this.storageStatus = 'saving';
+  /** Write the workspace now (also flushes a pending debounced save). */
+  saveNow(): boolean {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
     try {
-      const saved = saveWorkspace(this.sheets, this.currentSheetId);
+      const saved = saveWorkspace(this.sheets, this.currentSheetId, this.storage);
       this.lastSavedAt = saved.updatedAt;
       this.storageError = '';
       this.storageStatus = 'saved';
@@ -163,109 +189,73 @@ class AppState {
     }
   }
 
-  saveNow(): boolean {
-    return this.persistWorkspace();
+  private scheduleSave(): void {
+    this.storageStatus = 'saving';
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => this.saveNow(), SAVE_DELAY_MS);
   }
 
-  private createSnapshot(): HistorySnapshot {
-    return {
-      sheets: JSON.parse(JSON.stringify(this.sheets)) as Sheet[],
-      currentSheetId: this.currentSheetId,
-      activeStaffId: this.activeStaffId,
-      selectedNoteId: this.selectedNoteId,
-      cursorMeasureIndex: this.cursorMeasureIndex,
-      selectedVoice: this.selectedVoice,
-      measureSelected: this.measureSelected,
-    };
+  private snapshot(): Snapshot {
+    return { sheets: this.sheets, currentSheetId: this.currentSheetId, cursor: this.cursor };
   }
 
-  private restoreSnapshot(snapshot: HistorySnapshot): void {
-    this.sheets = JSON.parse(JSON.stringify(snapshot.sheets)) as Sheet[];
-    this.currentSheetId = snapshot.currentSheetId;
-    this.activeStaffId = snapshot.activeStaffId;
-    this.selectedNoteId = snapshot.selectedNoteId;
-    this.cursorMeasureIndex = snapshot.cursorMeasureIndex;
-    this.selectedVoice = snapshot.selectedVoice;
-    this.measureSelected = snapshot.measureSelected;
-    this.lastInputNoteId = null;
-    this.syncInputFromSelection();
-    this.persistWorkspace();
-  }
-
-  private pushUndo(snapshot: HistorySnapshot): void {
-    this.undoHistory = [...this.undoHistory, snapshot].slice(-HISTORY_LIMIT);
-    this.redoHistory = [];
-  }
-
-  /** Group several mutations into one undo step. */
-  batch<T>(fn: () => T): T {
-    this.beginHistoryBatch();
-    try {
-      return fn();
-    } finally {
-      this.endHistoryBatch();
-    }
-  }
-
-  beginHistoryBatch(): void {
-    if (this.historyDepth === 0) {
-      this.historyBefore = this.createSnapshot();
-      this.historyChanged = false;
-    }
-    this.historyDepth += 1;
-  }
-
-  endHistoryBatch(): void {
-    if (this.historyDepth <= 0) return;
-    this.historyDepth -= 1;
-    if (this.historyDepth === 0) {
-      if (this.historyChanged && this.historyBefore) this.pushUndo(this.historyBefore);
-      this.historyBefore = null;
-      this.historyChanged = false;
-    }
-  }
-
-  private mutSheets(fn: (sheets: Sheet[]) => Sheet[]): boolean {
-    const before = this.historyDepth > 0 ? null : this.createSnapshot();
-    const beforeJson = JSON.stringify(this.sheets);
-    const next = fn(this.sheets.map(sheet => sheet));
-    if (JSON.stringify(next) === beforeJson) return false;
-    if (this.historyDepth > 0) this.historyChanged = true;
-    else if (before) this.pushUndo(before);
+  /** Replace all sheets; records one undo step when anything changed. */
+  private setSheets(next: Sheet[]): boolean {
+    if (next.length === this.sheets.length && next.every((sheet, index) => sheet === this.sheets[index])) return false;
+    if (JSON.stringify(next) === JSON.stringify(this.sheets)) return false;
+    this.history = record(this.history, this.snapshot());
     this.sheets = next;
-    this.persistWorkspace();
+    this.scheduleSave();
     return true;
   }
 
-  /** Apply a change to the current sheet. Returns false when nothing changed. */
+  private setCurrentSheet(next: Sheet): boolean {
+    const current = this.currentSheet;
+    if (next === current || JSON.stringify(next) === JSON.stringify(current)) return false;
+    this.history = record(this.history, this.snapshot());
+    this.sheets = this.sheets.map(sheet => sheet.id === current.id ? next : sheet);
+    this.scheduleSave();
+    return true;
+  }
+
+  /** Apply an edit to the current sheet. `null` rejects it. Returns whether the score changed. */
   private edit(fn: (sheet: Sheet) => Sheet | null): boolean {
-    let rejected = false;
-    const changed = this.mutSheets(sheets => sheets.map(sheet => {
-      if (sheet.id !== this.currentSheetId) return sheet;
-      const next = fn(sheet);
-      if (!next) {
-        rejected = true;
-        return sheet;
-      }
-      return equalizeMeasureCounts(next);
-    }));
-    return changed && !rejected;
+    const next = fn(this.currentSheet);
+    if (!next) return false;
+    const changed = this.setCurrentSheet(equalizeMeasureCounts(next));
+    this.cursor = normalizeCursor(this.currentSheet, this.cursor);
+    return changed;
+  }
+
+  private moveCursor(patch: Partial<Cursor>): void {
+    this.cursor = normalizeCursor(this.currentSheet, { ...this.cursor, ...patch });
+  }
+
+  /** Group the changes of a gesture (e.g. dragging a note) into one undo step. */
+  beginGesture(): void {
+    this.history = beginGesture(this.history, this.snapshot());
+  }
+
+  endGesture(): void {
+    this.history = endGesture(this.history);
   }
 
   undo(): void {
-    const previous = this.undoHistory[this.undoHistory.length - 1];
-    if (!previous) return;
-    this.redoHistory = [...this.redoHistory, this.createSnapshot()].slice(-HISTORY_LIMIT);
-    this.undoHistory = this.undoHistory.slice(0, -1);
-    this.restoreSnapshot(previous);
+    const result = undo(this.history, this.snapshot());
+    if (result) this.restore(result.history, result.restore);
   }
 
   redo(): void {
-    const next = this.redoHistory[this.redoHistory.length - 1];
-    if (!next) return;
-    this.undoHistory = [...this.undoHistory, this.createSnapshot()].slice(-HISTORY_LIMIT);
-    this.redoHistory = this.redoHistory.slice(0, -1);
-    this.restoreSnapshot(next);
+    const result = redo(this.history, this.snapshot());
+    if (result) this.restore(result.history, result.restore);
+  }
+
+  private restore(history: History<Snapshot>, snapshot: Snapshot): void {
+    this.history = history;
+    this.sheets = snapshot.sheets;
+    this.currentSheetId = snapshot.currentSheetId;
+    this.cursor = normalizeCursor(this.currentSheet, snapshot.cursor);
+    this.scheduleSave();
   }
 
   // ───────────────────────────── sheets
@@ -273,23 +263,14 @@ class AppState {
   selectSheet(id: string): void {
     if (!this.sheets.some(sheet => sheet.id === id)) return;
     this.currentSheetId = id;
-    this.activeStaffId = this.currentSheet.staves[0]?.id ?? null;
-    this.resetCursor();
-    this.persistWorkspace();
-  }
-
-  private resetCursor(): void {
-    this.selectedNoteId = null;
-    this.lastInputNoteId = null;
-    this.cursorMeasureIndex = 0;
-    this.measureSelected = false;
-    this.selectedVoice = 1;
+    this.cursor = initialCursor(this.currentSheet);
     this.lyricEditing = false;
+    this.scheduleSave();
   }
 
   addSheet(title: string): void {
     const sheet = createNewSheet(title || 'Untitled');
-    this.mutSheets(sheets => [...sheets, sheet]);
+    this.setSheets([...this.sheets, sheet]);
     this.selectSheet(sheet.id);
   }
 
@@ -306,14 +287,14 @@ class AppState {
         for (const note of measure.notes) note.id = genId();
       }
     }
-    this.mutSheets(sheets => [...sheets, copy]);
+    this.setSheets([...this.sheets, copy]);
   }
 
   deleteSheet(id: string): void {
     if (this.sheets.length <= 1) return;
     const index = this.sheets.findIndex(sheet => sheet.id === id);
     const nextId = this.sheets[index === 0 ? 1 : index - 1]?.id ?? this.sheets[0].id;
-    this.mutSheets(sheets => sheets.filter(sheet => sheet.id !== id));
+    this.setSheets(this.sheets.filter(sheet => sheet.id !== id));
     if (this.currentSheetId === id) this.selectSheet(nextId);
     void deleteTraceProject(id).catch(() => { /* score deletion must still succeed without IndexedDB */ });
   }
@@ -321,22 +302,13 @@ class AppState {
   renameSheet(id: string, title: string): void {
     const value = title.trim();
     if (!value) return;
-    this.mutSheets(sheets => sheets.map(sheet => sheet.id === id ? { ...sheet, title: value } : sheet));
+    this.setSheets(this.sheets.map(sheet => sheet.id === id ? { ...sheet, title: value } : sheet));
   }
 
-  importSheet(json: string): boolean {
-    try {
-      this.importSheetObject(JSON.parse(json) as Sheet);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  importSheetObject(sheet: Sheet): void {
-    const imported = normalizeSheet(sheet, sheet?.title || 'Imported score');
-    imported.id = genId();
-    this.mutSheets(sheets => [...sheets, imported]);
+  /** Add a normalised score (from interchange.ts) under a fresh id and open it. */
+  addImportedSheet(sheet: Sheet): void {
+    const imported = { ...sheet, id: genId() };
+    this.setSheets([...this.sheets, imported]);
     this.selectSheet(imported.id);
   }
 
@@ -352,9 +324,8 @@ class AppState {
       timeSignature: ts,
       staves: sheet.staves.map(staff => ({ ...staff, measures: reflowMeasuresForTimeSignature(staff.measures, ts) })),
     }));
-    this.cursorMeasureIndex = Math.min(this.cursorMeasureIndex, measureCount(this.currentSheet) - 1);
-    const location = locateNote(this.currentSheet, this.selectedNoteId);
-    if (location) this.cursorMeasureIndex = location.measureIndex;
+    const location = locateNote(this.currentSheet, this.cursor.selectedNoteId);
+    if (location) this.moveCursor({ measureIndex: location.measureIndex });
   }
 
   setKeySignature(keySignature: number): void {
@@ -377,18 +348,15 @@ class AppState {
 
   addStaff(choirVoice?: ChoirVoice, clef?: Clef): void {
     const sheet = this.currentSheet;
-    const used = new Set(sheet.staves.flatMap(staff => [staff.choirVoice, staff.voice2ChoirVoice]).filter(Boolean));
-    const voice = choirVoice ?? CHOIR_VOICES.find(candidate => !used.has(candidate));
-    const staff = createEmptyStaff(clef ?? (voice ? choirVoiceClef(voice) : 'treble'), voice);
-    const activeIndex = sheet.staves.findIndex(candidate => candidate.id === this.activeStaffId);
+    const role = choirVoice ?? unusedRoles(sheet, CHOIR_VOICES)[0];
+    const staff = createEmptyStaff(clef ?? (role ? choirVoiceClef(role) : 'treble'), role);
+    const activeIndex = sheet.staves.findIndex(candidate => candidate.id === this.cursor.staffId);
     this.edit(current => {
       const staves = [...current.staves];
       staves.splice(activeIndex >= 0 ? activeIndex + 1 : staves.length, 0, staff);
       return { ...current, staves };
     });
-    this.activeStaffId = staff.id;
-    this.selectedNoteId = null;
-    this.measureSelected = false;
+    this.moveCursor({ staffId: staff.id, selectedNoteId: null, lastInputNoteId: null, measureSelected: false, voice: 1 });
   }
 
   removeStaff(staffId: string): void {
@@ -397,12 +365,6 @@ class AppState {
       return;
     }
     this.edit(sheet => ({ ...sheet, staves: sheet.staves.filter(staff => staff.id !== staffId) }));
-    if (this.activeStaffId === staffId) {
-      this.activeStaffId = this.currentSheet.staves[0]?.id ?? null;
-      this.selectedNoteId = null;
-      this.lastInputNoteId = null;
-      this.measureSelected = false;
-    }
     if (typeof this.playbackFocus === 'object' && this.playbackFocus.staffId === staffId) this.playbackFocus = 'all';
   }
 
@@ -456,438 +418,20 @@ class AppState {
       this.notify('Only staves without a second voice can be merged', 'warn');
       return;
     }
-    this.activeStaffId = staffId;
-    this.selectedNoteId = null;
+    this.moveCursor({ staffId, selectedNoteId: null });
     if (typeof this.playbackFocus === 'object' && this.playbackFocus.staffId === next.id) this.playbackFocus = { staffId };
   }
 
   splitVoices(staffId: string): void {
-    let newStaffId: string | null = null;
-    this.edit(sheet => {
-      const result = splitStaffVoices(sheet, staffId);
-      if (!result) return null;
-      newStaffId = result.newStaffId;
-      return result.sheet;
-    });
-    if (newStaffId) {
-      this.selectedNoteId = null;
-      this.selectedVoice = 1;
-    }
-  }
-
-  // ───────────────────────────── cursor & selection
-
-  private syncInputFromSelection(): void {
-    const note = this.selectedNote;
-    if (!note) return;
-    this.selectedDuration = note.duration;
-    this.isDotted = note.dotted;
-    this.isTriplet = !!note.triplet;
-    this.selectedVoice = note.voice === 2 ? 2 : 1;
-  }
-
-  selectNote(noteId: string | null, options: { toggle?: boolean } = {}): void {
-    if (!noteId) {
-      this.clearSelection();
-      return;
-    }
-    if (options.toggle && this.selectedNoteId === noteId) {
-      this.clearSelection();
-      return;
-    }
-    const location = locateNote(this.currentSheet, noteId);
-    if (!location) return;
-    this.activeStaffId = location.staff.id;
-    this.selectedNoteId = noteId;
-    this.cursorMeasureIndex = location.measureIndex;
-    this.measureSelected = false;
-    this.lastInputNoteId = null;
-    this.syncInputFromSelection();
-  }
-
-  clearSelection(): void {
-    const location = locateNote(this.currentSheet, this.selectedNoteId);
-    if (location) {
-      this.cursorMeasureIndex = location.measureIndex;
-      this.lastInputNoteId = location.note.id;
-    }
-    this.selectedNoteId = null;
-    this.measureSelected = false;
-  }
-
-  /** Put the input cursor at the end of a measure for a staff. */
-  placeCursor(staffId: string, measureIndex: number, options: { selectMeasure?: boolean; voice?: Voice } = {}): void {
-    this.activeStaffId = staffId;
-    this.cursorMeasureIndex = Math.max(0, Math.min(measureIndex, measureCount(this.currentSheet)));
-    this.selectedNoteId = null;
-    this.lastInputNoteId = null;
-    this.measureSelected = !!options.selectMeasure;
-    if (options.voice) this.selectedVoice = options.voice;
-  }
-
-  setSelectedVoice(voice: Voice): void {
-    if (this.selectedVoice === voice) return;
-    this.selectedVoice = voice;
-    this.selectedNoteId = null;
-    this.lastInputNoteId = null;
-  }
-
-  /** Arrow left/right navigation. */
-  moveSelection(direction: 1 | -1): void {
-    const sheet = this.currentSheet;
-    if (this.selectedNoteId) {
-      const neighbor = neighborGroup(sheet, this.selectedNoteId, direction);
-      if (neighbor) this.selectNote(neighbor.noteId);
-      else if (direction === 1) {
-        const location = locateNote(sheet, this.selectedNoteId);
-        this.selectedNoteId = null;
-        if (location) this.cursorMeasureIndex = location.measureIndex;
-      }
-      return;
-    }
-    const staff = this.activeStaff;
-    if (!staff) return;
-    if (direction === -1) {
-      const previous = this.lastInputNoteId && locateNote(sheet, this.lastInputNoteId)
-        ? locateNote(sheet, this.lastInputNoteId)!.note.id
-        : lastGroupBefore(staff, this.selectedVoice, this.cursorMeasureIndex)?.[0]?.id;
-      if (previous) this.selectNote(groupRootId(sheet, previous));
-      return;
-    }
-    const count = measureCount(sheet);
-    if (this.cursorMeasureIndex < count - 1) this.placeCursor(staff.id, this.cursorMeasureIndex + 1);
-  }
-
-  /** Alt+arrow: move the cursor to the staff above/below at the same measure. */
-  moveStaffFocus(direction: 1 | -1): void {
-    const staves = this.currentSheet.staves;
-    const index = staves.findIndex(staff => staff.id === this.activeStaffId);
-    const target = staves[Math.max(0, Math.min(staves.length - 1, (index < 0 ? 0 : index) + direction))];
-    if (!target) return;
-    const measureIndex = locateNote(this.currentSheet, this.selectedNoteId)?.measureIndex ?? this.cursorMeasureIndex;
-    this.placeCursor(target.id, measureIndex);
-  }
-
-  selectMeasure(staffId: string, measureIndex: number): void {
-    this.placeCursor(staffId, measureIndex, { selectMeasure: true });
-  }
-
-  // ───────────────────────────── note entry
-
-  private referenceMidi(): number {
-    const sheet = this.currentSheet;
-    const focus = locateNote(sheet, this.focusNoteId);
-    if (focus && !focus.note.isRest) return midiOf(focus.note, sheet.keySignature);
-    const staff = this.activeStaff;
-    if (!staff) return 60;
-    const previous = lastGroupBefore(staff, this.selectedVoice, this.cursorMeasureIndex)?.find(note => !note.isRest);
-    if (previous) return midiOf(previous, sheet.keySignature);
-    const role = this.selectedVoice === 2 ? staff.voice2ChoirVoice : staff.choirVoice;
-    if (role) return CHOIR_VOICE_CENTER_MIDI[role];
-    const clef = this.selectedVoice === 2 ? staff.voice2Clef ?? staff.clef : staff.clef;
-    return clefDefaultMidi(clef);
-  }
-
-  pitchForMidi(midi: number): Pitch {
-    const note = midiToNoteInKey(midi, this.currentSheet.keySignature);
-    return { name: note.name, accidental: note.accidental, octave: note.octave };
-  }
-
-  /** Letter-name entry (A–G): nearest octave to the previous note. */
-  enterLetter(name: NoteName, options: { chord?: boolean } = {}): void {
-    const reference = this.referenceMidi();
-    const pitch = nearestPitchForLetter(name, reference, this.currentSheet.keySignature);
-    this.enterPitch({ name: pitch.name, accidental: pitch.accidental, octave: pitch.octave }, options);
-  }
-
-  enterMidi(midi: number, options: { chord?: boolean } = {}): void {
-    this.enterPitch(this.pitchForMidi(midi), options);
-  }
-
-  /**
-   * Enter a pitch:
-   * - chord mode / Shift: add it to the selected (or last entered) chord;
-   * - a note is selected: overwrite its pitch and move to the next note;
-   * - otherwise: insert a new note at the input cursor.
-   */
-  enterPitch(pitch: Pitch, options: { chord?: boolean } = {}): void {
-    const sheet = this.currentSheet;
-    const staff = this.activeStaff;
-    if (!staff) return;
-
-    if (options.chord || this.chordMode) {
-      const target = this.focusNoteId;
-      if (target) {
-        let added: string | null = null;
-        const changed = this.edit(current => {
-          const result = addChordTone(current, target, pitch);
-          if (!result) return null;
-          added = result.noteId;
-          return result.sheet;
-        });
-        if (changed && added) {
-          if (this.selectedNoteId) this.selectedNoteId = added;
-          else this.lastInputNoteId = added;
-        }
-        return;
-      }
-    }
-
-    if (this.selectedNoteId) {
-      const location = locateNote(sheet, this.selectedNoteId);
-      if (location) {
-        const rootId = groupOf(location.measure, location.note.id)[0]?.id ?? location.note.id;
-        this.batch(() => {
-          this.edit(current => setGroupRest(current, rootId, false, pitch));
-        });
-        const next = neighborGroup(this.currentSheet, rootId, 1);
-        if (next) {
-          this.selectNote(next.noteId);
-        } else {
-          this.selectedNoteId = null;
-          this.lastInputNoteId = rootId;
-          this.cursorMeasureIndex = location.measureIndex;
-        }
-        return;
-      }
-    }
-
-    this.insertAtCursor({ isRest: false, pitches: [pitch] });
-  }
-
-  enterRest(): void {
-    const sheet = this.currentSheet;
-    if (this.selectedNoteId) {
-      const location = locateNote(sheet, this.selectedNoteId);
-      if (!location) return;
-      const rootId = groupRootId(sheet, location.note.id);
-      this.edit(current => setGroupRest(current, rootId, true));
-      const next = neighborGroup(this.currentSheet, rootId, 1);
-      if (next) this.selectNote(next.noteId);
-      else {
-        this.selectedNoteId = null;
-        this.lastInputNoteId = rootId;
-        this.cursorMeasureIndex = location.measureIndex;
-      }
-      return;
-    }
-    this.insertAtCursor({ isRest: true, pitches: [] });
-  }
-
-  /** Tap-to-place in input mode. */
-  placeNoteAt(staffId: string, measureIndex: number, midi: number | null, voice: Voice = this.selectedVoice): void {
-    this.activeStaffId = staffId;
-    this.cursorMeasureIndex = measureIndex;
-    this.selectedVoice = voice;
-    this.selectedNoteId = null;
-    this.measureSelected = false;
-    if (midi === null) this.insertAtCursor({ isRest: true, pitches: [] });
-    else this.insertAtCursor({ isRest: false, pitches: [this.pitchForMidi(midi)] });
-  }
-
-  private insertAtCursor(content: { isRest: boolean; pitches: Pitch[] }, options: { beforeNoteId?: string | null; tie?: boolean } = {}): string | null {
-    const staff = this.activeStaff;
-    if (!staff) return null;
-    // Sequential entry: the next note goes right after the last entered one,
-    // in front of anything that already follows it in that measure.
-    let beforeNoteId = options.beforeNoteId ?? undefined;
-    let targetMeasure = this.cursorMeasureIndex;
-    const sequential = !beforeNoteId;
-    if (sequential && this.lastInputNoteId) {
-      const last = locateNote(this.currentSheet, this.lastInputNoteId);
-      if (last && last.staff.id === staff.id && last.voice === this.selectedVoice) {
-        const next = neighborGroup(this.currentSheet, last.note.id, 1);
-        targetMeasure = last.measureIndex;
-        if (next && next.measureIndex === last.measureIndex) beforeNoteId = next.noteId;
-      }
-    }
-    let result: { measureIndex: number; noteIds: string[] } | null = null;
-    const changed = this.edit(sheet => {
-      const inserted = insertGroup(sheet, {
-        staffId: staff.id,
-        voice: this.selectedVoice,
-        measureIndex: targetMeasure,
-        beforeNoteId,
-        template: {
-          duration: this.selectedDuration,
-          dotted: this.isDotted,
-          triplet: this.isTriplet,
-          isRest: content.isRest,
-          pitches: content.pitches,
-          tie: options.tie,
-        },
-      });
-      if (!inserted) return null;
-      result = { measureIndex: inserted.measureIndex, noteIds: inserted.noteIds };
-      return inserted.sheet;
-    });
-    if (!changed || !result) {
-      this.notify('That note is longer than a measure', 'warn');
-      return null;
-    }
-    const { measureIndex, noteIds } = result as { measureIndex: number; noteIds: string[] };
-    this.activeStaffId = staff.id;
-    this.cursorMeasureIndex = measureIndex;
-    this.measureSelected = false;
-    if (sequential) {
-      this.selectedNoteId = null;
-      this.lastInputNoteId = noteIds[0] ?? null;
-    }
-    return noteIds[0] ?? null;
-  }
-
-  /** Insert a note/rest with the current duration in front of the selection (Ctrl+Shift+letter / Insert). */
-  insertBeforeSelection(pitch: Pitch | null): void {
-    const selected = this.selectedNoteId;
-    if (!selected) {
-      if (pitch) this.enterPitch(pitch);
-      else this.enterRest();
-      return;
-    }
-    const location = locateNote(this.currentSheet, selected);
-    if (!location) return;
-    this.activeStaffId = location.staff.id;
-    this.selectedVoice = location.voice;
-    this.cursorMeasureIndex = location.measureIndex;
-    this.insertAtCursor(pitch ? { isRest: false, pitches: [pitch] } : { isRest: true, pitches: [] }, { beforeNoteId: selected });
-    const after = locateNote(this.currentSheet, selected);
-    if (after) this.cursorMeasureIndex = after.measureIndex;
-  }
-
-  // ───────────────────────────── palette (applies to the focus note when there is one)
-
-  setSelectedDuration(duration: Duration): void {
-    this.selectedDuration = duration;
-    this.applyRhythm({ duration, dotted: this.isDotted, triplet: this.isTriplet });
-  }
-
-  toggleDotted(): void {
-    this.isDotted = !this.isDotted;
-    this.applyRhythm({ duration: this.selectedDuration, dotted: this.isDotted, triplet: this.isTriplet });
-  }
-
-  toggleTriplet(): void {
-    this.isTriplet = !this.isTriplet;
-    this.applyRhythm({ duration: this.selectedDuration, dotted: this.isDotted, triplet: this.isTriplet });
-  }
-
-  private applyRhythm(patch: { duration: Duration; dotted: boolean; triplet: boolean }): void {
-    const target = this.selectedNoteId;
-    if (!target || !locateNote(this.currentSheet, target)) return;
-    const ok = this.edit(sheet => setGroupRhythm(sheet, target, patch));
-    const note = locateNote(this.currentSheet, target);
-    if (!ok && note && (note.note.duration !== patch.duration || note.note.dotted !== patch.dotted || !!note.note.triplet !== patch.triplet)) {
-      this.notify('That duration does not fit in a measure', 'warn');
-    }
-    this.syncInputFromSelection();
-    if (note) this.cursorMeasureIndex = note.measureIndex;
-  }
-
-  /** ♯ ♭ ♮ buttons: re-spell the focus note with an explicit accidental. */
-  setAccidental(accidental: Accidental): void {
-    const target = this.focusNoteId;
-    if (!target) return;
-    const location = locateNote(this.currentSheet, target);
-    if (!location || location.note.isRest) return;
-    const next = location.note.accidental === accidental ? '' : accidental;
-    this.edit(sheet => setPitch(sheet, target, { name: location.note.noteName, accidental: next, octave: location.note.octave }));
-  }
-
-  /** Arrow up/down (semitones) or Ctrl+arrow (octaves) on the focus note. */
-  transposeFocus(semitones: number): void {
-    const target = this.focusNoteId;
-    if (!target) return;
-    const location = locateNote(this.currentSheet, target);
-    if (!location || location.note.isRest) return;
-    const pitch = transposePitch(
-      { name: location.note.noteName, accidental: location.note.accidental, octave: location.note.octave },
-      semitones,
-      this.currentSheet.keySignature,
-    );
-    this.edit(sheet => setPitch(sheet, target, pitch));
-  }
-
-  /** Drag a note head to a new pitch (one undo step per drag via batch). */
-  setNotePitch(noteId: string, pitch: Pitch): void {
-    this.edit(sheet => setPitch(sheet, noteId, pitch));
-  }
-
-  toggleTie(): void {
-    const target = this.focusNoteId;
-    if (!target) return;
-    const sheet = this.currentSheet;
-    const location = locateNote(sheet, target);
-    if (!location || location.note.isRest) return;
-    const group = groupOf(location.measure, target);
-    const tied = group.some(note => note.tie);
-    const next = neighborGroup(sheet, group[0].id, 1);
-    if (tied || next) {
-      this.edit(current => setTie(current, target, !tied));
-      return;
-    }
-    // MuseScore behaviour: tie from the last entered note adds a tied copy.
-    this.batch(() => {
-      this.edit(current => setTie(current, target, true));
-      this.activeStaffId = location.staff.id;
-      this.selectedVoice = location.voice;
-      this.cursorMeasureIndex = location.measureIndex;
-      this.selectedNoteId = null;
-      this.insertAtCursor({
-        isRest: false,
-        pitches: group.map(note => ({ name: note.noteName, accidental: note.accidental, octave: note.octave })),
-      });
-    });
-  }
-
-  /** Delete key. */
-  deleteSelection(): void {
-    if (this.selectedNoteId) {
-      const location = locateNote(this.currentSheet, this.selectedNoteId);
-      if (!location) return;
-      const neighbor = neighborGroup(this.currentSheet, groupRootId(this.currentSheet, location.note.id), -1);
-      this.edit(sheet => removeNote(sheet, location.note.id));
-      this.selectedNoteId = null;
-      this.lastInputNoteId = neighbor?.noteId ?? null;
-      this.cursorMeasureIndex = location.measureIndex;
-      return;
-    }
-    if (this.measureSelected && this.activeStaffId) {
-      const staffId = this.activeStaffId;
-      this.edit(sheet => clearMeasure(sheet, staffId, this.cursorMeasureIndex));
-      return;
-    }
-    this.backspace();
-  }
-
-  /** Backspace at the cursor: remove the previous chord group in the cursor's measure. */
-  backspace(): void {
-    if (this.selectedNoteId) {
-      this.deleteSelection();
-      return;
-    }
-    const staff = this.activeStaff;
-    if (!staff) return;
-    const measure = staff.measures[this.cursorMeasureIndex];
-    let groups = chordGroups(voiceNotes(measure, this.selectedVoice));
-    let measureIndex = this.cursorMeasureIndex;
-    if (!groups.length && measureIndex > 0) {
-      measureIndex -= 1;
-      groups = chordGroups(voiceNotes(staff.measures[measureIndex], this.selectedVoice));
-    }
-    const last = groups[groups.length - 1];
-    if (!last) return;
-    this.edit(sheet => removeGroup(sheet, last[0].id));
-    this.cursorMeasureIndex = measureIndex;
-    const remaining = lastGroupBefore(this.activeStaff!, this.selectedVoice, measureIndex);
-    this.lastInputNoteId = remaining?.[0]?.id ?? null;
+    const changed = this.edit(sheet => splitStaffVoices(sheet, staffId)?.sheet ?? null);
+    if (changed) this.moveCursor({ selectedNoteId: null, lastInputNoteId: null, voice: 1 });
   }
 
   // ───────────────────────────── measures
 
   insertMeasureAt(index: number): void {
     this.edit(sheet => insertMeasure(sheet, index));
-    this.cursorMeasureIndex = index;
-    this.selectedNoteId = null;
+    this.moveCursor({ measureIndex: index, selectedNoteId: null, lastInputNoteId: null });
   }
 
   appendMeasure(): void {
@@ -898,13 +442,10 @@ class AppState {
 
   deleteMeasureAt(index: number): void {
     this.edit(sheet => deleteMeasure(sheet, index));
-    this.cursorMeasureIndex = Math.max(0, Math.min(index, measureCount(this.currentSheet) - 1));
-    this.selectedNoteId = null;
-    this.lastInputNoteId = null;
-    this.measureSelected = false;
+    this.moveCursor({ measureIndex: index, selectedNoteId: null, lastInputNoteId: null, measureSelected: false });
   }
 
-  toggleRepeat(kind: 'start' | 'end', index = this.cursorMeasureIndex): void {
+  toggleRepeat(kind: 'start' | 'end', index = this.cursor.measureIndex): void {
     this.edit(sheet => {
       const current = sheet.staves[0]?.measures[index];
       if (!current) return sheet;
@@ -926,11 +467,10 @@ class AppState {
   }
 
   copyMeasure(): string | null {
-    const staff = this.activeStaff;
-    const measure = staff?.measures[this.cursorMeasureIndex];
+    const measure = this.activeStaff?.measures[this.cursor.measureIndex];
     if (!measure) return null;
     this.segmentClipboard = [cloneMeasureContent(measure)];
-    this.notify(`Copied measure ${this.cursorMeasureIndex + 1}`);
+    this.notify(`Copied measure ${this.cursor.measureIndex + 1}`);
     return JSON.stringify({ kind: SEGMENT_CLIPBOARD_KIND, version: 2, measures: this.segmentClipboard });
   }
 
@@ -955,8 +495,7 @@ class AppState {
     try {
       const payload = JSON.parse(text) as { kind?: string; measures?: unknown };
       if (payload.kind !== SEGMENT_CLIPBOARD_KIND || !Array.isArray(payload.measures)) return false;
-      const measures = normalizeSheet({ staves: [{ measures: payload.measures }] }).staves[0].measures;
-      this.segmentClipboard = measures;
+      this.segmentClipboard = normalizeSheet({ staves: [{ measures: payload.measures }] }).staves[0].measures;
       return this.pasteMeasure();
     } catch {
       return false;
@@ -967,10 +506,11 @@ class AppState {
     const staff = this.activeStaff;
     if (!staff || !this.segmentClipboard?.length) return false;
     const content = this.segmentClipboard;
-    const changed = this.edit(sheet => pasteMeasures(sheet, staff.id, this.cursorMeasureIndex, content));
+    const index = this.cursor.measureIndex;
+    const changed = this.edit(sheet => pasteMeasures(sheet, staff.id, index, content));
     if (changed) {
-      this.selectedNoteId = null;
-      this.notify(`Pasted into measure ${this.cursorMeasureIndex + 1}`);
+      this.moveCursor({ selectedNoteId: null });
+      this.notify(`Pasted into measure ${index + 1}`);
     }
     return changed;
   }
@@ -997,21 +537,23 @@ class AppState {
   startLyrics(): void {
     let target = this.focusNoteId;
     if (!target) {
-      const staff = this.activeStaff;
-      const first = staff?.measures.flatMap(measure => voiceNotes(measure, this.selectedVoice)).find(note => !note.isRest && !note.chord);
+      const first = this.activeStaff?.measures
+        .flatMap(measure => voiceNotes(measure, this.cursor.voice))
+        .find(note => !note.isRest && !note.chord);
       target = first?.id ?? null;
     }
     if (!target) {
       this.notify('Enter some notes first, then add lyrics', 'warn');
       return;
     }
+    if (locateNote(this.currentSheet, target)?.note.isRest) target = this.nextLyricTarget(target) ?? target;
     const location = locateNote(this.currentSheet, target);
-    if (location?.note.isRest) target = this.nextLyricTarget(target) ?? target;
-    this.selectNote(groupRootId(this.currentSheet, target));
+    const root = location ? groupOf(location.measure, target)[0]?.id ?? target : target;
+    this.run({ kind: 'select', noteId: root }, { silent: true });
     this.lyricEditing = true;
   }
 
-  // ───────────────────────────── preferences & playback focus
+  // ───────────────────────────── preferences & playback
 
   setScoreZoom(zoom: number): void {
     const value = Math.max(0.6, Math.min(1.4, Math.round(zoom * 20) / 20));
@@ -1026,6 +568,13 @@ class AppState {
 
   setPlaybackFocus(focus: PlaybackFocus): void {
     this.playbackFocus = focus;
+  }
+
+  /** Playback progress, written by the playback scheduler. */
+  showPlayback(state: { playing: boolean; noteIds?: string[]; measureIndex?: number | null }): void {
+    this.isPlaying = state.playing;
+    this.playingNoteIds = state.playing ? state.noteIds ?? this.playingNoteIds : [];
+    this.playingMeasureIndex = state.playing ? state.measureIndex ?? this.playingMeasureIndex : null;
   }
 
   // ───────────────────────────── reference tracing
@@ -1043,27 +592,11 @@ class AppState {
     });
     const first = updates[0];
     if (first && staves) {
-      this.activeStaffId = first.staffId;
-      this.resetCursor();
+      this.cursor = normalizeCursor(this.currentSheet, { ...initialCursor(this.currentSheet), staffId: first.staffId });
+      this.lyricEditing = false;
     }
     return staves;
   }
-
-  /** Re-key pitches after an edit elsewhere (e.g. playback preview). */
-  notePitchMidi(note: Note): number {
-    return noteToMidiInKey(note.noteName, note.accidental, note.octave, this.currentSheet.keySignature);
-  }
-
-  /** Lightweight patch used by drag-to-repitch previews. */
-  patch(noteIds: string[], fn: (note: Note) => Note): void {
-    this.edit(sheet => patchNotes(sheet, noteIds, fn));
-  }
 }
 
-function groupRootId(sheet: Sheet, noteId: string): string {
-  const location = locateNote(sheet, noteId);
-  if (!location) return noteId;
-  return groupOf(location.measure, noteId)[0]?.id ?? noteId;
-}
-
-export const app = new AppState();
+export const app = new AppState(loadWorkspace());

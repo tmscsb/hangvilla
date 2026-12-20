@@ -1,8 +1,9 @@
-import type { Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice } from './music';
+import type { Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice, Accidental, NoteName } from './music';
 import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures } from './music';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
-const VERSION = 6;
+const VERSION = 7;
+const ACCIDENTAL_CODES: Accidental[] = ['', '#', 'b', 'n'];
 
 // 12 bits per note:
 //   bit11    : isRest
@@ -28,6 +29,19 @@ function decodeNote12(val: number, keySignature: number): Note {
   const midi = (val >> 4) & 0x7f;
   const { name, accidental, octave } = midiToNoteInKey(midi, keySignature);
   return { id: genId(), noteName: name, accidental, octave, duration, dotted, isRest: false };
+}
+
+const LETTERS: NoteName[] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+
+/** The written spelling of a sounding pitch with a given accidental (v7 links keep the accidental). */
+function spell(midi: number, accidental: Accidental, keySignature: number): Pick<Note, 'noteName' | 'accidental' | 'octave'> | null {
+  const approxOctave = Math.floor(midi / 12) - 1;
+  for (const octave of [approxOctave, approxOctave - 1, approxOctave + 1]) {
+    for (const name of LETTERS) {
+      if (noteToMidiInKey(name, accidental, octave, keySignature) === midi) return { noteName: name, accidental, octave };
+    }
+  }
+  return null;
 }
 
 // Pack 2 notes per 3 bytes (24 bits)
@@ -146,7 +160,7 @@ class ByteReader {
   }
 }
 
-// v6 layout: version, title, time signature, key, tempo, staves
+// v7 layout (v6 + written accidental in the note flags): version, title, time signature, key, tempo, staves
 //   staff: clef/choir byte, voice-2 byte, name, measures
 //   measure: flags, note count, packed 12-bit notes, one flag byte per note, lyrics
 export function encodeSheet(sheet: Sheet): string {
@@ -168,7 +182,7 @@ export function encodeSheet(sheet: Sheet): string {
       w.varint(measure.notes.length);
       w.raw(packNotes(measure.notes, sheet.keySignature));
       for (const note of measure.notes) {
-        w.byte((note.chord ? 1 : 0) | (note.voice === 2 ? 2 : 0) | (note.tie ? 4 : 0) | (note.triplet ? 8 : 0) | (note.accidental === 'n' ? 16 : 0));
+        w.byte((note.chord ? 1 : 0) | (note.voice === 2 ? 2 : 0) | (note.tie ? 4 : 0) | (note.triplet ? 8 : 0) | (Math.max(0, ACCIDENTAL_CODES.indexOf(note.accidental)) << 4));
       }
       const lyrics = measure.notes.map((note, index) => ({ index, lyric: note.lyric })).filter(entry => entry.lyric);
       w.varint(lyrics.length);
@@ -181,7 +195,7 @@ export function encodeSheet(sheet: Sheet): string {
   return toBase64Url(w.result());
 }
 
-function decodeSheetV6(buf: Uint8Array): Sheet {
+function decodeSheetV6(buf: Uint8Array, version = 6): Sheet {
   const r = new ByteReader(buf, 1);
   const title = r.text();
   const timeSignature: [number, number] = [r.byte(), r.byte()];
@@ -216,7 +230,13 @@ function decodeSheetV6(buf: Uint8Array): Sheet {
         if (noteFlags & 2) note.voice = 2;
         if (noteFlags & 4) note.tie = true;
         if (noteFlags & 8) note.triplet = true;
-        if (noteFlags & 16 && !note.isRest) note.accidental = 'n';
+        if (version >= 7) {
+          const accidental = ACCIDENTAL_CODES[(noteFlags >> 4) & 0x3];
+          const spelled = note.isRest ? null : spell(noteToMidiInKey(note.noteName, note.accidental, note.octave, keySignature), accidental, keySignature);
+          if (spelled) Object.assign(note, spelled);
+        } else if (noteFlags & 16 && !note.isRest) {
+          note.accidental = 'n';
+        }
       }
       const lyricCount = r.varint();
       for (let li = 0; li < lyricCount; li++) {
@@ -239,7 +259,7 @@ function decodeSheetV6(buf: Uint8Array): Sheet {
 export function decodeSheet(encoded: string): Sheet | null {
   try {
     const buf = fromBase64Url(encoded);
-    if (buf[0] === VERSION) return decodeSheetV6(buf);
+    if (buf[0] === VERSION || buf[0] === 6) return decodeSheetV6(buf, buf[0]);
     if (buf[0] === 1) return decodeSheetV1(buf);
     if (buf[0] !== 2 && buf[0] !== 3 && buf[0] !== 4 && buf[0] !== 5) return null;
     const version = buf[0];
@@ -351,10 +371,4 @@ export function getShareUrl(sheet: Sheet): string {
   url.hash = '';
   url.searchParams.set('s', encodeSheet(sheet));
   return url.toString();
-}
-
-export function loadSheetFromUrl(): Sheet | null {
-  if (typeof window === 'undefined') return null;
-  const s = new URLSearchParams(window.location.search).get('s');
-  return s ? decodeSheet(s) : null;
 }

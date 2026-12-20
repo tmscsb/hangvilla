@@ -1,36 +1,27 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from '$lib/state.svelte';
-  import { buildScoreMusicXml, type RenderedGroup } from '$lib/musicxml';
-  import { noteToMidiInKey, staffStepToNote, midiToNoteInKey, type Clef } from '$lib/music';
-  import { locateNote, voiceNotes, chordGroups, type Voice } from '$lib/editor';
-  import { playMidi } from '$lib/audio';
-  import { drawnClef } from '$lib/parts';
-
-  type Box = { left: number; top: number; width: number; height: number };
-  type MeasureGeo = {
-    staffIndex: number;
-    staffId: string;
-    measureIndex: number;
-    left: number;
-    width: number;
-    topLine: number;
-    spacing: number;
-    /** x where the first note can sit (after clef/key/time signature). */
-    contentLeft: number;
-    hitTop: number;
-    hitBottom: number;
-  };
-  type NoteGeo = {
-    noteId: string;
-    staffIndex: number;
-    measureIndex: number;
-    voice: Voice;
-    isRest: boolean;
-    cx: number;
-    cy: number;
-    box: Box;
-  };
+  import { locateNote } from '$lib/editor';
+  import {
+    EMPTY_LAYOUT,
+    SupersededDraw,
+    buildLayout,
+    caretFor,
+    createScoreDisplay,
+    ledgerYs,
+    measureAt,
+    measureGeo,
+    noteAt,
+    notesById,
+    pitchAt,
+    pitchAtStep,
+    readDrawnMeasures,
+    stepAt,
+    yForStep,
+    type NoteGeo,
+    type ScoreDisplay,
+    type ScoreLayout,
+  } from '$lib/engraving';
 
   let wrapperEl = $state<HTMLDivElement | null>(null);
   let hostEl = $state<HTMLDivElement | null>(null);
@@ -38,14 +29,11 @@
   let width = $state(0);
   let loading = $state(true);
   let renderError = $state<string | null>(null);
-  let measures = $state<MeasureGeo[]>([]);
-  let notes = $state<NoteGeo[]>([]);
-  let ghost = $state<{ x: number; y: number; label: string; ledger: number[]; rest: boolean } | null>(null);
+  let layout = $state.raw<ScoreLayout>(EMPTY_LAYOUT);
+  let ghost = $state<{ x: number; y: number; label: string; ledger: number[] } | null>(null);
   let coarse = $state(false);
 
-  let osmd: any = null;
-  let renderVersion = 0;
-  let renderedGroups: RenderedGroup[][][] = [];
+  let display: ScoreDisplay | null = null;
   let pending: number | null = null;
 
   const sheet = $derived(app.currentSheet);
@@ -74,7 +62,7 @@
     if (wrapperEl) observer.observe(wrapperEl);
     return () => {
       observer.disconnect();
-      osmd = null;
+      display = null;
     };
   });
 
@@ -88,167 +76,24 @@
 
   async function render(): Promise<void> {
     if (!hostEl) return;
-    const version = ++renderVersion;
     renderError = null;
     try {
-      const { OpenSheetMusicDisplay } = await import('opensheetmusicdisplay');
-      const data = buildScoreMusicXml(sheet, { includeTempoMarking: false, shortNames: isNarrow });
-      if (!osmd) {
-        osmd = new OpenSheetMusicDisplay(hostEl, {
-          autoResize: false,
-          backend: 'svg',
-          drawTitle: false,
-          drawSubtitle: false,
-          drawComposer: false,
-          drawLyricist: false,
-          drawCredits: false,
-          drawPartNames: true,
-          drawPartAbbreviations: true,
-          drawMeasureNumbers: true,
-          autoBeam: true,
-          pageFormat: 'Endless',
-          pageBackgroundColor: 'transparent',
-          followCursor: false,
-          disableCursor: true,
-        });
-        osmd.EngravingRules.RenderSingleHorizontalStaffline = false;
-        osmd.EngravingRules.StretchLastSystemLine = false;
-        osmd.EngravingRules.PageLeftMargin = 2;
-        osmd.EngravingRules.PageRightMargin = 2;
-        osmd.EngravingRules.PageTopMargin = 2;
-        osmd.EngravingRules.MeasureNumberLabelOffset = 3;
-      }
-      osmd.zoom = zoom;
-      await osmd.load(data.xml);
-      if (version !== renderVersion) return;
-      osmd.render();
-      renderedGroups = data.groups;
+      display ??= await createScoreDisplay(hostEl, 'screen');
+      const drawnSheet = sheet;
+      const groups = await display.draw(drawnSheet, { includeTempoMarking: false, shortNames: isNarrow, zoom });
       const svg = hostEl.querySelector('svg');
-      svg?.setAttribute('aria-label', `Score: ${sheet.title}`);
+      svg?.setAttribute('aria-label', `Score: ${drawnSheet.title}`);
       svg?.setAttribute('role', 'img');
       loading = false;
-      measureLayout();
+      if (!svg || !wrapperEl) return;
+      layout = buildLayout(readDrawnMeasures(display, svg, wrapperEl.getBoundingClientRect()), groups, drawnSheet.staves.map(staff => staff.id));
+      queueMicrotask(scrollFocusIntoView);
     } catch (error) {
-      if (version !== renderVersion) return;
+      if (error instanceof SupersededDraw) return;
       console.error(error);
       renderError = error instanceof Error ? error.message : 'Could not draw the score';
       loading = false;
     }
-  }
-
-  /** Read positions of measures (from OSMD's layout) and notes (from the SVG). */
-  function measureLayout(): void {
-    if (!wrapperEl || !hostEl || !osmd?.GraphicSheet) return;
-    const svg = hostEl.querySelector('svg');
-    if (!svg) return;
-    const wrapperRect = wrapperEl.getBoundingClientRect();
-    const svgRect = svg.getBoundingClientRect();
-    const originX = svgRect.left - wrapperRect.left;
-    const originY = svgRect.top - wrapperRect.top;
-    const unit = 10 * osmd.zoom;
-    const list = osmd.GraphicSheet.MeasureList as any[][];
-    const nextMeasures: MeasureGeo[] = [];
-    const nextNotes: NoteGeo[] = [];
-
-    // DOM measure groups by measure number, in top-to-bottom (staff) order.
-    const byNumber = new Map<string, Element[]>();
-    for (const el of Array.from(svg.querySelectorAll('.vf-measure'))) {
-      const id = el.getAttribute('id') ?? '';
-      const arr = byNumber.get(id) ?? [];
-      arr.push(el);
-      byNumber.set(id, arr);
-    }
-    for (const arr of byNumber.values()) arr.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
-
-    for (let measureIndex = 0; measureIndex < list.length; measureIndex++) {
-      const row = list[measureIndex] ?? [];
-      const domMeasures = byNumber.get(String(measureIndex + 1)) ?? [];
-      for (let staffIndex = 0; staffIndex < row.length; staffIndex++) {
-        const gm = row[staffIndex];
-        const staff = sheet.staves[staffIndex];
-        if (!gm || !staff) continue;
-        const pos = gm.PositionAndShape?.AbsolutePosition;
-        const size = gm.PositionAndShape?.Size;
-        if (!pos || !size) continue;
-        const left = originX + pos.x * unit;
-        const topLine = originY + pos.y * unit;
-        const spacing = unit;
-        const beginWidth = (gm.beginInstructionsWidth ?? 0) * unit;
-        nextMeasures.push({
-          staffIndex,
-          staffId: staff.id,
-          measureIndex,
-          left,
-          width: size.width * unit,
-          topLine,
-          spacing,
-          contentLeft: left + beginWidth + spacing,
-          hitTop: topLine - spacing * 3.5,
-          hitBottom: topLine + spacing * 7.5,
-        });
-
-        const el = domMeasures[staffIndex];
-        const groups = renderedGroups[staffIndex]?.[measureIndex] ?? [];
-        if (!el) continue;
-        const staveNotes = Array.from(el.querySelectorAll('.vf-stavenote'));
-        for (let index = 0; index < Math.min(staveNotes.length, groups.length); index++) {
-          const group = groups[index];
-          if (group.padding || !group.noteIds.length) continue;
-          const node = staveNotes[index];
-          if (group.isRest) {
-            const box = rel(node.getBoundingClientRect(), wrapperRect);
-            nextNotes.push({ noteId: group.noteIds[0], staffIndex, measureIndex, voice: group.voice, isRest: true, cx: box.left + box.width / 2, cy: box.top + box.height / 2, box });
-            continue;
-          }
-          const heads = Array.from(node.querySelectorAll('.vf-notehead'))
-            .map(head => rel(head.getBoundingClientRect(), wrapperRect))
-            .filter(box => box.width > 0)
-            .sort((a, b) => b.top - a.top); // lowest first, like noteIds (ascending pitch)
-          group.noteIds.forEach((noteId, headIndex) => {
-            const box = heads[headIndex] ?? heads[heads.length - 1];
-            if (!box) return;
-            nextNotes.push({ noteId, staffIndex, measureIndex, voice: group.voice, isRest: false, cx: box.left + box.width / 2, cy: box.top + box.height / 2, box });
-          });
-        }
-      }
-    }
-
-    // Keep hit regions from overlapping the neighbouring staff.
-    for (const geo of nextMeasures) {
-      const above = nextMeasures.find(other => other.measureIndex === geo.measureIndex && other.staffIndex === geo.staffIndex - 1);
-      const below = nextMeasures.find(other => other.measureIndex === geo.measureIndex && other.staffIndex === geo.staffIndex + 1);
-      if (above) geo.hitTop = Math.max(geo.hitTop, (above.topLine + above.spacing * 4 + geo.topLine) / 2);
-      if (below) geo.hitBottom = Math.min(geo.hitBottom, (geo.topLine + geo.spacing * 4 + below.topLine) / 2);
-    }
-
-    measures = nextMeasures;
-    notes = nextNotes;
-    queueMicrotask(scrollFocusIntoView);
-  }
-
-  function rel(rect: DOMRect, origin: DOMRect): Box {
-    return { left: rect.left - origin.left, top: rect.top - origin.top, width: rect.width, height: rect.height };
-  }
-
-  /** Both voices of a staff are engraved in the staff's clef (see parts.drawnClef). */
-  function clefFor(staffIndex: number, _voice: Voice): Clef {
-    const staff = sheet.staves[staffIndex];
-    return staff ? drawnClef(staff) : 'treble';
-  }
-
-  function stepAt(geo: MeasureGeo, y: number): number {
-    const bottom = geo.topLine + geo.spacing * 4;
-    return Math.max(-10, Math.min(18, Math.round((bottom - y) / (geo.spacing / 2))));
-  }
-
-  function yForStep(geo: MeasureGeo, step: number): number {
-    return geo.topLine + geo.spacing * 4 - step * (geo.spacing / 2);
-  }
-
-  function midiAt(geo: MeasureGeo, y: number, voice: Voice): { midi: number; step: number } {
-    const step = stepAt(geo, y);
-    const pitch = staffStepToNote(step, clefFor(geo.staffIndex, voice));
-    return { midi: noteToMidiInKey(pitch.name, '', pitch.octave, sheet.keySignature), step };
   }
 
   function point(event: PointerEvent | MouseEvent): { x: number; y: number } {
@@ -256,30 +101,7 @@
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   }
 
-  function measureAt(x: number, y: number): MeasureGeo | null {
-    let best: MeasureGeo | null = null;
-    for (const geo of measures) {
-      if (x < geo.left || x > geo.left + geo.width || y < geo.hitTop || y > geo.hitBottom) continue;
-      if (!best || Math.abs(y - (geo.topLine + geo.spacing * 2)) < Math.abs(y - (best.topLine + best.spacing * 2))) best = geo;
-    }
-    return best;
-  }
-
-  function noteAt(x: number, y: number): NoteGeo | null {
-    const radius = coarse ? 20 : 11;
-    let best: NoteGeo | null = null;
-    let bestDistance = Infinity;
-    for (const geo of notes) {
-      const dx = Math.max(geo.box.left - x, 0, x - (geo.box.left + geo.box.width));
-      const dy = Math.max(geo.box.top - y, 0, y - (geo.box.top + geo.box.height));
-      const distance = Math.hypot(dx, dy);
-      if (distance <= radius && distance < bestDistance) {
-        best = geo;
-        bestDistance = distance;
-      }
-    }
-    return best;
-  }
+  const hitRadius = $derived(coarse ? 20 : 11);
 
   // ─────────────────────────────────── pointer interaction
 
@@ -296,11 +118,11 @@
   function onPointerDown(event: PointerEvent): void {
     if (!wrapperEl || event.button > 0) return;
     const p = point(event);
-    const note = noteAt(p.x, p.y);
+    const note = noteAt(layout, p.x, p.y, hitRadius);
     press = { id: event.pointerId, x: p.x, y: p.y, note, dragging: false, lastStep: 0, moved: false };
     if (note && !note.isRest && (event.pointerType === 'mouse' || app.selectedNoteId === note.noteId)) {
       overlayEl?.setPointerCapture(event.pointerId);
-      const geo = measures.find(m => m.staffIndex === note.staffIndex && m.measureIndex === note.measureIndex);
+      const geo = measureGeo(layout, note.staffIndex, note.measureIndex);
       press.lastStep = geo ? stepAt(geo, note.cy) : 0;
     }
   }
@@ -310,31 +132,28 @@
     if (event.touches.length !== 1 || !wrapperEl) return;
     const touch = event.touches[0];
     const rect = wrapperEl.getBoundingClientRect();
-    const note = noteAt(touch.clientX - rect.left, touch.clientY - rect.top);
+    const note = noteAt(layout, touch.clientX - rect.left, touch.clientY - rect.top, hitRadius);
     if (note && note.noteId === app.selectedNoteId && !note.isRest) event.preventDefault();
   }
 
   function onPointerMove(event: PointerEvent): void {
     const p = point(event);
     if (press && press.id === event.pointerId) {
-      const distance = Math.hypot(p.x - press.x, p.y - press.y);
-      if (distance > 6) press.moved = true;
+      if (Math.hypot(p.x - press.x, p.y - press.y) > 6) press.moved = true;
       const note = press.note;
       const canDrag = note && !note.isRest && overlayEl?.hasPointerCapture(event.pointerId);
       if (canDrag && (press.dragging || Math.abs(p.y - press.y) > 5)) {
-        const geo = measures.find(m => m.staffIndex === note.staffIndex && m.measureIndex === note.measureIndex);
+        const geo = measureGeo(layout, note.staffIndex, note.measureIndex);
         if (!geo) return;
         if (!press.dragging) {
           press.dragging = true;
-          app.beginHistoryBatch();
-          if (app.selectedNoteId !== note.noteId) app.selectNote(note.noteId);
+          app.beginGesture();
         }
         const step = stepAt(geo, note.cy + (p.y - press.y));
         if (step !== press.lastStep) {
           press.lastStep = step;
-          const pitch = staffStepToNote(step, clefFor(note.staffIndex, note.voice));
-          app.setNotePitch(note.noteId, { name: pitch.name, accidental: '', octave: pitch.octave });
-          playMidi(noteToMidiInKey(pitch.name, '', pitch.octave, sheet.keySignature), 0.4);
+          const pitch = pitchAtStep(sheet, geo, step);
+          app.run({ kind: 'repitch', noteId: note.noteId, pitch: { name: pitch.name, accidental: '', octave: pitch.octave } });
         }
         event.preventDefault();
         return;
@@ -349,7 +168,7 @@
     if (!current || current.id !== event.pointerId) return;
     if (overlayEl?.hasPointerCapture(event.pointerId)) overlayEl.releasePointerCapture(event.pointerId);
     if (current.dragging) {
-      app.endHistoryBatch();
+      app.endGesture();
       return;
     }
     if (current.moved) return;
@@ -358,38 +177,27 @@
   }
 
   function onPointerCancel(event: PointerEvent): void {
-    if (press?.dragging) app.endHistoryBatch();
+    if (press?.dragging) app.endGesture();
     if (press?.id === event.pointerId) press = null;
   }
 
   function handleTap(x: number, y: number, note: NoteGeo | null): void {
     if (note && !(app.inputMode && note.isRest)) {
-      app.selectNote(note.noteId, { toggle: !app.inputMode });
-      if (app.selectedNoteId) {
-        const located = locateNote(sheet, note.noteId);
-        if (located && !located.note.isRest) {
-          playMidi(noteToMidiInKey(located.note.noteName, located.note.accidental, located.note.octave, sheet.keySignature), 0.5);
-        }
-      }
+      app.run({ kind: 'select', noteId: note.noteId, toggle: !app.inputMode });
       return;
     }
-    const geo = measureAt(x, y);
+    const geo = measureAt(layout, x, y);
     if (!geo) {
-      app.clearSelection();
+      app.run({ kind: 'clearSelection' });
       return;
     }
     if (app.inputMode) {
       const voice = app.activeStaffId === geo.staffId ? app.selectedVoice : 1;
-      const { midi } = midiAt(geo, y, voice);
-      app.placeNoteAt(geo.staffId, geo.measureIndex, midi, voice);
-      playMidi(midi, 0.45);
+      app.run({ kind: 'place', staffId: geo.staffId, measureIndex: geo.measureIndex, midi: pitchAt(sheet, geo, y).midi, voice });
       return;
     }
-    if (app.measureSelected && app.activeStaffId === geo.staffId && app.cursorMeasureIndex === geo.measureIndex) {
-      app.placeCursor(geo.staffId, geo.measureIndex);
-    } else {
-      app.selectMeasure(geo.staffId, geo.measureIndex);
-    }
+    const reselect = app.measureSelected && app.activeStaffId === geo.staffId && app.cursorMeasureIndex === geo.measureIndex;
+    app.run({ kind: 'placeCursor', staffId: geo.staffId, measureIndex: geo.measureIndex, selectMeasure: !reselect });
   }
 
   function updateGhost(event: PointerEvent): void {
@@ -398,19 +206,14 @@
       return;
     }
     const p = point(event);
-    const geo = measureAt(p.x, p.y);
-    if (!geo || noteAt(p.x, p.y)) {
+    const geo = measureAt(layout, p.x, p.y);
+    if (!geo || noteAt(layout, p.x, p.y, hitRadius)) {
       ghost = null;
       app.hoveredMidi = null;
       return;
     }
-    const voice = app.activeStaffId === geo.staffId ? app.selectedVoice : 1;
-    const { midi, step } = midiAt(geo, p.y, voice);
-    const name = midiToNoteInKey(midi, sheet.keySignature);
-    const ledger: number[] = [];
-    for (let s = 10; s <= step; s += 2) ledger.push(yForStep(geo, s));
-    for (let s = -2; s >= step; s -= 2) ledger.push(yForStep(geo, s));
-    ghost = { x: p.x, y: yForStep(geo, step), label: `${name.name}${name.accidental === '#' ? '♯' : name.accidental === 'b' ? '♭' : ''}${name.octave}`, ledger, rest: false };
+    const { midi, step, label } = pitchAt(sheet, geo, p.y);
+    ghost = { x: p.x, y: yForStep(geo, step), label, ledger: ledgerYs(geo, step) };
     app.hoveredMidi = midi;
   }
 
@@ -421,55 +224,28 @@
 
   // ─────────────────────────────────── derived overlay
 
-  const selectedNotes = $derived.by(() => {
-    const ids = new Set<string>();
-    if (app.selectedNoteId) {
-      const location = locateNote(sheet, app.selectedNoteId);
-      if (location) ids.add(location.note.id);
-    }
-    return notes.filter(note => ids.has(note.noteId));
-  });
+  const selectedNotes = $derived(app.selectedNoteId && locateNote(sheet, app.selectedNoteId) ? notesById(layout, [app.selectedNoteId]) : []);
 
-  const lastInput = $derived(!app.selectedNoteId && app.lastInputNoteId
-    ? notes.filter(note => note.noteId === app.lastInputNoteId)
-    : []);
+  const lastInput = $derived(!app.selectedNoteId && app.lastInputNoteId ? notesById(layout, [app.lastInputNoteId]) : []);
 
-  const playing = $derived.by(() => {
-    if (!app.isPlaying || !app.playingNoteIds.length) return [];
-    const ids = new Set(app.playingNoteIds);
-    return notes.filter(note => ids.has(note.noteId));
-  });
+  const playing = $derived(app.isPlaying && app.playingNoteIds.length ? notesById(layout, app.playingNoteIds) : []);
 
+  /** The caret is drawn where the next note will actually go (entry.insertionPoint). */
   const cursor = $derived.by(() => {
     if (app.isPlaying || app.selectedNoteId) return null;
-    const staffIndex = sheet.staves.findIndex(staff => staff.id === app.activeStaffId);
-    if (staffIndex < 0) return null;
-    const geo = measures.find(m => m.staffIndex === staffIndex && m.measureIndex === app.cursorMeasureIndex);
-    if (!geo) return null;
-    const staff = sheet.staves[staffIndex];
-    const groups = chordGroups(voiceNotes(staff.measures[app.cursorMeasureIndex], app.selectedVoice));
-    const lastInputGroup = app.lastInputNoteId ? groups.find(group => group.some(note => note.id === app.lastInputNoteId)) : undefined;
-    const last = lastInputGroup ?? groups[groups.length - 1];
-    let x = geo.contentLeft;
-    if (last) {
-      const lastGeo = notes.filter(note => last.some(member => member.id === note.noteId));
-      if (lastGeo.length) x = Math.max(...lastGeo.map(note => note.box.left + note.box.width)) + geo.spacing * 0.9;
-    }
-    x = Math.min(x, geo.left + geo.width - 3);
-    return {
-      x,
-      top: geo.topLine - geo.spacing * 1.5,
-      height: geo.spacing * 7,
-      measure: app.measureSelected ? geo : null,
-      voice: app.selectedVoice,
-    };
+    const insertion = app.insertionPoint;
+    if (!insertion) return null;
+    const caret = caretFor(layout, insertion);
+    if (!caret) return null;
+    const selected = app.measureSelected ? measureGeo(layout, insertion.staffIndex, app.cursorMeasureIndex) : null;
+    return { x: caret.x, top: caret.top, height: caret.height, measure: selected, voice: app.selectedVoice };
   });
 
   const playLine = $derived.by(() => {
     if (!app.isPlaying || !playing.length) return null;
     const x = Math.min(...playing.map(note => note.cx));
     const measureIndex = playing[0].measureIndex;
-    const rows = measures.filter(m => m.measureIndex === measureIndex);
+    const rows = layout.measures.filter(m => m.measureIndex === measureIndex);
     if (!rows.length) return null;
     const top = Math.min(...rows.map(m => m.topLine)) - 8;
     const bottom = Math.max(...rows.map(m => m.topLine + m.spacing * 4)) + 8;
@@ -492,9 +268,7 @@
 
   // Keep the selection/cursor visible after keyboard navigation.
   $effect(() => {
-    app.selectedNoteId;
-    app.cursorMeasureIndex;
-    app.activeStaffId;
+    app.cursor;
     queueMicrotask(scrollFocusIntoView);
   });
 
@@ -504,7 +278,7 @@
     if (!scroller) return;
     let top: number | null = null;
     let bottom: number | null = null;
-    const selected = notes.find(note => note.noteId === app.selectedNoteId);
+    const selected = selectedNotes[0];
     if (selected) {
       top = selected.box.top - 30;
       bottom = selected.box.top + selected.box.height + 30;

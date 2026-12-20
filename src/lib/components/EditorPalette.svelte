@@ -16,7 +16,6 @@
   import ClipboardPaste from '@lucide/svelte/icons/clipboard-paste';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Repeat from '@lucide/svelte/icons/repeat';
-  import { playMidi } from '$lib/audio';
 
   interface Props {
     compact?: boolean;
@@ -48,10 +47,6 @@
     return `${part} · m.${app.cursorMeasureIndex + 1}${app.selectedVoice === 2 ? ' · voice 2' : ''}`;
   });
 
-  function preview(): void {
-    const location = locateNote(app.currentSheet, app.focusNoteId);
-    if (location && !location.note.isRest) playMidi(app.notePitchMidi(location.note), 0.45);
-  }
 </script>
 
 <div class="palette" class:compact role="toolbar" aria-label="Note input">
@@ -60,49 +55,49 @@
       <button
         class="tool"
         class:on={app.selectedDuration === duration.value}
-        onclick={() => app.setSelectedDuration(duration.value)}
+        onclick={() => app.run({ kind: 'duration', duration: duration.value })}
         title={`${duration.label} (${duration.key})`}
         aria-label={duration.label}
         aria-pressed={app.selectedDuration === duration.value}
       ><NoteIcon kind={duration.value} /></button>
     {/each}
-    <button class="tool" class:on={app.isDotted} onclick={() => app.toggleDotted()} title="Dot (.)" aria-label="Dotted" aria-pressed={app.isDotted}>
+    <button class="tool" class:on={app.isDotted} onclick={() => app.run({ kind: 'dot' })} title="Dot (.)" aria-label="Dotted" aria-pressed={app.isDotted}>
       <NoteIcon kind="dot" />
     </button>
-    <button class="tool" class:on={app.isTriplet} onclick={() => app.toggleTriplet()} title="Triplet (Ctrl+3)" aria-label="Triplet" aria-pressed={app.isTriplet}>
+    <button class="tool" class:on={app.isTriplet} onclick={() => app.run({ kind: 'triplet' })} title="Triplet (Ctrl+3)" aria-label="Triplet" aria-pressed={app.isTriplet}>
       <NoteIcon kind="triplet" />
     </button>
   </div>
 
   <div class="group">
-    <button class="tool" onclick={() => app.enterRest()} title="Rest (0)" aria-label="Enter rest">
+    <button class="tool" onclick={() => app.run({ kind: 'rest' })} title="Rest (0)" aria-label="Enter rest">
       <NoteIcon kind="rest" />
     </button>
-    <button class="tool" class:on={!!focusNote?.tie} onclick={() => app.toggleTie()} disabled={!hasFocusPitch} title="Tie (+)" aria-label="Tie">
+    <button class="tool" class:on={!!focusNote?.tie} onclick={() => app.run({ kind: 'tie' })} disabled={!hasFocusPitch} title="Tie (+)" aria-label="Tie">
       <NoteIcon kind="tie" />
     </button>
-    <button class="tool text" class:on={focusNote?.accidental === '#'} onclick={() => { app.setAccidental('#'); preview(); }} disabled={!hasFocusPitch} title="Sharp (#)" aria-label="Sharp">♯</button>
-    <button class="tool text" class:on={focusNote?.accidental === 'b'} onclick={() => { app.setAccidental('b'); preview(); }} disabled={!hasFocusPitch} title="Flat (-)" aria-label="Flat">♭</button>
-    <button class="tool text" class:on={focusNote?.accidental === 'n'} onclick={() => { app.setAccidental('n'); preview(); }} disabled={!hasFocusPitch} title="Natural (=)" aria-label="Natural">♮</button>
+    <button class="tool text" class:on={focusNote?.accidental === '#'} onclick={() => { app.run({ kind: 'accidental', accidental: '#' }); }} disabled={!hasFocusPitch} title="Sharp (#)" aria-label="Sharp">♯</button>
+    <button class="tool text" class:on={focusNote?.accidental === 'b'} onclick={() => { app.run({ kind: 'accidental', accidental: 'b' }); }} disabled={!hasFocusPitch} title="Flat (-)" aria-label="Flat">♭</button>
+    <button class="tool text" class:on={focusNote?.accidental === 'n'} onclick={() => { app.run({ kind: 'accidental', accidental: 'n' }); }} disabled={!hasFocusPitch} title="Natural (=)" aria-label="Natural">♮</button>
   </div>
 
   <div class="group">
-    <button class="tool" onclick={() => { app.transposeFocus(1); preview(); }} disabled={!hasFocusPitch} title="Up a semitone (↑)" aria-label="Pitch up"><ArrowUp size={17} /></button>
-    <button class="tool" onclick={() => { app.transposeFocus(-1); preview(); }} disabled={!hasFocusPitch} title="Down a semitone (↓)" aria-label="Pitch down"><ArrowDown size={17} /></button>
-    <button class="tool" onclick={() => { app.moveSelection(-1); preview(); }} title="Previous note (←)" aria-label="Previous note"><ArrowLeft size={17} /></button>
-    <button class="tool" onclick={() => { app.moveSelection(1); preview(); }} title="Next note (→)" aria-label="Next note"><ArrowRight size={17} /></button>
-    <button class="tool" onclick={() => app.backspace()} title="Delete (Del / Backspace)" aria-label="Delete note"><Delete size={17} /></button>
+    <button class="tool" onclick={() => { app.run({ kind: 'transpose', semitones: 1 }); }} disabled={!hasFocusPitch} title="Up a semitone (↑)" aria-label="Pitch up"><ArrowUp size={17} /></button>
+    <button class="tool" onclick={() => { app.run({ kind: 'transpose', semitones: -1 }); }} disabled={!hasFocusPitch} title="Down a semitone (↓)" aria-label="Pitch down"><ArrowDown size={17} /></button>
+    <button class="tool" onclick={() => { app.run({ kind: 'move', direction: -1 }); }} title="Previous note (←)" aria-label="Previous note"><ArrowLeft size={17} /></button>
+    <button class="tool" onclick={() => { app.run({ kind: 'move', direction: 1 }); }} title="Next note (→)" aria-label="Next note"><ArrowRight size={17} /></button>
+    <button class="tool" onclick={() => app.run({ kind: 'backspace' })} title="Delete (Del / Backspace)" aria-label="Delete note"><Delete size={17} /></button>
   </div>
 
   <div class="group">
-    <button class="tool wide" class:on={app.chordMode} onclick={() => { app.chordMode = !app.chordMode; }} title="Chord: new notes stack on the last one (or Shift + letter)" aria-pressed={app.chordMode}>
+    <button class="tool wide" class:on={app.chordMode} onclick={() => { app.run({ kind: 'chordMode' }); }} title="Chord: new notes stack on the last one (or Shift + letter)" aria-pressed={app.chordMode}>
       <Layers size={16} /><span>Chord</span>
     </button>
     <div class="segmented" role="group" aria-label="Voice">
-      <button class:on={app.selectedVoice === 1} onclick={() => app.setSelectedVoice(1)} title="Voice 1 (stems up when two voices share a staff)">V1</button>
-      <button class:on={app.selectedVoice === 2} class="v2" onclick={() => app.setSelectedVoice(2)} title="Voice 2 (stems down)">V2</button>
+      <button class:on={app.selectedVoice === 1} onclick={() => app.run({ kind: 'voice', voice: 1 })} title="Voice 1 (stems up when two voices share a staff)">V1</button>
+      <button class:on={app.selectedVoice === 2} class="v2" onclick={() => app.run({ kind: 'voice', voice: 2 })} title="Voice 2 (stems down)">V2</button>
     </div>
-    <button class="tool wide" class:on={app.inputMode} onclick={() => { app.inputMode = !app.inputMode; }} title="Tap on the staff to place notes (N)" aria-pressed={app.inputMode}>
+    <button class="tool wide" class:on={app.inputMode} onclick={() => { app.toggleInputMode(); }} title="Tap on the staff to place notes (N)" aria-pressed={app.inputMode}>
       <Pencil size={16} /><span>Tap notes</span>
     </button>
     <button class="tool wide" class:on={app.lyricEditing} onclick={() => app.startLyrics()} title="Type lyrics (Ctrl+L)">
