@@ -1,0 +1,45 @@
+import { describe, expect, test } from 'bun:test';
+import { SONGS } from './fixtures/songs';
+import { melismaSlurs, partNotes, setPartVerse, verseSyllables, verseText } from './lyrics';
+import { verseCount, type Sheet } from './music';
+import { scoreParts } from './parts';
+import { decodeSheet } from './sheet-url';
+
+const songs = Object.entries(SONGS).map(([name, code]) => [name, decodeSheet(code)!] as [string, Sheet]);
+
+describe('the real songs', () => {
+  for (const [name, sheet] of songs) {
+    test(`${name}: every part and verse comes back unchanged from the lyric editor`, () => {
+      for (const part of scoreParts(sheet)) {
+        const staff = sheet.staves.find(candidate => candidate.id === part.staffId)!;
+        for (let verse = 1; verse <= verseCount(sheet); verse++) {
+          const text = verseText(staff, part.voice, verse);
+          const { sheet: next, extra } = setPartVerse(sheet, staff.id, part.voice, verse, text);
+          expect({ part: part.label, verse, same: next === sheet, extra }).toEqual({ part: part.label, verse, same: true, extra: 0 });
+        }
+      }
+    });
+  }
+
+  test('Csendes éj: "Csen" is held over the first two notes, under a slur', () => {
+    const sheet = songs.find(([name]) => name === 'csendes')![1];
+    for (const part of scoreParts(sheet)) {
+      const staff = sheet.staves.find(candidate => candidate.id === part.staffId)!;
+      const [first, second] = partNotes(staff, part.voice);
+      if (first.lyric !== 'Csen-' || second.lyric) continue; // a part that sings it on one note
+      expect(verseText(staff, part.voice, 1).startsWith('Csen_-des')).toBe(true);
+      expect(melismaSlurs(sheet).get(first.id)).toBe('start');
+      expect(melismaSlurs(sheet).get(second.id)).toBe('stop');
+    }
+    expect(verseSyllables(verseText(sheet.staves[0], 1, 1)).slice(0, 3)).toEqual(['Csen-', '_', 'des']);
+  });
+
+  test('editing a word elsewhere keeps the held syllables', () => {
+    const sheet = songs.find(([name]) => name === 'csendes')![1];
+    const staff = sheet.staves[0];
+    const text = verseText(staff, 1, 1).replace('szent-sé-ges', 'nagy-sá-ges');
+    const { sheet: next } = setPartVerse(sheet, staff.id, 1, 1, text);
+    const [first, second, third] = partNotes(next.staves[0], 1);
+    expect([first.lyric, second.lyric, third.lyric]).toEqual(['Csen-', undefined, 'des']);
+  });
+});

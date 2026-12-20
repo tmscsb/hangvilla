@@ -171,7 +171,7 @@
     onfocus={followCaret}
     onblur={stopEditing}
     rows="2"
-    placeholder="Type the words as they are sung, e.g. Csen-des éj, szent-sé-ges éj!"
+    placeholder="Type the words as they are sung, e.g. Csen_-des éj, szent-sé-ges éj!"
     autocomplete="off"
     autocapitalize="off"
     spellcheck="false"
@@ -198,7 +198,7 @@
         <strong>{extra} syllable{extra === 1 ? '' : 's'} more than notes</strong> ·
       {/if}
       {#if !printed}<strong>Not printed: this part shares the words shown between the staves</strong> · {/if}
-      <b>Csen-des</b> hyphen between syllables · <b>éj_</b> hold over the next note · <b>Úr+s</b> two words on one note
+      <b>Csen-des</b> hyphen between syllables · <b>Csen_-des</b> each _ holds a syllable over one more note · <b>Úr+s</b> two words on one note
     </span>
     {#if parts.length > 1 && text.trim()}
       <button class="copy" onclick={copyToAll} title="Put these words under every part (verse {app.lyricVerse})"><Copy size={14} /> Same words for all parts</button>

@@ -51,6 +51,8 @@ describe('a verse as plain text', () => {
   test('hyphens split words into syllables, "_" holds, "‿" or "+" joins', () => {
     expect(verseSyllables('Csen-des éj, szent-sé-ges éj!')).toEqual(['Csen-', 'des', 'éj,', 'szent-', 'sé-', 'ges', 'éj!']);
     expect(verseSyllables('Csen - des  éj_ _')).toEqual(['Csen-', 'des', 'éj', '_', '_']);
+    expect(verseSyllables('Csen_-des éj,__')).toEqual(['Csen-', '_', 'des', 'éj,', '_', '_']);
+    expect(verseSyllables('Csen- _ des')).toEqual(['Csen-', '_', 'des']); // the older way still reads
     expect(verseSyllables('Glo-_ ri-a Úr+s')).toEqual(['Glo-', '_', 'ri-', 'a', 'Úr‿s']);
   });
 
@@ -59,7 +61,7 @@ describe('a verse as plain text', () => {
     const staff = sheet.staves[0];
     const first = setPartVerse(sheet, staff.id, 1, 1, 'Csen-des _ éj, szent-sé-ges éj! extra');
     expect(first.extra).toBe(1);
-    expect(verseText(first.sheet.staves[0], 1, 1)).toBe('Csen-des _ éj, szent-sé-ges éj!');
+    expect(verseText(first.sheet.staves[0], 1, 1)).toBe('Csen-des_ éj, szent-sé-ges éj!');
     const second = setPartVerse(first.sheet, staff.id, 1, 1, 'Ho-san');
     expect(verseText(second.sheet.staves[0], 1, 1)).toBe('Ho-san');
     expect(partNotes(second.sheet.staves[0], 1).filter(note => note.lyric).length).toBe(2);
@@ -69,10 +71,10 @@ describe('a verse as plain text', () => {
     expect(verseText(third.sheet.staves[0], 1, 2)).toBe('A-men');
   });
 
-  test('a held syllable inside a word reads back with spaces', () => {
+  test('a held syllable inside a word is glued to it', () => {
     const sheet = sheetOf(['S: C5:q D5:q E5:h']);
     const { sheet: next } = setPartVerse(sheet, sheet.staves[0].id, 1, 1, 'Glo-_ ri');
-    expect(verseText(next.staves[0], 1, 1)).toBe('Glo- _ ri');
-    expect(verseSyllables('Glo- _ ri')).toEqual(['Glo-', '_', 'ri']);
+    expect(verseText(next.staves[0], 1, 1)).toBe('Glo_-ri');
+    expect(verseSyllables('Glo_-ri')).toEqual(['Glo-', '_', 'ri']);
   });
 });

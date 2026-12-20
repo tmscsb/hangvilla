@@ -163,30 +163,33 @@ export function melismaSlurs(sheet: Sheet): Map<string, 'start' | 'stop'> {
 // ─────────────────────────────────────────────── a verse as plain text
 
 /**
- * A verse as people write it, split into one entry per note: "Csen-des éj" →
- * ["Csen-", "des", "éj"]. A hyphen joins syllables of a word (also "Csen - des"), "_"
- * holds the syllable before over one more note ("éj_" or "éj _"), and "‿" (or "+")
- * puts two words on one note.
+ * A verse as people write it, split into one entry per note: "Csen_-des éj," →
+ * ["Csen-", "_", "des", "éj,"]. A hyphen joins syllables of a word (also "Csen - des"),
+ * "_" right after a syllable holds it over one more note each ("Csen_-des", "éj,__"),
+ * a lone "_" is a note without a syllable, and "‿" (or "+") puts two words on one note.
  */
 export function verseSyllables(text: string): string[] {
   const out: string[] = [];
+  const joinHyphen = () => {
+    // A lone hyphen joins the syllable before (not a hold) to the next.
+    for (let index = out.length - 1; index >= 0; index--) {
+      if (out[index] === '_') continue;
+      if (!out[index].endsWith('-')) out[index] += '-';
+      return;
+    }
+  };
   for (const word of text.replace(/\+/g, '‿').split(/\s+/).filter(Boolean)) {
     if (/^-+$/.test(word)) {
-      // A lone hyphen joins the syllables either side.
-      if (out.length && out[out.length - 1] !== '_' && !out[out.length - 1].endsWith('-')) out[out.length - 1] += '-';
+      joinHyphen();
       continue;
     }
-    const holds = /_+$/.exec(word)?.[0].length ?? 0;
-    const body = word.slice(0, word.length - holds);
-    for (const piece of body.split(/(?<=-)/)) {
-      const syllable = piece.replace(/-+$/, '-');
-      if (syllable === '-') {
-        if (out.length && !out[out.length - 1].endsWith('-')) out[out.length - 1] += '-';
-      } else if (syllable) {
-        out.push(syllable);
-      }
+    for (const piece of word.split(/(?<=-)(?!-)/)) {
+      const match = /^(.*?)(_*)(-*)$/.exec(piece)!;
+      const [, body, holds, hyphens] = match;
+      if (body) out.push(hyphens ? `${body}-` : body);
+      else if (hyphens) joinHyphen();
+      for (let index = 0; index < holds.length; index++) out.push('_');
     }
-    for (let index = 0; index < holds; index++) out.push('_');
   }
   return out;
 }
@@ -197,20 +200,27 @@ export function verseOnNotes(staff: Staff, voice: Voice, verse: number): Array<{
 }
 
 /**
- * A part's verse as plain text, the way verseSyllables reads it: "Csen-des éj,
- * szent-sé-ges éj!". Notes without a syllable after the first word show as "_";
- * silent notes at the end are left out.
+ * A part's verse as plain text, the way verseSyllables reads it: "Csen_-des éj,
+ * szent-sé-ges éj!". A held note is a "_" glued to its syllable, so it stays with the
+ * word when the words around it are edited; notes before the first syllable are a lone
+ * "_"; silent notes at the end are left out.
  */
 export function verseText(staff: Staff, voice: Voice, verse: number): string {
   const entries = verseOnNotes(staff, voice, verse);
   let last = entries.length - 1;
   while (last >= 0 && !entries[last].syllable) last--;
-  let text = '';
+  const tokens: Array<{ text: string; holds: number }> = [];
   for (let index = 0; index <= last; index++) {
-    const syllable = entries[index].syllable.replace(/ /g, '‿');
-    const token = syllable || '_';
-    const joined = text.endsWith('-') && !!syllable;
-    text += (text && !joined ? ' ' : '') + token;
+    const syllable = entries[index].syllable.replace(/\u00a0/g, '‿');
+    if (syllable) tokens.push({ text: syllable, holds: 0 });
+    else if (tokens.length && tokens[tokens.length - 1].text) tokens[tokens.length - 1].holds += 1;
+    else tokens.push({ text: '', holds: 1 });
+  }
+  let text = '';
+  for (const token of tokens) {
+    const hyphen = token.text.endsWith('-');
+    const written = `${token.text.replace(/-+$/, '')}${'_'.repeat(token.holds)}${hyphen ? '-' : ''}`;
+    text += (text && !text.endsWith('-') ? ' ' : '') + written;
   }
   return text;
 }
@@ -239,7 +249,8 @@ export function setPartVerse(sheet: Sheet, staffId: string, voice: Voice, verse:
         ...measure,
         notes: measure.notes.map(note => {
           const value = values.get(note.id);
-          if (value === undefined || (noteLyrics(note)[verse - 1] ?? '') === value) return note;
+          const current = noteLyrics(note)[verse - 1] ?? '';
+          if (value === undefined || current.replace(/‿/g, '\u00a0') === value) return note;
           changed = true;
           return withVerseLyric(note, verse, value);
         }),
