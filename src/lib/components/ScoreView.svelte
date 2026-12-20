@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { SCORE_ZOOM_MAX, SCORE_ZOOM_MIN, app } from '$lib/state.svelte';
   import { locateNote } from '$lib/editor';
+  import { staffHasVoice2 } from '$lib/parts';
   import {
     EMPTY_LAYOUT,
     SupersededDraw,
@@ -287,6 +288,19 @@
 
   const playing = $derived(app.isPlaying && app.playingNoteIds.length ? notesById(layout, app.playingNoteIds) : []);
 
+  /** While words are typed: the staff of the part being written, and its notes when it shares the staff. */
+  const lyricPart = $derived.by(() => {
+    const part = app.lyricEditing ? app.lyricPart : null;
+    if (!part) return null;
+    const staffIndex = sheet.staves.findIndex(staff => staff.id === part.staffId);
+    if (staffIndex < 0) return null;
+    const shared = staffHasVoice2(sheet.staves[staffIndex]);
+    return {
+      bands: layout.measures.filter(geo => geo.staffIndex === staffIndex),
+      notes: shared ? layout.notes.filter(note => note.staffIndex === staffIndex && note.voice === part.voice && !note.isRest) : [],
+    };
+  });
+
   /** The caret is drawn where the next note will actually go (entry.insertionPoint). */
   const cursor = $derived.by(() => {
     if (app.isPlaying || app.selectedNoteId) return null;
@@ -393,6 +407,14 @@
       <div class="input-cursor" class:voice2={cursor.voice === 2} style={`left:${cursor.x}px;top:${cursor.top}px;height:${cursor.height}px;`}>
         {#if cursor.voice === 2}<span>2</span>{/if}
       </div>
+    {/if}
+    {#if lyricPart}
+      {#each lyricPart.bands as geo (`${geo.staffIndex}:${geo.measureIndex}`)}
+        <div class="lyric-band" style={`left:${geo.left}px;top:${geo.topLine - geo.spacing * 1.5}px;width:${geo.width}px;height:${geo.spacing * 7}px;`}></div>
+      {/each}
+      {#each lyricPart.notes as note (note.noteId)}
+        <div class="note-ring lyric-part" style={ringStyle(note)}></div>
+      {/each}
     {/if}
     {#each lastInput as note (note.noteId)}
       <div class="note-ring last" style={ringStyle(note)}></div>
@@ -515,6 +537,18 @@
     background: color-mix(in oklch, var(--accent) 9%, transparent);
     outline: 2px solid color-mix(in oklch, var(--accent) 45%, transparent);
     pointer-events: none;
+  }
+
+  /* The part whose words are being typed. */
+  .lyric-band {
+    position: absolute;
+    background: color-mix(in oklch, var(--accent) 8%, transparent);
+    pointer-events: none;
+  }
+
+  .note-ring.lyric-part {
+    box-shadow: 0 0 0 1.5px color-mix(in oklch, var(--accent) 55%, transparent);
+    background: color-mix(in oklch, var(--accent) 10%, transparent);
   }
 
   .play-line {

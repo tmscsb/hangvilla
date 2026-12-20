@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import { app } from '$lib/state.svelte';
-  import { lyricsShown, verseOnNotes, verseSyllables, verseText } from '$lib/lyrics';
+  import { lyricsShown, verseOnNotes, verseText, verseTokens } from '$lib/lyrics';
   import { notePitchLabel, verseCount } from '$lib/music';
   import { scoreParts, type Part } from '$lib/parts';
   import Check from '@lucide/svelte/icons/check';
@@ -49,13 +49,24 @@
 
   /** Where the `index`-th syllable starts in the text (the end if there is none). */
   function syllableStart(value: string, index: number): number {
-    for (let at = 0; at < value.length; at++) {
-      if (verseSyllables(value.slice(0, at + 1)).length > index) return at;
-    }
-    return value.length;
+    return verseTokens(value)[index]?.start ?? value.length;
   }
 
-  const syllables = $derived(verseSyllables(text));
+  const tokens = $derived(verseTokens(text));
+  const syllables = $derived(tokens.map(token => token.syllable));
+  // The syllable at the caret, marked in the box behind the text.
+  const marked = $derived(tokens[caretSyllable]);
+
+  // Tell the score which part is being written, so it can show it.
+  $effect(() => {
+    app.lyricPart = part ? { staffId: part.staffId, voice: part.voice } : null;
+  });
+  onDestroy(() => { app.lyricPart = null; });
+
+  let mirror = $state<HTMLDivElement | null>(null);
+  function syncScroll(): void {
+    if (mirror && box) mirror.scrollTop = box.scrollTop;
+  }
   const notes = $derived(staff && part ? verseOnNotes(staff, part.voice, app.lyricVerse).map(entry => entry.note) : []);
   const extra = $derived(Math.max(0, syllables.length - notes.length));
   const printed = $derived(part ? lyricsShown(app.currentSheet, part.staffIndex, part.voice) : true);
@@ -93,10 +104,13 @@
   /** Show the note under the syllable the caret is in. */
   function followCaret(): void {
     if (!box) return;
-    const before = text.slice(0, box.selectionStart ?? text.length);
-    // Right after a space or hyphen the caret is at the start of the next syllable.
-    const index = verseSyllables(before).length - (/[\s-]$/.test(before) || !before ? 0 : 1);
+    const caret = box.selectionStart ?? text.length;
+    // The syllable the caret is in or right after; in the space between two, the next one.
+    const all = verseTokens(text);
+    const found = all.findIndex(token => caret <= token.end);
+    const index = found < 0 ? all.length : found;
     caretSyllable = index;
+    syncScroll();
     const note = notes[index];
     if (note && note.id !== app.selectedNoteId) app.run({ kind: 'select', noteId: note.id }, { silent: true });
   }
@@ -161,8 +175,15 @@
     <button class="done" onclick={finish}><Check size={16} /> Done</button>
   </div>
 
+  <div class="writing">
+    Words for <b>{part?.label ?? 'this part'}</b>, verse {app.lyricVerse}<span class="shown">{' · marked on the score'}</span>
+  </div>
+
+  <div class="field">
+    <div class="mirror" bind:this={mirror} aria-hidden="true">{#if marked}{text.slice(0, marked.start)}<mark>{text.slice(marked.start, marked.end)}</mark>{text.slice(marked.end)}{:else}{text}{/if}{' '}</div>
   <textarea
     bind:this={box}
+    onscroll={syncScroll}
     bind:value={text}
     oninput={onInput}
     onkeydown={onKeydown}
@@ -178,6 +199,7 @@
     enterkeyhint="done"
     aria-label={`Words of ${part?.label ?? 'the part'}, verse ${app.lyricVerse}`}
   ></textarea>
+  </div>
 
   <div class="strip" bind:this={strip} aria-label="Which note gets which syllable">
     {#each notes as note, index (note.id)}
@@ -259,17 +281,59 @@
     font: 700 13px Inter, sans-serif;
   }
 
-  textarea {
+  .writing {
+    color: var(--ink-3);
+    font: 500 12px Inter, sans-serif;
+  }
+
+  .writing b {
+    color: var(--accent);
+  }
+
+  /* The box and, behind it, the same text with the syllable at the caret marked. */
+  .field {
+    position: relative;
+    border-radius: 10px;
+    background: white;
+  }
+
+  textarea,
+  .mirror {
+    box-sizing: border-box;
     width: 100%;
-    min-height: 52px;
     padding: 8px 12px;
     border: 1.5px solid var(--accent);
     border-radius: 10px;
-    background: white;
-    color: var(--ink);
     font: 500 18px/1.35 'Crimson Pro', Georgia, serif;
+    letter-spacing: normal;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    scrollbar-gutter: stable;
+  }
+
+  textarea {
+    position: relative;
+    display: block;
+    min-height: 52px;
+    background: transparent;
+    color: var(--ink);
     resize: vertical;
     outline: none;
+  }
+
+  .mirror {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-color: transparent;
+    color: transparent;
+    pointer-events: none;
+  }
+
+  .mirror mark {
+    border-radius: 3px;
+    background: color-mix(in oklch, var(--accent) 22%, transparent);
+    color: transparent;
   }
 
   .strip {

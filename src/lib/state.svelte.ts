@@ -64,6 +64,8 @@ export class AppState {
   importOpen = $state(false);
   /** Which verse the lyrics bar types into (1-based). */
   lyricVerse = $state(1);
+  /** The part whose words the lyric editor is writing (shown on the score while it is open). */
+  lyricPart = $state<{ staffId: string; voice: Voice } | null>(null);
   hoveredMidi = $state<number | null>(null);
 
   // Playback

@@ -169,26 +169,37 @@ export function melismaSlurs(sheet: Sheet): Map<string, 'start' | 'stop'> {
  * a lone "_" is a note without a syllable, and "‿" (or "+") puts two words on one note.
  */
 export function verseSyllables(text: string): string[] {
-  const out: string[] = [];
+  return verseTokens(text).map(token => token.syllable);
+}
+
+/** The syllables of a verse with where each is written in the text ([start, end) characters). */
+export function verseTokens(text: string): Array<{ syllable: string; start: number; end: number }> {
+  const out: Array<{ syllable: string; start: number; end: number }> = [];
   const joinHyphen = () => {
     // A lone hyphen joins the syllable before (not a hold) to the next.
     for (let index = out.length - 1; index >= 0; index--) {
-      if (out[index] === '_') continue;
-      if (!out[index].endsWith('-')) out[index] += '-';
+      if (out[index].syllable === '_') continue;
+      if (!out[index].syllable.endsWith('-')) out[index].syllable += '-';
       return;
     }
   };
-  for (const word of text.replace(/\+/g, '‿').split(/\s+/).filter(Boolean)) {
+  const source = text.replace(/\+/g, '‿');
+  for (const found of source.matchAll(/\S+/g)) {
+    const word = found[0];
     if (/^-+$/.test(word)) {
       joinHyphen();
       continue;
     }
+    let at = found.index!;
     for (const piece of word.split(/(?<=-)(?!-)/)) {
-      const match = /^(.*?)(_*)(-*)$/.exec(piece)!;
-      const [, body, holds, hyphens] = match;
-      if (body) out.push(hyphens ? `${body}-` : body);
+      const [, body, holds, hyphens] = /^(.*?)(_*)(-*)$/.exec(piece)!;
+      if (body) out.push({ syllable: hyphens ? `${body}-` : body, start: at, end: at + body.length });
       else if (hyphens) joinHyphen();
-      for (let index = 0; index < holds.length; index++) out.push('_');
+      for (let index = 0; index < holds.length; index++) {
+        const holdAt = at + body.length + index;
+        out.push({ syllable: '_', start: holdAt, end: holdAt + 1 });
+      }
+      at += piece.length;
     }
   }
   return out;

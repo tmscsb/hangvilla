@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { everyPartSingsTheSameWords, layWords, lyricContinues, lyricText, melismas, nextSyllableNote, partNotes, partWords, setPartVerse, syllableNotes, verseSyllables, verseText } from './lyrics';
+import { everyPartSingsTheSameWords, layWords, lyricContinues, lyricText, melismas, nextSyllableNote, partNotes, partWords, setPartVerse, syllableNotes, verseSyllables, verseText, verseTokens } from './lyrics';
 import { pageTextToSheet, parsePageText } from './score-text';
 
 function sheetOf(lines: string[]) {
@@ -54,6 +54,12 @@ describe('a verse as plain text', () => {
     expect(verseSyllables('Csen_-des éj,__')).toEqual(['Csen-', '_', 'des', 'éj,', '_', '_']);
     expect(verseSyllables('Csen- _ des')).toEqual(['Csen-', '_', 'des']); // the older way still reads
     expect(verseSyllables('Glo-_ ri-a Úr+s')).toEqual(['Glo-', '_', 'ri-', 'a', 'Úr‿s']);
+  });
+
+  test('each syllable knows where it is written', () => {
+    const text = 'Csen_-des éj,';
+    expect(verseTokens(text).map(token => [token.syllable, text.slice(token.start, token.end)]))
+      .toEqual([['Csen-', 'Csen'], ['_', '_'], ['des', 'des'], ['éj,', 'éj,']]);
   });
 
   test('a verse written in, read back the same, and short text clears the rest', () => {
