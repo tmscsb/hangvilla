@@ -160,6 +160,15 @@
   /** The bend point last grabbed on the selected row (for "Remove bend"). */
   let selectedBend = $state<{ rowId: string; index: number } | null>(null);
   let lastRowTap: { time: number; x: number; y: number; rowId: string } | null = null;
+  let lastBendTap: { time: number; rowId: string; index: number } | null = null;
+  /** Screen pixels between a selected bend point and its delete button (above it). */
+  const BEND_DELETE_OFFSET = { touch: 38, mouse: 26 };
+
+  function bendDeletePoint(row: TraceRow, index: number): PagePoint | null {
+    const bend = row.bends?.[index];
+    if (!bend || !stageHeight) return null;
+    return { x: bend.x, y: bend.y - (coarse ? BEND_DELETE_OFFSET.touch : BEND_DELETE_OFFSET.mouse) / stageHeight };
+  }
 
 
   function polyline(points: PagePoint[], W: number, H: number): string {
@@ -959,11 +968,30 @@
     const radius = touch ? 22 : 11;
 
     if (tool !== 'note') {
+      // The × above the selected bend point removes it.
+      const deleteAt = selectedRow && activeBend !== null ? bendDeletePoint(selectedRow, activeBend) : null;
+      if (deleteAt) {
+        const { dx, dy } = screenDelta(point, deleteAt);
+        if (Math.hypot(dx, dy) <= (touch ? 20 : 11)) {
+          event.preventDefault();
+          removeSelectedBend();
+          return;
+        }
+      }
       const hit = handleAt(point, radius);
       if (hit) {
+        const bend = bendIndexOf(hit.handle);
+        // Double tap / double click on a bend point removes it.
+        const now = performance.now();
+        if (bend !== null && lastBendTap && lastBendTap.rowId === hit.row.id && lastBendTap.index === bend && now - lastBendTap.time < 350) {
+          lastBendTap = null;
+          selectedBend = { rowId: hit.row.id, index: bend };
+          removeSelectedBend();
+          return;
+        }
+        lastBendTap = bend === null ? null : { time: now, rowId: hit.row.id, index: bend };
         session.beginGesture();
         gesture = { kind: 'resize-row', pointerId: event.pointerId, rowId: hit.row.id, handle: hit.handle };
-        const bend = bendIndexOf(hit.handle);
         selectedBend = bend === null ? null : { rowId: hit.row.id, index: bend };
         return;
       }
@@ -1239,7 +1267,8 @@
       } else if (!project) {
         handled = false;
       } else if (key === 'Delete' || key === 'Backspace') {
-        if (activeMark) deleteActiveMark();
+        if (tool !== 'note' && activeBend !== null) removeSelectedBend();
+        else if (activeMark) deleteActiveMark();
         else if (selectedRowId) deleteSelectedRow();
       } else if (key === 'ArrowUp' || key === 'ArrowDown') {
         shiftActivePitch((key === 'ArrowUp' ? 1 : -1) * (event.shiftKey ? 7 : 1));
@@ -1518,7 +1547,7 @@
       <div class="row-bends">
         <span class="guide-label">Bends {selectedRow.bends?.length ? `(${selectedRow.bends.length})` : ''}</span>
         <button type="button" class="chip text-chip" onclick={() => addBendToSelectedRow()} title="Add a bend point (or double-click the row), then drag it onto the curved staff line">+ Bend point</button>
-        <button type="button" class="chip text-chip" onclick={removeSelectedBend} disabled={activeBend === null} title="Remove the bend point you last dragged">Remove bend</button>
+        <button type="button" class="chip text-chip" onclick={removeSelectedBend} disabled={activeBend === null} title="Remove the selected bend point (or double-click it, or press Delete)">Remove bend</button>
       </div>
       <button type="button" class="danger-link" onclick={deleteSelectedRow}><Trash2 size={14} /> Remove row</button>
     </div>
@@ -1863,7 +1892,7 @@
                         {#if activeBend !== null}
                           <button type="button" class="chip text-chip" onclick={removeSelectedBend} aria-label="Remove the bend point">− Bend</button>
                         {:else}
-                          <span class="dock-hint">Drag corners · double-tap to bend</span>
+                          <span class="dock-hint">Double-tap row: add bend · tap ◆ to select</span>
                         {/if}
                       </div>
                       <div class="dock-line scroll-x">
@@ -1968,6 +1997,19 @@
             {/if}
           {/if}
         {/each}
+        {#if activeBend !== null}
+          {@const at = bendDeletePoint(row, activeBend)}
+          {#if at}
+            {@const r = unit * (coarse ? 13 : 9)}
+            {@const bx = at.x * W}
+            {@const by = at.y * H}
+            <g class="bend-delete">
+              <circle cx={bx} cy={by} {r} />
+              <line x1={bx - r * 0.4} x2={bx + r * 0.4} y1={by - r * 0.4} y2={by + r * 0.4} />
+              <line x1={bx - r * 0.4} x2={bx + r * 0.4} y1={by + r * 0.4} y2={by - r * 0.4} />
+            </g>
+          {/if}
+        {/if}
       {/if}
     </g>
   {/each}
@@ -2212,6 +2254,8 @@
   .staff-guide, .ledger-guide, .ghost-guide { fill: none; }
   .bend-handle { fill: white; stroke: var(--row-color); stroke-width: 2px; vector-effect: non-scaling-stroke; }
   .bend-handle.active { fill: var(--row-color); }
+  .bend-delete circle { fill: #dc2626; stroke: white; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+  .bend-delete line { stroke: white; stroke-width: 2.2px; stroke-linecap: round; vector-effect: non-scaling-stroke; }
   .barline-mark { stroke: #16a34a; stroke-width: 3px; stroke-linecap: round; vector-effect: non-scaling-stroke; }
   .trace-note.selected .barline-mark { stroke: #d97706; }
   .trace-note.last .barline-mark { stroke: #15803d; }
