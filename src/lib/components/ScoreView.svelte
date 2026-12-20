@@ -5,6 +5,7 @@
   import { noteToMidiInKey, staffStepToNote, midiToNoteInKey, type Clef } from '$lib/music';
   import { locateNote, voiceNotes, chordGroups, type Voice } from '$lib/editor';
   import { playMidi } from '$lib/audio';
+  import { drawnClef } from '$lib/parts';
 
   type Box = { left: number; top: number; width: number; height: number };
   type MeasureGeo = {
@@ -229,10 +230,10 @@
     return { left: rect.left - origin.left, top: rect.top - origin.top, width: rect.width, height: rect.height };
   }
 
-  function clefFor(staffIndex: number, voice: Voice): Clef {
+  /** Both voices of a staff are engraved in the staff's clef (see parts.drawnClef). */
+  function clefFor(staffIndex: number, _voice: Voice): Clef {
     const staff = sheet.staves[staffIndex];
-    if (!staff) return 'treble';
-    return voice === 2 && staff.voice2Clef ? staff.voice2Clef : staff.clef;
+    return staff ? drawnClef(staff) : 'treble';
   }
 
   function stepAt(geo: MeasureGeo, y: number): number {

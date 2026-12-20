@@ -10,6 +10,7 @@ import {
   mergeStavesAsVoices,
   neighborGroup,
   pasteMeasures,
+  replaceStaffVoices,
   removeNote,
   setGroupRest,
   setGroupRhythm,
@@ -233,5 +234,39 @@ describe('staff operations', () => {
     expect(pasted.staves.every(staff => staff.measures.length === 3)).toBe(true);
     expect(pasted.staves[1].measures[2].notes[0].noteName).toBe('C');
     expect(pasted.staves[1].measures[2].notes[0].id).not.toBe(content[0].notes[0].id);
+  });
+});
+
+describe('replaceStaffVoices', () => {
+  test('replaces only the traced voice of a merged staff', () => {
+    let s = sheet();
+    s = append(s, 0, q(G4));
+    s = append(s, 1, q(C4));
+    s = mergeStavesAsVoices(s, s.staves[0].id, s.staves[1].id);
+    const staffId = s.staves[0].id;
+    const incoming = [{ id: '', notes: [{ id: 'n', noteName: 'E' as const, accidental: '' as const, octave: 4, duration: '2' as const, dotted: false, isRest: false }] }];
+    const { sheet: next, staves } = replaceStaffVoices(s, [{ staffId, voice: 2, measures: incoming }]);
+    expect(staves).toBe(1);
+    const notes = next.staves[0].measures[0].notes;
+    expect(voiceNotes(next.staves[0].measures[0], 1).map(n => n.noteName)).toEqual(['G']);
+    expect(voiceNotes(next.staves[0].measures[0], 2).map(n => [n.noteName, n.duration])).toEqual([['E', '2']]);
+    expect(notes.every(n => !!n.id)).toBe(true);
+    expect(next.staves[0].measures[0].id).toBe(s.staves[0].measures[0].id);
+  });
+
+  test('replacing voice 1 of a plain staff clears it and keeps measure counts equal', () => {
+    let s = sheet();
+    s = append(s, 0, q(G4));
+    const long = Array.from({ length: 3 }, (_, i) => ({ id: `m${i}`, notes: [{ id: '', noteName: 'C' as const, accidental: '' as const, octave: 5, duration: '1' as const, dotted: false, isRest: false }] }));
+    const { sheet: next } = replaceStaffVoices(s, [{ staffId: s.staves[0].id, measures: long }]);
+    expect(next.staves.every(staff => staff.measures.length === 3)).toBe(true);
+    expect(next.staves[0].measures[0].notes.map(n => n.octave)).toEqual([5]);
+  });
+
+  test('unknown staff changes nothing', () => {
+    const s = sheet();
+    const result = replaceStaffVoices(s, [{ staffId: 'nope', measures: [] }]);
+    expect(result.staves).toBe(0);
+    expect(result.sheet).toBe(s);
   });
 });

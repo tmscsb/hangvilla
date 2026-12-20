@@ -2,6 +2,7 @@ import {
   createEmptyMeasure,
   createEmptyStaff,
   createNewSheet,
+  BEAT_EPS,
   durationToBeats,
   genId,
   getMeasureCapacity,
@@ -10,8 +11,6 @@ import {
   normalizeChordFlags,
   noteDurationBeats,
   noteToMidiInKey,
-  staffShortLabel,
-  staffLabel,
   CHOIR_VOICES,
   type Accidental,
   type ChoirVoice,
@@ -24,10 +23,10 @@ import {
   type Staff,
 } from './music';
 import { chordGroups, lyricContinues, lyricText, tieTargets, voiceNotes, type Voice } from './editor';
+import { drawnClef, staffPartsLabel } from './parts';
 
 /** 24 divisions per quarter represent 16ths, dotted 16ths and 16th triplets exactly. */
 const DIVISIONS = 24;
-const BEAT_EPS = 1e-6;
 const DURATION_TYPE_MAP: Record<Duration, string> = {
   '1': 'whole',
   '2': 'half',
@@ -112,12 +111,11 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
   xml.push('  <part-list>');
   staves.forEach((staff, index) => {
     const sheetIndex = sheet.staves.indexOf(staff);
-    const name = staffLabel(staff, sheetIndex);
-    const voice2 = staff.voice2ChoirVoice ? ` / ${capitalize(staff.voice2ChoirVoice)}` : '';
-    const short = staffShortLabel(staff, sheetIndex) + (staff.voice2ChoirVoice ? capitalize(staff.voice2ChoirVoice)[0] : '');
+    const name = staffPartsLabel(staff, sheetIndex);
+    const short = staffPartsLabel(staff, sheetIndex, true);
     xml.push(
       `    <score-part id="P${index + 1}">`,
-      `      <part-name>${escapeXml(options.shortNames ? short : name + voice2)}</part-name>`,
+      `      <part-name>${escapeXml(options.shortNames ? short : name)}</part-name>`,
       `      <part-abbreviation>${escapeXml(short)}</part-abbreviation>`,
       '      <score-instrument id="P' + (index + 1) + '-I1"><instrument-name>Voice</instrument-name></score-instrument>',
       '    </score-part>',
@@ -137,7 +135,7 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
           `        <divisions>${DIVISIONS}</divisions>`,
           `        <key><fifths>${sheet.keySignature}</fifths></key>`,
           `        <time><beats>${sheet.timeSignature[0]}</beats><beat-type>${sheet.timeSignature[1]}</beat-type></time>`,
-          `        ${formatClefXml(staff.clef)}`,
+          `        ${formatClefXml(drawnClef(staff))}`,
           '      </attributes>',
         );
         if (staffIndex === 0 && options.includeTempoMarking !== false) {
@@ -370,10 +368,6 @@ function accidentalToMusicXml(accidental: Accidental): string {
   if (accidental === '#') return 'sharp';
   if (accidental === 'b') return 'flat';
   return 'natural';
-}
-
-function capitalize(value: string): string {
-  return value ? value[0].toUpperCase() + value.slice(1) : value;
 }
 
 // ─────────────────────────────────────────────── import

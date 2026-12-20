@@ -23,8 +23,9 @@ import {
   type Sheet,
   type Staff,
 } from '$lib/music';
+import { homeClef, noteVoice, staffHasVoice2, type Voice } from '$lib/parts';
 
-export type Voice = 1 | 2;
+export { noteVoice, type Voice };
 
 export interface NoteLocation {
   staffIndex: number;
@@ -46,10 +47,6 @@ export type GroupTemplate = Pick<Note, 'duration' | 'dotted' | 'isRest'> & {
   pitches: Pitch[];
   tie?: boolean;
 };
-
-export function noteVoice(note: Pick<Note, 'voice'>): Voice {
-  return note.voice === 2 ? 2 : 1;
-}
 
 export function voiceNotes(measure: Measure | undefined, voice: Voice): Note[] {
   return (measure?.notes ?? []).filter(note => noteVoice(note) === voice);
@@ -599,8 +596,7 @@ export function splitStaffVoices(sheet: Sheet, staffId: string): { sheet: Sheet;
   const index = sheet.staves.findIndex(staff => staff.id === staffId);
   const staff = sheet.staves[index];
   if (!staff) return null;
-  const hasVoice2 = !!staff.voice2Clef || staff.measures.some(measure => voiceNotes(measure, 2).length);
-  if (!hasVoice2) return null;
+  if (!staffHasVoice2(staff)) return null;
   const upper: Staff = {
     ...staff,
     voice2Clef: undefined,
@@ -609,7 +605,7 @@ export function splitStaffVoices(sheet: Sheet, staffId: string): { sheet: Sheet;
   };
   const lower: Staff = {
     id: genId(),
-    clef: staff.voice2Clef ?? 'bass',
+    clef: homeClef(staff, 2),
     choirVoice: staff.voice2ChoirVoice,
     measures: staff.measures.map(measure => ({
       id: genId(),
@@ -632,4 +628,47 @@ export function contentMeasureCount(sheet: Sheet): number {
     });
   }
   return last;
+}
+
+export interface StaffVoiceUpdate {
+  staffId: string;
+  voice?: Voice;
+  measures: Measure[];
+}
+
+/**
+ * Replace whole parts (a staff voice) with new measures, e.g. from a traced picture.
+ * On a staff that carries two parts only the replaced voice changes; the other
+ * voice, measure ids and repeat marks stay. Returns the sheet and how many staves changed.
+ */
+export function replaceStaffVoices(sheet: Sheet, updates: StaffVoiceUpdate[]): { sheet: Sheet; staves: number } {
+  let changed = 0;
+  const staves = sheet.staves.map(staff => {
+    const staffUpdates = updates.filter(update => update.staffId === staff.id);
+    if (!staffUpdates.length) return staff;
+    changed += 1;
+    const replacing = new Set(staffUpdates.map(update => update.voice ?? 1));
+    const keepOther = staffHasVoice2(staff) || replacing.has(2);
+    const length = Math.max(staff.measures.length, ...staffUpdates.map(update => update.measures.length), 1);
+    const measures: Measure[] = [];
+    for (let index = 0; index < length; index++) {
+      const existing = staff.measures[index];
+      const kept = keepOther && existing ? existing.notes.filter(note => !replacing.has(noteVoice(note))) : [];
+      const incoming = staffUpdates.flatMap(update => (update.measures[index]?.notes ?? []).map(note => {
+        const next: Note = { ...note, id: note.id || genId() };
+        if ((update.voice ?? 1) === 2) next.voice = 2;
+        else delete next.voice;
+        return next;
+      }));
+      const source = staffUpdates.find(update => update.measures[index])?.measures[index];
+      measures.push({
+        ...(existing ?? {}),
+        ...(source ? { repeatStart: source.repeatStart, repeatEnd: source.repeatEnd } : {}),
+        id: existing?.id ?? source?.id ?? genId(),
+        notes: normalizeChordFlags([...kept, ...incoming]),
+      });
+    }
+    return { ...staff, measures };
+  });
+  return { sheet: changed ? equalizeMeasureCounts({ ...sheet, staves }) : sheet, staves: changed };
 }

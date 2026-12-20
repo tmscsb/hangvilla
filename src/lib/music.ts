@@ -346,23 +346,38 @@ function voiceGroups(notes: Note[], voice: 1 | 2): ReflowGroup[] {
   return groups;
 }
 
-function packReflowGroups(groups: ReflowGroup[], capacity: number): ReflowGroup[][] {
-  const packed: ReflowGroup[][] = [];
-  let current: ReflowGroup[] = [];
+/**
+ * Greedy measure packing: items fill a measure in order; an item that would
+ * overflow starts the next measure. An item longer than a measure gets a
+ * measure of its own. This is the one packing rule for reflow and imports.
+ */
+export function packIntoMeasures<T>(items: T[], beatsOf: (item: T) => number, capacity: number): T[][] {
+  const packed: T[][] = [];
+  let current: T[] = [];
   let used = 0;
-
-  for (const group of groups) {
-    if (current.length > 0 && used + group.duration > capacity + BEAT_EPS) {
+  for (const item of items) {
+    const beats = beatsOf(item);
+    if (current.length > 0 && used + beats > capacity + BEAT_EPS) {
       packed.push(current);
       current = [];
       used = 0;
     }
-    current.push({ ...group, onset: used });
-    used += group.duration;
+    current.push(item);
+    used += beats;
   }
-
   if (current.length > 0) packed.push(current);
   return packed;
+}
+
+function packReflowGroups(groups: ReflowGroup[], capacity: number): ReflowGroup[][] {
+  return packIntoMeasures(groups, group => group.duration, capacity).map(measure => {
+    let onset = 0;
+    return measure.map(group => {
+      const placed = { ...group, onset };
+      onset += group.duration;
+      return placed;
+    });
+  });
 }
 
 export function reflowMeasuresForTimeSignature(

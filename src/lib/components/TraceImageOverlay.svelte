@@ -8,12 +8,14 @@
     choirVoiceClef,
     genId,
     noteToMidiInKey,
+    accidentalSymbol,
     type Accidental,
     type ChoirVoice,
     type Clef,
     type Duration,
   } from '$lib/music';
   import { ensureAudioReady, playMidi } from '$lib/audio';
+  import { partForRole, staffParts, staffPartsLabel } from '$lib/parts';
   import { importSourceFile, rotatePageBlob } from '$lib/source-import';
   import {
     MAX_STAFF_STEP,
@@ -265,42 +267,32 @@
   }
 
   function staffForVoice(voice: ChoirVoice) {
-    const staves = app.currentSheet.staves;
-    return staves.find(staff => staff.choirVoice === voice)
-      ?? staves.find(staff => staff.voice2ChoirVoice === voice)
-      ?? staves[0]
-      ?? null;
+    const part = partForRole(app.currentSheet, voice);
+    return (part && app.currentSheet.staves[part.staffIndex]) ?? app.currentSheet.staves[0] ?? null;
   }
 
   function clefForVoice(voice: ChoirVoice): Clef {
-    const staves = app.currentSheet.staves;
-    const staff = staves.find(candidate => candidate.choirVoice === voice);
-    if (staff) return staff.clef;
-    const lower = staves.find(candidate => candidate.voice2ChoirVoice === voice);
-    if (lower) return lower.voice2Clef ?? lower.clef;
-    return choirVoiceClef(voice);
+    return partForRole(app.currentSheet, voice)?.homeClef ?? choirVoiceClef(voice);
   }
 
   /** Rows for the lower part of a merged staff (e.g. alto on an S+A staff) go to voice 2. */
   function voiceForRow(row: TraceRow): 1 | 2 {
-    const staff = app.currentSheet.staves.find(candidate => candidate.id === row.targetStaffId);
-    return staff?.voice2ChoirVoice === row.choirVoice && staff.choirVoice !== row.choirVoice ? 2 : 1;
+    const staffIndex = app.currentSheet.staves.findIndex(candidate => candidate.id === row.targetStaffId);
+    const staff = app.currentSheet.staves[staffIndex];
+    if (!staff) return 1;
+    return staffParts(staff, staffIndex).find(part => part.role === row.choirVoice)?.voice ?? 1;
   }
 
   function staffName(staffId: string): string {
     const index = app.currentSheet.staves.findIndex(staff => staff.id === staffId);
     const staff = app.currentSheet.staves[index];
-    if (!staff) return 'Missing staff';
-    return staff.name?.trim() || (staff.choirVoice ? CHOIR_VOICE_LABELS[staff.choirVoice] : `Staff ${index + 1}`);
+    return staff ? staffPartsLabel(staff, index) : 'Missing staff';
   }
 
-  function accidentalLabel(accidental: Accidental): string {
-    return accidental === '#' ? '♯' : accidental === 'b' ? '♭' : accidental === 'n' ? '♮' : '';
-  }
 
   function pitchLabel(row: TraceRow, staffStep: number, accidental: Accidental = ''): string {
     const pitch = markPitch(row, { staffStep } as TraceMark);
-    return `${pitch.noteName}${accidentalLabel(accidental)}${pitch.octave}`;
+    return `${pitch.noteName}${accidentalSymbol(accidental)}${pitch.octave}`;
   }
 
   function markLabel(row: TraceRow, mark: TraceMark): string {
@@ -818,7 +810,7 @@
       errorMessage = 'Place at least one note in a row assigned to a staff of this score';
       return;
     }
-    const count = app.replaceStaffMeasuresBatch(updates);
+    const count = app.replaceStaffVoices(updates);
     await flushSave();
     errorMessage = '';
     showMessage(`${count} staff${count === 1 ? '' : 's'} updated in the score. Undo in the editor restores the previous notes.`);
@@ -1640,7 +1632,7 @@
       <path class="glyph-stroke" fill="none" d={`M${cx + ry * 1.22} ${cy - ry * 5.2} q${ry * 2.2} ${ry * 1.6} ${ry * 1.6} ${ry * 4}`} />
     {/if}
     {#if accidental}
-      <text class="glyph-text" x={cx - ry * 1.9} y={cy + ry * 0.9} font-size={ry * 2.8} text-anchor="end">{accidentalLabel(accidental)}</text>
+      <text class="glyph-text" x={cx - ry * 1.9} y={cy + ry * 0.9} font-size={ry * 2.8} text-anchor="end">{accidentalSymbol(accidental)}</text>
     {/if}
   {/if}
   {#if dotted}

@@ -9,10 +9,11 @@ import {
   groupOf, insertGroup, insertMeasure, lastGroupBefore, locateNote, measureCount, mergeStavesAsVoices,
   neighborGroup, pasteMeasures, removeGroup, removeNote, setGroupRest, setGroupRhythm, setLyric, setPitch,
   setTie, splitStaffVoices, transposePitch, transposeSheet, voiceNotes, patchNotes, midiOf,
-  type Pitch, type Voice,
+  replaceStaffVoices, type Pitch, type Voice, type StaffVoiceUpdate,
 } from '$lib/editor';
 import { loadWorkspace, normalizeSheet, saveWorkspace } from '$lib/workspace-storage';
 import { deleteTraceProject } from '$lib/trace-storage';
+import type { OthersLevel, PlaybackFocus } from '$lib/parts';
 
 const SEGMENT_CLIPBOARD_KIND = 'hangvilla.segment';
 const HISTORY_LIMIT = 150;
@@ -27,8 +28,7 @@ type HistorySnapshot = {
   measureSelected: boolean;
 };
 
-export type PlaybackFocus = 'all' | ChoirVoice | { staffId: string };
-export type OthersLevel = 'mute' | 'soft' | 'full';
+export type { PlaybackFocus, OthersLevel };
 
 export interface Notice {
   id: number;
@@ -1024,22 +1024,8 @@ class AppState {
     writePref('hangvilla-others', level);
   }
 
-  focusChoirVoice(voice: ChoirVoice | 'all'): void {
-    this.playbackFocus = voice;
-  }
-
-  focusStaff(staffId: string): void {
-    this.playbackFocus = typeof this.playbackFocus === 'object' && this.playbackFocus.staffId === staffId ? 'all' : { staffId };
-  }
-
-  /** Whether a staff voice is the one being practised (others are muted or softer). */
-  isFocused(staffId: string, voice: Voice): boolean {
-    const focus = this.playbackFocus;
-    if (focus === 'all') return true;
-    if (typeof focus === 'object') return focus.staffId === staffId;
-    const staff = this.currentSheet.staves.find(candidate => candidate.id === staffId);
-    if (!staff) return false;
-    return voice === 2 ? staff.voice2ChoirVoice === focus : staff.choirVoice === focus;
+  setPlaybackFocus(focus: PlaybackFocus): void {
+    this.playbackFocus = focus;
   }
 
   // ───────────────────────────── reference tracing
@@ -1047,53 +1033,20 @@ class AppState {
   openTrace(): void { this.traceOpen = true; }
   closeTraceImage(): void { this.traceOpen = false; }
 
-  replaceStaffMeasuresBatch(updates: Array<{ staffId: string; measures: Measure[]; voice?: Voice }>): number {
-    let replaced = 0;
-    const touched = new Set<string>();
-    this.edit(sheet => ({
-      ...sheet,
-      staves: sheet.staves.map(staff => {
-        const staffUpdates = updates.filter(candidate => candidate.staffId === staff.id);
-        if (!staffUpdates.length) return staff;
-        touched.add(staff.id);
-        replaced += 1;
-        // On a merged staff (e.g. S+A) a traced row only replaces its own voice.
-        const merged = !!staff.voice2ChoirVoice || staffUpdates.some(update => update.voice === 2);
-        const replacing = new Set(staffUpdates.map(update => update.voice ?? 1));
-        const length = Math.max(staff.measures.length, ...staffUpdates.map(update => update.measures.length), 1);
-        const measures: Measure[] = [];
-        for (let index = 0; index < length; index++) {
-          const existing = staff.measures[index];
-          const kept = merged && existing
-            ? existing.notes.filter(note => !replacing.has(note.voice === 2 ? 2 : 1))
-            : [];
-          const incoming = staffUpdates.flatMap(update => (update.measures[index]?.notes ?? []).map(note => {
-            const next: Note = { ...note, id: note.id || genId() };
-            if ((update.voice ?? 1) === 2) next.voice = 2;
-            else delete next.voice;
-            return next;
-          }));
-          const source = staffUpdates.find(update => update.measures[index])?.measures[index];
-          measures.push({
-            ...(existing ?? {}),
-            ...(source ? { repeatStart: source.repeatStart, repeatEnd: source.repeatEnd } : {}),
-            id: existing?.id ?? source?.id ?? genId(),
-            notes: normalizeChordFlags([...kept, ...incoming]),
-          });
-        }
-        return { ...staff, measures };
-      }),
-    }));
+  /** Replace whole parts (e.g. from the picture tracer). Returns how many staves changed. */
+  replaceStaffVoices(updates: StaffVoiceUpdate[]): number {
+    let staves = 0;
+    this.edit(sheet => {
+      const result = replaceStaffVoices(sheet, updates);
+      staves = result.staves;
+      return result.sheet;
+    });
     const first = updates[0];
-    if (first && replaced) {
+    if (first && staves) {
       this.activeStaffId = first.staffId;
       this.resetCursor();
     }
-    return replaced;
-  }
-
-  replaceStaffMeasures(staffId: string, measures: Measure[]): boolean {
-    return this.replaceStaffMeasuresBatch([{ staffId, measures }]) > 0;
+    return staves;
   }
 
   /** Re-key pitches after an edit elsewhere (e.g. playback preview). */

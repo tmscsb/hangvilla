@@ -1,5 +1,6 @@
 import { app } from '$lib/state.svelte';
 import { audioNow, ensureAudioReady, playClickAt, playMidiAt, stopAllMidi } from '$lib/audio';
+import { partGain } from '$lib/parts';
 import { buildPlaybackTimeline, type PlaybackTimeline } from '$lib/playback-timeline';
 
 const LOOKAHEAD_SEC = 0.25;
@@ -39,10 +40,7 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
   let stopped = false;
   let rafId = 0;
 
-  const level = (staffId: string, voice: 1 | 2): number => {
-    if (app.isFocused(staffId, voice)) return 1;
-    return app.othersLevel === 'mute' ? 0 : app.othersLevel === 'soft' ? 0.32 : 0.9;
-  };
+  const level = (staffId: string, voice: 1 | 2): number => partGain(sheet, app.playbackFocus, app.othersLevel, staffId, voice);
 
   const schedule = () => {
     if (stopped) return;

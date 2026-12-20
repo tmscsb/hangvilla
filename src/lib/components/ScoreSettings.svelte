@@ -5,6 +5,7 @@
     type ChoirVoice, type Clef,
   } from '$lib/music';
   import { measureCount } from '$lib/editor';
+  import { staffHasVoice2 } from '$lib/parts';
   import X from '@lucide/svelte/icons/x';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
@@ -28,7 +29,8 @@
   }
 
   function hasVoice2(staffIndex: number): boolean {
-    return sheet.staves[staffIndex]?.measures.some(measure => measure.notes.some(note => note.voice === 2)) ?? false;
+    const staff = sheet.staves[staffIndex];
+    return !!staff && staffHasVoice2(staff);
   }
 
   function voiceValue(value: string): ChoirVoice | null {
@@ -121,7 +123,7 @@
               </div>
               <div class="staff-fields">
                 <label class="field">
-                  <span>{hasVoice2(index) || staff.voice2ChoirVoice ? 'Voice 1 part' : 'Part'}</span>
+                  <span>{hasVoice2(index) ? 'Voice 1 part' : 'Part'}</span>
                   <select value={staff.choirVoice ?? ''} onchange={(event) => app.updateStaff(staff.id, { choirVoice: voiceValue((event.currentTarget as HTMLSelectElement).value) })}>
                     <option value="">—</option>
                     {#each CHOIR_VOICES as voice (voice)}<option value={voice}>{CHOIR_VOICE_LABELS[voice]}</option>{/each}
@@ -133,7 +135,7 @@
                     {#each CLEFS as clef (clef)}<option value={clef}>{CLEF_LABELS[clef]}</option>{/each}
                   </select>
                 </label>
-                {#if hasVoice2(index) || staff.voice2ChoirVoice}
+                {#if hasVoice2(index)}
                   <label class="field">
                     <span>Voice 2 part</span>
                     <select value={staff.voice2ChoirVoice ?? ''} onchange={(event) => app.updateStaff(staff.id, { voice2ChoirVoice: voiceValue((event.currentTarget as HTMLSelectElement).value) })}>
@@ -144,7 +146,7 @@
                 {/if}
               </div>
               <div class="row-actions">
-                {#if hasVoice2(index) || staff.voice2ChoirVoice}
+                {#if hasVoice2(index)}
                   <button class="btn btn-small" onclick={() => app.splitVoices(staff.id)}><Split size={14} /> Split voices into two staves</button>
                 {:else if index < sheet.staves.length - 1}
                   <button class="btn btn-small" onclick={() => app.mergeWithNextAsVoices(staff.id)}><Merge size={14} /> Merge with {staffLabel(sheet.staves[index + 1], index + 1)} as voices</button>

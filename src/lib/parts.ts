@@ -1,0 +1,149 @@
+/**
+ * Parts: who sings what.
+ *
+ * A **part** is one notation voice of one staff, sung by (at most) one choir
+ * role. A plain staff carries one part; a merged staff (e.g. S+A) carries two.
+ * Every question of the form "which role / clef / label belongs to this staff
+ * voice?" is answered here, so entry, rendering, playback focus, the tracer and
+ * the settings all agree.
+ */
+import {
+  CHOIR_VOICE_LABELS,
+  choirVoiceClef,
+  staffLabel,
+  staffShortLabel,
+  type ChoirVoice,
+  type Clef,
+  type Note,
+  type Sheet,
+  type Staff,
+} from './music';
+
+export type Voice = 1 | 2;
+
+export interface Part {
+  staffId: string;
+  staffIndex: number;
+  voice: Voice;
+  role?: ChoirVoice;
+  /** Clef this part is written in on its own staff (used for reference pitch and when splitting). */
+  homeClef: Clef;
+  /** Full label, e.g. "Soprano", "Alto", "Staff 3". */
+  label: string;
+  /** One- to three-letter label for tight spaces. */
+  shortLabel: string;
+}
+
+/** What a practice run concentrates on. */
+export type PlaybackFocus = 'all' | ChoirVoice | { staffId: string };
+export type OthersLevel = 'mute' | 'soft' | 'full';
+
+/** Normalise a note's notation voice. */
+export function noteVoice(note: Pick<Note, 'voice'>): Voice {
+  return note.voice === 2 ? 2 : 1;
+}
+
+/** A staff has a second part when it was merged from two staves or already holds voice-2 notes. */
+export function staffHasVoice2(staff: Staff): boolean {
+  return !!staff.voice2ChoirVoice
+    || !!staff.voice2Clef
+    || staff.measures.some(measure => measure.notes.some(note => note.voice === 2));
+}
+
+export function partRole(staff: Staff, voice: Voice): ChoirVoice | undefined {
+  return voice === 2 ? staff.voice2ChoirVoice : staff.choirVoice;
+}
+
+/**
+ * The clef a staff is drawn in. Both voices of a merged staff are engraved in
+ * it, so pitch ↔ staff-position conversions on screen always use this clef.
+ */
+export function drawnClef(staff: Staff): Clef {
+  return staff.clef;
+}
+
+/** The clef a part would have on a staff of its own. */
+export function homeClef(staff: Staff, voice: Voice): Clef {
+  if (voice === 1) return staff.clef;
+  if (staff.voice2Clef) return staff.voice2Clef;
+  return staff.voice2ChoirVoice ? choirVoiceClef(staff.voice2ChoirVoice) : 'bass';
+}
+
+export function staffParts(staff: Staff, staffIndex: number): Part[] {
+  const parts: Part[] = [makePart(staff, staffIndex, 1)];
+  if (staffHasVoice2(staff)) parts.push(makePart(staff, staffIndex, 2));
+  return parts;
+}
+
+export function scoreParts(sheet: Pick<Sheet, 'staves'>): Part[] {
+  return sheet.staves.flatMap((staff, index) => staffParts(staff, index));
+}
+
+/** The part sung by a choir role: its own staff first, otherwise the lower voice of a merged staff. */
+export function partForRole(sheet: Pick<Sheet, 'staves'>, role: ChoirVoice): Part | null {
+  const parts = scoreParts(sheet).filter(part => part.role === role);
+  return parts.find(part => part.voice === 1) ?? parts[0] ?? null;
+}
+
+/** Roles not yet sung by any part, in S-A-T-B order. */
+export function unusedRoles(sheet: Pick<Sheet, 'staves'>, all: readonly ChoirVoice[]): ChoirVoice[] {
+  const used = new Set(scoreParts(sheet).map(part => part.role).filter(Boolean));
+  return all.filter(role => !used.has(role));
+}
+
+/** Whether a staff voice is the one being practised. */
+export function partIsFocused(sheet: Pick<Sheet, 'staves'>, focus: PlaybackFocus, staffId: string, voice: Voice): boolean {
+  if (focus === 'all') return true;
+  if (typeof focus === 'object') return focus.staffId === staffId;
+  const staff = sheet.staves.find(candidate => candidate.id === staffId);
+  return !!staff && partRole(staff, voice) === focus;
+}
+
+/** Playback gain for a staff voice under a focus. */
+export function partGain(sheet: Pick<Sheet, 'staves'>, focus: PlaybackFocus, others: OthersLevel, staffId: string, voice: Voice): number {
+  if (partIsFocused(sheet, focus, staffId, voice)) return 1;
+  return others === 'mute' ? 0 : others === 'soft' ? 0.32 : 0.9;
+}
+
+/** Focus targets for the practice bar: one per role, plus one per staff without a role. */
+export interface FocusTarget {
+  key: string;
+  focus: PlaybackFocus;
+  label: string;
+  shortLabel: string;
+}
+
+export function focusTargets(sheet: Pick<Sheet, 'staves'>): FocusTarget[] {
+  const targets: FocusTarget[] = [];
+  const seenRoles = new Set<ChoirVoice>();
+  const seenStaves = new Set<string>();
+  for (const part of scoreParts(sheet)) {
+    if (part.role) {
+      if (seenRoles.has(part.role)) continue;
+      seenRoles.add(part.role);
+      targets.push({ key: part.role, focus: part.role, label: CHOIR_VOICE_LABELS[part.role], shortLabel: CHOIR_VOICE_LABELS[part.role][0] });
+    } else if (part.voice === 1 && !seenStaves.has(part.staffId)) {
+      seenStaves.add(part.staffId);
+      targets.push({ key: part.staffId, focus: { staffId: part.staffId }, label: part.label, shortLabel: part.shortLabel });
+    }
+  }
+  return targets;
+}
+
+/** Staff label including the second part, e.g. "Soprano / Alto". */
+export function staffPartsLabel(staff: Staff, staffIndex: number, short = false): string {
+  const parts = staffParts(staff, staffIndex).filter(part => part.voice === 1 || part.role);
+  if (short) return parts.map(part => part.shortLabel).join('');
+  return parts.map(part => part.label).join(' / ');
+}
+
+function makePart(staff: Staff, staffIndex: number, voice: Voice): Part {
+  const role = partRole(staff, voice);
+  const label = voice === 1
+    ? staffLabel(staff, staffIndex)
+    : role ? CHOIR_VOICE_LABELS[role] : `${staffLabel(staff, staffIndex)} (voice 2)`;
+  const shortLabel = voice === 1
+    ? staffShortLabel(staff, staffIndex)
+    : role ? CHOIR_VOICE_LABELS[role][0] : '2';
+  return { staffId: staff.id, staffIndex, voice, role, homeClef: homeClef(staff, voice), label, shortLabel };
+}

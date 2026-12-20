@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { app, type OthersLevel } from '$lib/state.svelte';
+  import { app } from '$lib/state.svelte';
+  import type { OthersLevel } from '$lib/parts';
   import { startPlayback, stopPlayback } from '$lib/playback';
-  import { CHOIR_VOICE_LABELS, staffShortLabel, staffLabel, type ChoirVoice } from '$lib/music';
+  import { focusTargets } from '$lib/parts';
   import Play from '@lucide/svelte/icons/play';
   import Square from '@lucide/svelte/icons/square';
   import SkipBack from '@lucide/svelte/icons/skip-back';
@@ -18,33 +19,18 @@
 
   const chips = $derived.by<Chip[]>(() => {
     const focus = app.playbackFocus;
-    const result: Chip[] = [];
-    const seen = new Set<ChoirVoice>();
-    app.currentSheet.staves.forEach((staff, index) => {
-      const roles: Array<ChoirVoice | undefined> = [staff.choirVoice];
-      if (staff.voice2ChoirVoice) roles.push(staff.voice2ChoirVoice);
-      for (const role of roles) {
-        if (role && !seen.has(role)) {
-          seen.add(role);
-          result.push({
-            key: role,
-            label: compact ? CHOIR_VOICE_LABELS[role].slice(0, 1) : CHOIR_VOICE_LABELS[role],
-            title: `Practise ${CHOIR_VOICE_LABELS[role]}`,
-            active: focus === role,
-            select: () => app.focusChoirVoice(focus === role ? 'all' : role),
-          });
-        } else if (!role) {
-          result.push({
-            key: staff.id,
-            label: staffShortLabel(staff, index),
-            title: `Practise ${staffLabel(staff, index)}`,
-            active: typeof focus === 'object' && focus.staffId === staff.id,
-            select: () => app.focusStaff(staff.id),
-          });
-        }
-      }
+    return focusTargets(app.currentSheet).map(target => {
+      const active = typeof target.focus === 'object'
+        ? typeof focus === 'object' && focus.staffId === target.focus.staffId
+        : focus === target.focus;
+      return {
+        key: target.key,
+        label: compact ? target.shortLabel : target.label,
+        title: `Practise ${target.label}`,
+        active,
+        select: () => app.setPlaybackFocus(active ? 'all' : target.focus),
+      };
     });
-    return result;
   });
 
   const LEVELS: Array<{ value: OthersLevel; label: string }> = [
@@ -77,7 +63,7 @@
   <div class="sep"></div>
 
   <div class="chips" role="group" aria-label="Part to practise">
-    <button class="chip" class:on={app.playbackFocus === 'all'} onclick={() => app.focusChoirVoice('all')} title="Everyone at full volume">All</button>
+    <button class="chip" class:on={app.playbackFocus === 'all'} onclick={() => app.setPlaybackFocus('all')} title="Everyone at full volume">All</button>
     {#each chips as chip (chip.key)}
       <button class="chip" class:on={chip.active} onclick={chip.select} title={chip.title}>{chip.label}</button>
     {/each}

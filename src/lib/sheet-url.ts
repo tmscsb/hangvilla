@@ -1,5 +1,5 @@
 import type { Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice } from './music';
-import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats } from './music';
+import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures } from './music';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
 const VERSION = 6;
@@ -331,20 +331,8 @@ function decodeSheetV1(buf: Uint8Array): Sheet | null {
     const flat = unpackNotes(buf.slice(p, p + noteBytes), noteCount, keySignature);
     p += noteBytes;
 
-    const measures: Measure[] = [];
-    let cur: Note[] = [];
-    let filled = 0;
-    for (const note of flat) {
-      const beats = noteDurationBeats(note);
-      if (cur.length > 0 && filled + beats > capacity + 0.001) {
-        measures.push({ id: genId(), notes: cur });
-        cur = [];
-        filled = 0;
-      }
-      cur.push(note);
-      filled += beats;
-    }
-    measures.push({ id: genId(), notes: cur });
+    const packed = packIntoMeasures(flat, noteDurationBeats, capacity);
+    const measures: Measure[] = (packed.length ? packed : [[]]).map(notes => ({ id: genId(), notes }));
 
     let groupId: string | undefined;
     if (groupIdx > 0) {
