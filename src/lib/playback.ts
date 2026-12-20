@@ -4,8 +4,14 @@ import { partGain } from '$lib/parts';
 import { getMeasureCapacity, type Sheet } from '$lib/music';
 import { buildPlaybackTimeline, type PlaybackTimeline } from '$lib/playback-timeline';
 
-const LOOKAHEAD_SEC = 0.25;
-const TICK_MS = 40;
+/**
+ * Sounds are booked on the audio clock this far ahead. A phone busy repainting
+ * (e.g. highlighting notes over a large photo) can stall the main thread for a few
+ * hundred ms; with a short window that made notes start late or drop out. Stopping
+ * stays instant: everything booked is cancelled by stopAllMidi.
+ */
+const LOOKAHEAD_SEC = 1.0;
+const TICK_MS = 100;
 
 let session: {
   stop: () => void;

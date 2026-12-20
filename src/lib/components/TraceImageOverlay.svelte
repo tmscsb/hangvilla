@@ -248,7 +248,11 @@
       return;
     }
     const started = await playPreview(score, {
-      onFrame: ids => { soundingMarkIds = new Set(ids); },
+      onFrame: ids => {
+        // Only repaint when the set of sounding notes actually changes.
+        if (ids.length === soundingMarkIds.size && ids.every(id => soundingMarkIds.has(id))) return;
+        soundingMarkIds = new Set(ids);
+      },
       onStop: () => { previewPlaying = null; soundingMarkIds = new Set(); },
     });
     if (started) previewPlaying = scope;
@@ -328,6 +332,7 @@
   const pageRows = $derived(project?.rows.filter(row => row.pageId === currentPage?.id) ?? []);
   const rowsById = $derived(new Map((project?.rows ?? []).map(row => [row.id, row])));
   const pageMarks = $derived(project?.marks.filter(mark => rowsById.get(mark.rowId)?.pageId === currentPage?.id) ?? []);
+  const soundingMarks = $derived(soundingMarkIds.size ? pageMarks.filter(mark => soundingMarkIds.has(mark.id)) : []);
   const orderedRows = $derived(project ? sortedTraceRows(project) : []);
   const rowNames = $derived.by(() => {
     const counts: Partial<Record<ChoirVoice, number>> = {};
@@ -2025,7 +2030,6 @@
       {@const showLabel = isSelected || ry * zoom >= 6}
       <g
         class="trace-note"
-        class:sounding={soundingMarkIds.has(mark.id)}
         class:selected={isSelected}
         class:last={mark.id === lastPlacedId && !isSelected}
         class:chord={mark.chord}
@@ -2045,6 +2049,16 @@
           <text class="note-label" x={cx} y={cy + ry * 2.2 + unit * 10} font-size={unit * (coarse ? 12 : 10)} text-anchor="middle">{markLabel(row, mark)}{mark.chord ? ' +' : ''}</text>
         {/if}
       </g>
+    {/if}
+  {/each}
+
+  <!-- Playback highlight: its own small layer, so the marks above are not redrawn on every beat. -->
+  {#each soundingMarks as mark (mark.id)}
+    {@const row = rowsById.get(mark.rowId)}
+    {#if row}
+      {@const point = markPoint(row, mark)}
+      {@const ry = Math.max((row.height * H) / 8 * 0.95, unit * (coarse ? 5.5 : 4))}
+      <ellipse class="sounding-ring" cx={point.x * W} cy={point.y * H} rx={ry * 2.1} ry={ry * 1.7} />
     {/if}
   {/each}
 
@@ -2277,8 +2291,7 @@
   .trace-note.rest { --note: #475569; }
   .trace-note.last { --note: #16a34a; }
   .trace-note.selected { --note: #d97706; }
-  .trace-note.sounding { --note: #dc2626; }
-  .trace-note.sounding .glyph-fill { stroke: #7f1d1d; stroke-width: 2px; }
+  .sounding-ring { fill: color-mix(in srgb, #dc2626 22%, transparent); stroke: #dc2626; stroke-width: 2.5px; vector-effect: non-scaling-stroke; pointer-events: none; }
   .play-chip { min-height: 26px; margin-left: auto; gap: 5px; font-size: 11px; }
   .preview-heading { align-items: center; }
   .listen-button { margin-bottom: 7px; }
