@@ -8,11 +8,11 @@
  */
 import {
   type Sheet, type Measure, type Clef, type ChoirVoice,
-  createNewSheet, createEmptyStaff, genId, choirVoiceClef, CHOIR_VOICES,
+  createNewSheet, createEmptyStaff, genId, choirVoiceClef, CHOIR_VOICES, measureCapacity,
 } from '$lib/music';
 import {
   cloneMeasureContent, deleteMeasure, equalizeMeasureCounts, groupOf, insertMeasure, locateNote, measureCount,
-  mergeStavesAsVoices, neighborGroup, pasteMeasures, reflowMeasuresForTimeSignature, replaceStaffVoices, setLyric, splitStaffVoices, transposeSheet,
+  mergeStavesAsVoices, neighborGroup, pasteMeasures, pushReflow, reflowMeasuresForTimeSignature, replaceStaffVoices, setLyric, splitStaffVoices, transposeSheet,
   voiceNotes, type StaffVoiceUpdate,
 } from '$lib/editor';
 import {
@@ -27,6 +27,11 @@ import { deleteTraceProject } from '$lib/trace-storage';
 export type { PlaybackFocus, OthersLevel };
 
 const SEGMENT_CLIPBOARD_KIND = 'hangvilla.segment';
+
+function withoutPickup(sheet: Sheet): Sheet {
+  const { pickup: _pickup, ...rest } = sheet;
+  return rest;
+}
 const SAVE_DELAY_MS = 400;
 
 type Snapshot = { sheets: Sheet[]; currentSheetId: string; cursor: Cursor };
@@ -325,12 +330,31 @@ export class AppState {
 
   setTimeSignature(ts: [number, number]): void {
     this.edit(sheet => ({
-      ...sheet,
+      ...withoutPickup(sheet),
       timeSignature: ts,
       staves: sheet.staves.map(staff => ({ ...staff, measures: reflowMeasuresForTimeSignature(staff.measures, ts) })),
     }));
     const location = locateNote(this.currentSheet, this.cursor.selectedNoteId);
     if (location) this.moveCursor({ measureIndex: location.measureIndex });
+  }
+
+  /**
+   * Make the first bar a pickup (upbeat) of `beats` quarter beats, or a full bar again
+   * with 0. Notes that no longer fit the pickup move on into bar 1.
+   */
+  setPickup(beats: number): void {
+    this.edit(sheet => {
+      const next: Sheet = beats > 0 ? { ...sheet, pickup: beats } : withoutPickup(sheet);
+      const capacityAt = (index: number) => measureCapacity(next, index);
+      return equalizeMeasureCounts({
+        ...next,
+        staves: next.staves.map(staff => {
+          let measures = staff.measures;
+          for (const voice of [1, 2] as const) measures = pushReflow(measures, 0, voice, capacityAt) ?? measures;
+          return { ...staff, measures };
+        }),
+      });
+    });
   }
 
   setKeySignature(keySignature: number): void {

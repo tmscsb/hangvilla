@@ -165,7 +165,9 @@ export function normalizeSheet(value: unknown, fallbackTitle = 'Untitled'): Shee
     ? migrateLegacyRows(rawStaves, rawStaves.map(normalizeStaff))
     : createNewSheet(fallbackTitle).staves;
 
+  const pickup = finiteNumber(value.pickup, 0);
   return equalizeMeasureCounts({
+    ...(pickup > 0 && pickup < (numerator / denominator) * 4 ? { pickup } : {}),
     id: normalizedId(value.id),
     title: typeof value.title === 'string' && value.title.trim() ? value.title.trim() : fallbackTitle,
     timeSignature: [numerator, denominator],

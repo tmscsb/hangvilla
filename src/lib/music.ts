@@ -48,6 +48,11 @@ export interface Sheet {
   timeSignature: [number, number];
   keySignature: number;
   tempo: number;
+  /**
+   * Length in quarter beats of a shorter first bar (a pickup / upbeat). Absent or a
+   * full bar: the first bar is a normal one.
+   */
+  pickup?: number;
   staves: Staff[];
 }
 
@@ -230,6 +235,18 @@ export function noteDurationBeats(note: Pick<Note, 'duration' | 'dotted'> & { tr
 
 export function getMeasureCapacity(ts: [number, number]): number {
   return (ts[0] / ts[1]) * 4;
+}
+
+/** The pickup length in quarter beats, or 0 when the first bar is a full one. */
+export function pickupBeats(sheet: Pick<Sheet, 'timeSignature' | 'pickup'>): number {
+  const full = getMeasureCapacity(sheet.timeSignature);
+  const pickup = sheet.pickup ?? 0;
+  return pickup > BEAT_EPS && pickup < full - BEAT_EPS ? pickup : 0;
+}
+
+/** Length in quarter beats of bar `index`: the first bar is shorter when the score starts with a pickup. */
+export function measureCapacity(sheet: Pick<Sheet, 'timeSignature' | 'pickup'>, index: number): number {
+  return index === 0 && pickupBeats(sheet) ? pickupBeats(sheet) : getMeasureCapacity(sheet.timeSignature);
 }
 
 

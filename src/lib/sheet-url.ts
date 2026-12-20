@@ -1,8 +1,8 @@
 import type { Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice, Accidental, NoteName } from './music';
-import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures } from './music';
+import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures, pickupBeats } from './music';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
-const VERSION = 7;
+const VERSION = 8;
 const ACCIDENTAL_CODES: Accidental[] = ['', '#', 'b', 'n'];
 
 // 12 bits per note:
@@ -160,6 +160,7 @@ class ByteReader {
   }
 }
 
+// v8 layout (v7 + pickup): version, title, time signature, key, tempo, pickup (twelfths of a quarter), staves
 // v7 layout (v6 + written accidental in the note flags): version, title, time signature, key, tempo, staves
 //   staff: clef/choir byte, voice-2 byte, name, measures
 //   measure: flags, note count, packed 12-bit notes, one flag byte per note, lyrics
@@ -171,6 +172,7 @@ export function encodeSheet(sheet: Sheet): string {
   w.byte(sheet.timeSignature[1]);
   w.byte(sheet.keySignature + 7);
   w.varint(sheet.tempo);
+  w.varint(Math.round(pickupBeats(sheet) * 12));
   w.varint(sheet.staves.length);
   for (const staff of sheet.staves) {
     w.byte(Math.max(0, CLEF_CODES.indexOf(staff.clef)) | (VOICE_CODES.indexOf(staff.choirVoice) << 2) | (VOICE_CODES.indexOf(staff.voice2ChoirVoice) << 5));
@@ -201,6 +203,7 @@ function decodeSheetV6(buf: Uint8Array, version = 6): Sheet {
   const timeSignature: [number, number] = [r.byte(), r.byte()];
   const keySignature = r.byte() - 7;
   const tempo = r.varint();
+  const pickup = version >= 8 ? r.varint() / 12 : 0;
   const staffCount = r.varint();
   const staves: Staff[] = [];
   for (let si = 0; si < staffCount; si++) {
@@ -253,13 +256,13 @@ function decodeSheetV6(buf: Uint8Array, version = 6): Sheet {
     }
     staves.push(staff);
   }
-  return { id: genId(), title, timeSignature, keySignature, tempo, staves };
+  return { id: genId(), title, timeSignature, keySignature, tempo, ...(pickup ? { pickup } : {}), staves };
 }
 
 export function decodeSheet(encoded: string): Sheet | null {
   try {
     const buf = fromBase64Url(encoded);
-    if (buf[0] === VERSION || buf[0] === 6) return decodeSheetV6(buf, buf[0]);
+    if (buf[0] === VERSION || buf[0] === 7 || buf[0] === 6) return decodeSheetV6(buf, buf[0]);
     if (buf[0] === 1) return decodeSheetV1(buf);
     if (buf[0] !== 2 && buf[0] !== 3 && buf[0] !== 4 && buf[0] !== 5) return null;
     const version = buf[0];

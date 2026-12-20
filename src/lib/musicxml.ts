@@ -6,6 +6,8 @@ import {
   durationToBeats,
   genId,
   getMeasureCapacity,
+  measureCapacity,
+  pickupBeats,
   keySignatureAccidentalFor,
   normalizeAccidentalForKey,
   normalizeChordFlags,
@@ -127,7 +129,11 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
     for (let measureIndex = 0; measureIndex < measureTotal; measureIndex++) {
       const measure = staff.measures[measureIndex];
       const repeatSource = sheet.staves[0]?.measures[measureIndex] ?? measure;
-      xml.push(`    <measure number="${measureIndex + 1}">`);
+      // A pickup bar is bar 0 and incomplete ("implicit"); the bars after it count from 1.
+      const pickup = pickupBeats(sheet) > 0;
+      xml.push(pickup && measureIndex === 0
+        ? '    <measure number="0" implicit="yes">'
+        : `    <measure number="${pickup ? measureIndex : measureIndex + 1}">`);
       if (measureIndex === 0) {
         xml.push(
           '      <attributes>',
@@ -154,7 +160,7 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
       const hasVoice2 = voiceNotes(measure, 2).length > 0;
       xml.push(...buildVoiceXml(sheet, staff, measure, measureIndex, 1, measureGroups));
       if (hasVoice2) {
-        xml.push(`      <backup><duration>${beatsToDivisions(getMeasureCapacity(sheet.timeSignature))}</duration></backup>`);
+        xml.push(`      <backup><duration>${beatsToDivisions(measureCapacity(sheet, measureIndex))}</duration></backup>`);
         xml.push(...buildVoiceXml(sheet, staff, measure, measureIndex, 2, measureGroups));
       }
       groups[staffIndex].push(measureGroups);
@@ -182,7 +188,7 @@ function buildVoiceXml(
 ): string[] {
   const out: string[] = [];
   const groups = chordGroups(voiceNotes(measure, voice));
-  const capacity = getMeasureCapacity(sheet.timeSignature);
+  const capacity = measureCapacity(sheet, measureIndex);
   const accidentalState = new Map<string, number>();
   const tiedInto = new Set<string>();
 

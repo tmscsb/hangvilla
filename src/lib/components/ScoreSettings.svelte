@@ -5,6 +5,17 @@
     type ChoirVoice, type Clef,
   } from '$lib/music';
   import { measureCount } from '$lib/editor';
+  import { pickupBeats } from '$lib/music';
+
+  /** Upbeat lengths that fit a bar: 1 … (n−1) of the time signature's beat unit. */
+  function pickupOptions(ts: [number, number]): Array<{ beats: number; label: string }> {
+    const unit = 4 / ts[1];
+    const name = ts[1] === 8 ? 'eighth' : ts[1] === 2 ? 'half' : ts[1] === 16 ? 'sixteenth' : 'beat';
+    return Array.from({ length: Math.max(0, ts[0] - 1) }, (_, index) => {
+      const count = index + 1;
+      return { beats: count * unit, label: `${count} ${name}${count === 1 ? '' : 's'}` };
+    });
+  }
   import { staffHasVoice2 } from '$lib/parts';
   import X from '@lucide/svelte/icons/x';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
@@ -84,6 +95,15 @@
             <select value={sheet.keySignature} onchange={(event) => app.setKeySignature(Number((event.currentTarget as HTMLSelectElement).value))}>
               {#each KEY_SIGNATURES as key (key.value)}
                 <option value={key.value}>{key.label}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="field">
+            <span>Pickup bar</span>
+            <select value={String(pickupBeats(sheet))} onchange={(event) => app.setPickup(Number((event.currentTarget as HTMLSelectElement).value))}>
+              <option value="0">None</option>
+              {#each pickupOptions(sheet.timeSignature) as option (option.beats)}
+                <option value={String(option.beats)}>{option.label}</option>
               {/each}
             </select>
           </label>

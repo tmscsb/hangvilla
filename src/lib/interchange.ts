@@ -5,7 +5,8 @@
  * through `importScore` / `sheetFromLink` and come out as a normalised score
  * (valid fields, legacy rows migrated, equal measure counts) or a readable error.
  */
-import type { Sheet } from './music';
+import { BEAT_EPS, getMeasureCapacity, noteDurationBeats, pickupBeats, type Measure, type Sheet } from './music';
+import { voiceNotes } from './editor';
 import { parseMusicXml } from './musicxml';
 import { decodeSheet, encodeSheet } from './sheet-url';
 import { normalizeSheet } from './workspace-storage';
@@ -14,7 +15,21 @@ export type ImportResult = { ok: true; sheet: Sheet } | { ok: false; error: stri
 
 /** Make any decoded or parsed score safe to edit. */
 export function normalizeImported(value: unknown, fallbackTitle = 'Imported score'): Sheet {
-  return normalizeSheet(value, fallbackTitle);
+  return withDetectedPickup(normalizeSheet(value, fallbackTitle));
+}
+
+/**
+ * A score whose first bar is short in every part while the second bar is full starts
+ * with a pickup (upbeat): mark it, so it is drawn and played as one instead of being
+ * padded with rests.
+ */
+export function withDetectedPickup(sheet: Sheet): Sheet {
+  if (pickupBeats(sheet) || (sheet.staves[0]?.measures.length ?? 0) < 2) return sheet;
+  const full = getMeasureCapacity(sheet.timeSignature);
+  const filled = (measure: Measure | undefined) => Math.max(0, ...[1, 2].map(voice => voiceNotes(measure, voice as 1 | 2).reduce((sum, note) => sum + (note.chord ? 0 : noteDurationBeats(note)), 0)));
+  const first = Math.max(...sheet.staves.map(staff => filled(staff.measures[0])));
+  const secondFull = sheet.staves.some(staff => Math.abs(filled(staff.measures[1]) - full) < BEAT_EPS);
+  return first > BEAT_EPS && first < full - BEAT_EPS && secondFull ? { ...sheet, pickup: first } : sheet;
 }
 
 /** Import pasted or uploaded text: MusicXML, a saved score (JSON) or a share link. */

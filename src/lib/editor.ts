@@ -12,6 +12,7 @@ import {
   createEmptyMeasure,
   genId,
   getMeasureCapacity,
+  measureCapacity,
   midiToNoteInKey,
   noteDurationBeats,
   noteToMidiInKey,
@@ -81,6 +82,11 @@ export function withVoiceNotes(measure: Measure, voice: Voice, notes: Note[]): M
 
 export function sheetCapacity(sheet: Pick<Sheet, 'timeSignature'>): number {
   return getMeasureCapacity(sheet.timeSignature);
+}
+
+/** Bar length by bar index (the first bar may be a shorter pickup). */
+function capacityOf(sheet: Pick<Sheet, 'timeSignature' | 'pickup'>): (index: number) => number {
+  return index => measureCapacity(sheet, index);
 }
 
 export function measureCount(sheet: Sheet): number {
@@ -165,19 +171,26 @@ function mapStaff(sheet: Sheet, staffId: string, fn: (staff: Staff) => Staff): S
  * Notes are never pulled backwards; the cascade stops at the first measure that
  * has room. Returns null if a single chord group is longer than a measure.
  */
-export function pushReflow(measures: Measure[], startIndex: number, voice: Voice, capacity: number): Measure[] | null {
+/**
+ * Move notes that no longer fit their bar into the next ones. `capacity` is the bar
+ * length, or a function of the bar index when the first bar is a shorter pickup.
+ */
+export function pushReflow(measures: Measure[], startIndex: number, voice: Voice, capacity: number | ((index: number) => number)): Measure[] | null {
+  const capacityAt = typeof capacity === 'number' ? () => capacity : capacity;
   const next = [...measures];
   let carry: Note[][] = [];
   for (let index = startIndex; index < next.length || carry.length; index++) {
     if (index >= next.length) next.push(createEmptyMeasure());
     const groups = [...carry, ...chordGroups(voiceNotes(next[index], voice))];
-    if (groups.some(group => groupBeats(group) > capacity + BEAT_EPS)) return null;
+    const room = capacityAt(index);
+    // Too long for any bar: refuse. Too long for a short pickup only: it moves on to bar 1.
+    if (groups.some(group => groupBeats(group) > Math.max(room, capacityAt(index + 1)) + BEAT_EPS)) return null;
     const keep: Note[][] = [];
     const overflow: Note[][] = [];
     let used = 0;
     for (const group of groups) {
       const beats = groupBeats(group);
-      if (!overflow.length && used + beats <= capacity + BEAT_EPS) {
+      if (!overflow.length && used + beats <= room + BEAT_EPS) {
         keep.push(group);
         used += beats;
       } else {
@@ -249,7 +262,7 @@ export function insertGroup(
     if (targetIndex >= staff.measures.length) {
       base = equalizeMeasureCounts(base, targetIndex + 1);
     } else {
-      const free = capacity - voiceBeats(staff.measures[targetIndex], options.voice);
+      const free = measureCapacity(base, targetIndex) - voiceBeats(staff.measures[targetIndex], options.voice);
       if (free + BEAT_EPS < groupBeats(group)) {
         targetIndex += 1;
         base = equalizeMeasureCounts(base, targetIndex + 1);
@@ -264,7 +277,7 @@ export function insertGroup(
   const notes = voiceNotes(measures[targetIndex], options.voice);
   notes.splice(insertAt, 0, ...group);
   measures[targetIndex] = withVoiceNotes(measures[targetIndex], options.voice, notes);
-  const reflowed = pushReflow(measures, targetIndex, options.voice, capacity);
+  const reflowed = pushReflow(measures, targetIndex, options.voice, capacityOf(base));
   if (!reflowed) return null;
 
   const nextSheet = equalizeMeasureCounts(mapStaff(base, staff.id, value => ({ ...value, measures: reflowed })));
@@ -335,7 +348,7 @@ export function setGroupRhythm(sheet: Sheet, noteId: string, patch: RhythmPatch)
     });
     return withVoiceNotes(measure, location.voice, notes);
   });
-  const reflowed = pushReflow(measures, location.measureIndex, location.voice, capacity);
+  const reflowed = pushReflow(measures, location.measureIndex, location.voice, capacityOf(sheet));
   if (!reflowed) return null;
   return equalizeMeasureCounts(mapStaff(sheet, location.staff.id, staff => ({ ...staff, measures: reflowed })));
 }

@@ -1,4 +1,4 @@
-import { countedBeatLength, getMeasureCapacity, noteDurationBeats, type Measure, type Note, type Sheet } from '$lib/music';
+import { countedBeatLength, getMeasureCapacity, measureCapacity, noteDurationBeats, type Measure, type Note, type Sheet } from '$lib/music';
 import { chordGroups, contentMeasureCount, midiOf, tieLandsOn, voiceNotes, type Voice } from '$lib/editor';
 
 export interface TimelineNote {
@@ -24,6 +24,8 @@ export interface PlaybackTimeline {
   frames: Array<{ beat: number; noteIds: string[]; measureIndex: number }>;
   beats: TimelineBeat[];
   totalBeats: number;
+  /** Beats of a bar already gone when playback starts (a pickup starts late in its bar), for accents. */
+  barOffset: number;
 }
 
 /** Written measure order with simple repeats (each repeat played twice). */
@@ -55,6 +57,14 @@ export function buildPlaybackTimeline(
   const startAt = order.indexOf(start);
   if (startAt > 0) order = order.slice(startAt);
 
+  // Where each bar starts in the order played (a pickup bar is shorter).
+  const starts: number[] = [];
+  let totalBeats = 0;
+  for (const measureIndex of order) {
+    starts.push(totalBeats);
+    totalBeats += measureCapacity(sheet, measureIndex);
+  }
+
   const staffFilter = options.staffIds ? new Set(options.staffIds) : null;
   const notes: TimelineNote[] = [];
 
@@ -65,7 +75,7 @@ export function buildPlaybackTimeline(
       const tieChains = buildTieChains(sheet, staff.measures, voice);
       const continuation = new Set([...tieChains.values()].flat().map(entry => entry.id));
       order.forEach((measureIndex, position) => {
-        const measureStart = position * capacity;
+        const measureStart = starts[position];
         let beat = 0;
         for (const group of chordGroups(voiceNotes(staff.measures[measureIndex], voice))) {
           const root = group[0];
@@ -92,7 +102,6 @@ export function buildPlaybackTimeline(
   }
 
   notes.sort((a, b) => a.beat - b.beat || a.midi - b.midi);
-  const totalBeats = order.length * capacity;
 
   // Highlight frames: every onset of any note (including tie continuations) in any staff.
   const onsets = new Map<number, Set<string>>();
@@ -102,7 +111,7 @@ export function buildPlaybackTimeline(
       order.forEach((measureIndex, position) => {
         let beat = 0;
         for (const group of chordGroups(voiceNotes(staff.measures[measureIndex], voice))) {
-          const key = round(position * capacity + beat);
+          const key = round(starts[position] + beat);
           const set = onsets.get(key) ?? new Set<string>();
           if (!group[0].isRest) group.forEach(note => set.add(note.id));
           onsets.set(key, set);
@@ -124,17 +133,27 @@ export function buildPlaybackTimeline(
     return {
       beat: frameBeat,
       noteIds: [...new Set([...sounding, ...onsets.get(frameBeat)!])],
-      measureIndex: order[Math.min(order.length - 1, Math.floor(frameBeat / capacity + 1e-9))] ?? 0,
+      measureIndex: order[positionAt(starts, frameBeat)] ?? 0,
     };
   });
 
   const click = countedBeatLength(sheet.timeSignature);
   const beats: TimelineBeat[] = [];
+  // Clicks keep counting the bar's beats: a pickup's clicks are the last beats of a bar.
+  const offset = order[0] === 0 ? capacity - measureCapacity(sheet, 0) : 0;
   for (let beat = 0; beat < totalBeats - 1e-6; beat += click) {
-    beats.push({ beat, accent: Math.abs(beat % capacity) < 1e-6 });
+    const inBar = (beat + offset) % capacity;
+    beats.push({ beat, accent: Math.abs(inBar) < 1e-6 || Math.abs(inBar - capacity) < 1e-6 });
   }
 
-  return { notes, frames, beats, totalBeats };
+  return { notes, frames, beats, totalBeats, barOffset: offset };
+}
+
+/** Index of the bar (in play order) that contains `beat`. */
+function positionAt(starts: number[], beat: number): number {
+  let position = 0;
+  while (position + 1 < starts.length && starts[position + 1] <= beat + 1e-9) position += 1;
+  return position;
 }
 
 function buildTieChains(sheet: Sheet, measures: Measure[], voice: Voice): Map<string, Array<{ id: string; beats: number }>> {

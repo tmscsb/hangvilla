@@ -97,7 +97,7 @@ async function run(sheet: Sheet, timeline: PlaybackTimeline, target: PlayTarget)
       const gain = target.gain(note.staffId, note.voice);
       if (gain > 0) {
         const length = note.beats * secPerBeat;
-        playMidiAt(note.midi, gate(length), Math.max(audioNow(), at), velocity(note.beat, sheet.timeSignature) * gain);
+        playMidiAt(note.midi, gate(length), Math.max(audioNow(), at), velocity(note.beat + timeline.barOffset, sheet.timeSignature) * gain);
       }
       nextNote += 1;
     }
