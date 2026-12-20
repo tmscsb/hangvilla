@@ -152,3 +152,42 @@ function makePart(staff: Staff, staffIndex: number, voice: Voice): Part {
     : role ? CHOIR_VOICE_LABELS[role][0] : '2';
   return { staffId: staff.id, staffIndex, voice, role, homeClef: homeClef(staff, voice), label, shortLabel };
 }
+
+/** A part's key: "staffId:voice". */
+export function partKey(part: Pick<Part, 'staffId' | 'voice'>): string {
+  return `${part.staffId}:${part.voice}`;
+}
+
+/**
+ * The score without some parts (keys from partKey), e.g. to print only the women's
+ * parts. A staff that loses both parts goes; a shared staff that loses one keeps the
+ * other, and a lower voice left alone moves up into voice 1 with its own clef and role.
+ * Leaving out every part gives the score back unchanged.
+ */
+export function sheetWithoutParts<T extends Pick<Sheet, 'staves'>>(sheet: T, hidden: readonly string[]): T {
+  if (!hidden.length) return sheet;
+  const hide = new Set(hidden);
+  const staves: Staff[] = [];
+  for (const staff of sheet.staves) {
+    const keep1 = !hide.has(`${staff.id}:1`);
+    const keep2 = staffHasVoice2(staff) && !hide.has(`${staff.id}:2`);
+    if (keep1 && (keep2 || !staffHasVoice2(staff))) {
+      staves.push(staff);
+    } else if (keep1) {
+      const { voice2ChoirVoice: _role, voice2Clef: _clef, ...rest } = staff;
+      staves.push({ ...rest, measures: staff.measures.map(measure => ({ ...measure, notes: measure.notes.filter(note => noteVoice(note) === 1) })) });
+    } else if (keep2) {
+      const { voice2ChoirVoice, voice2Clef: _clef, choirVoice: _own, name: _name, ...rest } = staff;
+      staves.push({
+        ...rest,
+        clef: homeClef(staff, 2),
+        ...(voice2ChoirVoice ? { choirVoice: voice2ChoirVoice } : {}),
+        measures: staff.measures.map(measure => ({
+          ...measure,
+          notes: measure.notes.filter(note => noteVoice(note) === 2).map(({ voice: _voice, ...note }) => note),
+        })),
+      });
+    }
+  }
+  return staves.length ? { ...sheet, staves } : sheet;
+}

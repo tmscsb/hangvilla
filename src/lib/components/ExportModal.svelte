@@ -16,7 +16,7 @@
   import Share2 from '@lucide/svelte/icons/share-2';
   import Download from '@lucide/svelte/icons/download';
   import { audioMixes, exportAudio, type AudioFile } from '$lib/audio-export';
-  import type { OthersLevel } from '$lib/parts';
+  import { partKey, scoreParts, type OthersLevel } from '$lib/parts';
 
   interface Props {
     open: boolean;
@@ -35,6 +35,14 @@
   let scale = $state(readScale());
   let previews = $state<string[]>([]);
   let previewing = $state(false);
+  // Parts left out of the printout (all printed when the dialog opens).
+  let hiddenParts = $state<string[]>([]);
+  const parts = $derived(sheet ? scoreParts(sheet) : []);
+
+  function togglePart(key: string): void {
+    if (hiddenParts.includes(key)) hiddenParts = hiddenParts.filter(other => other !== key);
+    else if (hiddenParts.length < parts.length - 1) hiddenParts = [...hiddenParts, key];
+  }
 
   function readScale(): number {
     return readNumber('printSize', PRINT_SCALE_MIN, PRINT_SCALE_MAX, PRINT_SCALE_DEFAULT);
@@ -49,7 +57,7 @@
   let previewVersion = 0;
   $effect(() => {
     if (!open || !sheet || format !== 'pdf') return;
-    const options = { paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames };
+    const options = { paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames, hiddenParts: [...hiddenParts] };
     const version = ++previewVersion;
     previewing = true;
     const timer = setTimeout(async () => {
@@ -81,7 +89,7 @@
     busy = true;
     error = null;
     try {
-      await printSheet(sheet, { paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames });
+      await printSheet(sheet, { paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames, hiddenParts });
     } catch (e) {
       error = (e as Error).message ?? 'Printing failed';
     } finally {
@@ -100,6 +108,7 @@
   $effect(() => {
     if (open && sheet) {
       title = sheet.title;
+      hiddenParts = [];
       error = null;
       audioFiles = [];
       chosenMixes = audioMixes(sheet).map(mix => mix.key);
@@ -170,7 +179,7 @@
     busy = true;
     error = null;
     try {
-      await exportSheet(sheet, { format, paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames });
+      await exportSheet(sheet, { format, paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames, hiddenParts });
       onClose();
     } catch (e) {
       error = (e as Error).message ?? 'Export failed';
@@ -254,6 +263,26 @@
           {/each}
         </div>
       </div>
+
+      {#if format !== 'audio' && parts.length > 1}
+        <div class="flex flex-col gap-1.5">
+          <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Parts</span>
+          <div class="flex flex-wrap gap-1.5">
+            {#each parts as part (partKey(part))}
+              {@const on = !hiddenParts.includes(partKey(part))}
+              <button
+                class="h-8 rounded-full border px-3 text-[12px] font-semibold transition-colors {on ? 'border-[var(--accent)] bg-[color:color-mix(in_oklch,_var(--accent)_12%,_var(--surface))] text-[var(--ink)]' : 'border-[var(--line)] text-[var(--ink-3)] line-through'}"
+                onclick={() => togglePart(partKey(part))}
+                aria-pressed={on}
+                title={on ? `Leave ${part.label} out` : `Print ${part.label}`}
+              >{part.label}</button>
+            {/each}
+          </div>
+          {#if hiddenParts.length}
+            <span class="text-[11px] text-[var(--ink-3)]">Left out: {parts.filter(part => hiddenParts.includes(partKey(part))).map(part => part.label).join(', ')}. The score itself is not changed.</span>
+          {/if}
+        </div>
+      {/if}
 
       <!-- Paper size (only for PDF) -->
       {#if format === 'pdf'}

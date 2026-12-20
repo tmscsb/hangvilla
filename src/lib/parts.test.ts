@@ -3,6 +3,7 @@ import { createNewSheet, type Note, type Sheet } from './music';
 import { equalizeMeasureCounts, mergeStavesAsVoices } from './editor';
 import {
   drawnClef,
+  sheetWithoutParts,
   focusTargets,
   homeClef,
   partForRole,
@@ -95,5 +96,31 @@ describe('parts', () => {
     expect(staffPartsLabel(sheet.staves[0], 0)).toBe('Soprano / Alto');
     expect(staffPartsLabel(sheet.staves[0], 0, true)).toBe('SA');
     expect(unusedRoles({ staves: [sheet.staves[0]] }, ['soprano', 'alto', 'tenor', 'bass'])).toEqual(['tenor', 'bass']);
+  });
+});
+
+describe('leaving parts out', () => {
+  test('a staff goes, a shared staff keeps its other voice', async () => {
+    const { choirOnTwoStaves } = await import('./editor');
+    const { pageTextToSheet, parsePageText } = await import('./score-text');
+    const parsed = parsePageText(['title: T', 'time: 2/4', '', 'system 1', 'S: C5:h', 'A: A4:h', 'T: E4:h', 'B: A2:h'].join('\n'));
+    if (!parsed.ok) throw new Error(parsed.error);
+    const four = pageTextToSheet(parsed.page);
+    const [s, a] = four.staves;
+    expect(sheetWithoutParts(four, [`${a.id}:1`]).staves.map(staff => staff.choirVoice)).toEqual(['soprano', 'tenor', 'bass']);
+    expect(sheetWithoutParts(four, four.staves.map(staff => `${staff.id}:1`))).toBe(four); // all out: unchanged
+
+    const two = choirOnTwoStaves(four)!;
+    const [upper, lower] = two.staves;
+    // Only the alto of the upper staff: it moves up into voice 1, treble clef, role alto.
+    const altoOnly = sheetWithoutParts(two, [`${upper.id}:1`, `${lower.id}:1`, `${lower.id}:2`]);
+    expect(altoOnly.staves).toHaveLength(1);
+    expect([altoOnly.staves[0].choirVoice, altoOnly.staves[0].clef, altoOnly.staves[0].voice2ChoirVoice]).toEqual(['alto', 'treble', undefined]);
+    expect(altoOnly.staves[0].measures[0].notes.map(note => [note.noteName, note.voice])).toEqual([['A', undefined]]);
+    // Leaving out the bass keeps the tenor on the lower staff.
+    const noBass = sheetWithoutParts(two, [`${lower.id}:2`]);
+    expect(noBass.staves[1].measures[0].notes.map(note => note.noteName)).toEqual(['E']);
+    expect(noBass.staves[1].voice2ChoirVoice).toBeUndefined();
+    void s;
   });
 });

@@ -3,6 +3,7 @@ import { staffLabel, type Sheet } from './music';
 import { contentMeasureCount } from './editor';
 import { sheetToMusicXml, type PartNameStyle } from './musicxml';
 import { createScoreDisplay } from './engraving';
+import { sheetWithoutParts } from './parts';
 import { buildPlaybackTimeline } from './playback-timeline';
 
 export type ExportFormat = 'pdf' | 'png' | 'svg' | 'midi' | 'musicxml';
@@ -25,6 +26,8 @@ export interface ExportOptions {
   scale?: number;
   /** Voice names before the staves. */
   partNames?: PartNameStyle;
+  /** Parts left out (keys from partKey), e.g. to print only the women's parts. */
+  hiddenParts?: string[];
 }
 
 /** Print size steps offered in the export dialog. */
@@ -129,7 +132,8 @@ export function sanitizeFilename(s: string): string {
   return s.replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '-').toLowerCase() || 'sheet';
 }
 
-export async function exportSheet(sheet: Sheet, opts: ExportOptions): Promise<void> {
+export async function exportSheet(whole: Sheet, opts: ExportOptions): Promise<void> {
+  const sheet = sheetWithoutParts(whole, opts.hiddenParts ?? []);
   const base = sanitizeFilename(opts.title || sheet.title);
 
   if (opts.format === 'musicxml') {
@@ -261,7 +265,7 @@ function varLen(value: number): number[] {
 
 /** The score laid out on printed pages (paper, size, title), as SVGs. */
 export function renderPrintPages(sheet: Sheet, opts: Omit<ExportOptions, 'format'>): Promise<SVGSVGElement[]> {
-  return renderScoreSvgs(sheet, opts, true);
+  return renderScoreSvgs(sheetWithoutParts(sheet, opts.hiddenParts ?? []), opts, true);
 }
 
 /** An object URL showing one page (revoke it when done). */
