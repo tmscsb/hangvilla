@@ -18,7 +18,10 @@ import {
   MAX_STAFF_STEP,
   MIDDLE_LINE_STEP,
   MIN_STAFF_STEP,
+  addRowBend,
   createTraceProject,
+  longestSectionMiddle,
+  removeRowBend,
   markPoint,
   moveRow,
   normalizeTraceRow,
@@ -155,6 +158,8 @@ export interface TraceSession {
 
   // marks
   addMark(rowId: string, x: number, staffStep: number): TraceMark | null;
+  /** A barline at page x on the row (measures split there). */
+  addBarline(rowId: string, x: number): TraceMark | null;
   shiftActivePitch(amount: number): TraceMark | null;
   deleteActiveMark(): boolean;
   stepSelection(direction: 1 | -1): TraceMark | null;
@@ -162,6 +167,9 @@ export interface TraceSession {
   // rows
   addRow(pageId: string, start: PagePoint, end: PagePoint): TraceRow | null;
   updateSelectedRow(patch: Partial<TraceRow>): void;
+  /** Add a bend point to the row's lines at page x (middle of the longest section if omitted). Returns its index. */
+  addBend(rowId: string, x?: number): number | null;
+  removeBend(rowId: string, index: number): boolean;
   changeRowVoice(voice: ChoirVoice): void;
   deleteSelectedRow(): boolean;
 
@@ -530,6 +538,11 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
   function selectMark(markId: string): void {
     const mark = findMark(markId);
     if (!mark) return;
+    if (mark.barline) {
+      // A barline has no duration or pitch: select it without touching the palette.
+      update({ selectedMarkId: mark.id, selectedRowId: mark.rowId });
+      return;
+    }
     const { voice, ...defaults } = state.palette;
     if (!state.selectedMarkId || !inputDefaults) inputDefaults = defaults;
     const row = findRow(mark.rowId);
@@ -569,7 +582,7 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
   /** Change the palette; while a note is inspected, the note changes too (one undo step). */
   function setPalette(palette: TracePalette, markPatch: ((mark: TraceMark) => Partial<TraceMark> | null) | null): void {
     const mark = findMark(state.selectedMarkId);
-    const patch = mark && markPatch ? markPatch(mark) : null;
+    const patch = mark && markPatch && !mark.barline ? markPatch(mark) : null;
     if (mark && patch) commit(project => patchMark(project, mark.id, patch), { palette });
     else update({ palette });
   }
@@ -626,9 +639,30 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
     return mark;
   }
 
+  function addBarline(rowId: string, x: number): TraceMark | null {
+    const row = findRow(rowId);
+    if (!row) return null;
+    const bx = Math.max(row.x, Math.min(row.x + row.width, x));
+    const mark: TraceMark = {
+      id: genId(),
+      rowId: row.id,
+      x: bx,
+      y: rowStepY(row, bx, MIDDLE_LINE_STEP),
+      staffStep: MIDDLE_LINE_STEP,
+      duration: '4',
+      dotted: false,
+      isRest: false,
+      accidental: '',
+      chord: false,
+      barline: true,
+    };
+    commit(project => ({ ...project, marks: [...project.marks, mark] }), { lastPlacedId: mark.id });
+    return mark;
+  }
+
   function shiftActivePitch(amount: number): TraceMark | null {
     const mark = activeMark();
-    if (!mark || mark.isRest) return null;
+    if (!mark || mark.isRest || mark.barline) return null;
     const staffStep = Math.max(MIN_STAFF_STEP, Math.min(MAX_STAFF_STEP, mark.staffStep + amount));
     if (staffStep === mark.staffStep) return null;
     commit(project => patchMark(project, mark.id, { staffStep }));
@@ -679,6 +713,22 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
     const rowId = state.selectedRowId;
     if (!rowId) return;
     commit(project => patchRow(project, rowId, patch));
+  }
+
+  function addBend(rowId: string, x?: number): number | null {
+    const row = findRow(rowId);
+    if (!row) return null;
+    const added = addRowBend(row, x ?? longestSectionMiddle(row));
+    if (!added) return null;
+    commit(project => withRow(project, added.row, syncRowMarks(added.row, project.marks)));
+    return added.index;
+  }
+
+  function removeBend(rowId: string, index: number): boolean {
+    const row = findRow(rowId);
+    if (!row?.bends?.[index]) return false;
+    const next = removeRowBend(row, index);
+    return commit(project => withRow(project, next, syncRowMarks(next, project.marks)));
   }
 
   function changeRowVoice(voice: ChoirVoice): void {
@@ -739,7 +789,7 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
     const row = mark ? findRow(mark.rowId) : null;
     if (!project || !mark || !row) return null;
     const snapped = snapPointToRow(row, point.x, point.y);
-    const staffStep = mark.isRest ? MIDDLE_LINE_STEP : snapped.staffStep;
+    const staffStep = mark.isRest || mark.barline ? MIDDLE_LINE_STEP : snapped.staffStep;
     const moved = { ...mark, x: snapped.x, staffStep, y: rowStepY(row, snapped.x, staffStep) };
     preview({ ...project, marks: project.marks.map(candidate => candidate.id === mark.id ? moved : candidate) });
     return moved;
@@ -820,5 +870,8 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
     endGesture,
     cancelGesture,
     staffUpdates,
+    addBarline,
+    addBend,
+    removeBend,
   };
 }

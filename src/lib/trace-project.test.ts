@@ -17,6 +17,9 @@ import {
   snapPointToRow,
   sortedTraceRows,
   traceProjectToStaffUpdates,
+  addRowBend,
+  removeRowBend,
+  rowTopAt,
   type TraceMark,
   type TraceRow,
 } from './trace-project';
@@ -373,5 +376,82 @@ describe('project ordering', () => {
     const alto = updates.find(update => update.staffId === 'alto')!;
     expect(soprano.measures.map(measure => measure.notes[0].noteName)).toEqual(['E', 'G']);
     expect(alto.measures.map(measure => measure.notes[0].noteName)).toEqual(['F']);
+  });
+});
+
+describe('bend points', () => {
+  test('adding a bend keeps the line where it is', () => {
+    const tilted = { ...row, tilt: 0.04 };
+    const added = addRowBend(tilted, 0.5)!;
+    expect(added.row.bends).toHaveLength(1);
+    for (const x of [0.1, 0.3, 0.5, 0.7, 0.9]) expect(rowTopAt(added.row, x)).toBeCloseTo(rowTopAt(tilted, x));
+  });
+
+  test('dragging a bend gives each section its own direction', () => {
+    const { row: bent } = addRowBend(row, 0.5)!;
+    const lifted = resizeRowWithHandle(bent, 'b0', { x: 0.5, y: 0.15 });
+    expect(rowTopAt(lifted, 0.1)).toBeCloseTo(0.2);
+    expect(rowTopAt(lifted, 0.3)).toBeCloseTo(0.175);
+    expect(rowTopAt(lifted, 0.5)).toBeCloseTo(0.15);
+    expect(rowTopAt(lifted, 0.9)).toBeCloseTo(0.2);
+    // Moving the right end only turns the last section.
+    const turned = resizeRowWithHandle(lifted, 'tr', { x: 0.9, y: 0.25 });
+    expect(rowTopAt(turned, 0.3)).toBeCloseTo(0.175);
+    expect(rowTopAt(turned, 0.7)).toBeCloseTo(0.2);
+  });
+
+  test('a bend cannot pass its neighbours, and bends outside a shortened row go', () => {
+    const { row: bent } = addRowBend(row, 0.5)!;
+    expect(resizeRowWithHandle(bent, 'b0', { x: 2, y: 0.2 }).bends![0].x).toBeLessThan(0.9);
+    expect(resizeRowWithHandle(bent, 'tr', { x: 0.4, y: 0.2 }).bends).toBeUndefined();
+    expect(removeRowBend(bent, 0).bends).toBeUndefined();
+  });
+
+  test('moving a row carries its bends; notes follow the bent line', () => {
+    const bent = resizeRowWithHandle(addRowBend(row, 0.5)!.row, 'b0', { x: 0.5, y: 0.15 });
+    const moved = moveRow(bent, 0.05, 0.1);
+    expect(moved.bends![0].x).toBeCloseTo(0.55);
+    expect(moved.bends![0].y).toBeCloseTo(0.25);
+    expect(markPoint(bent, mark({ x: 0.5, staffStep: 8 })).y).toBeCloseTo(0.15);
+    expect(snapPointToRow(bent, 0.5, 0.15).staffStep).toBe(8);
+  });
+
+  test('bends survive saving and loading', () => {
+    const bent = resizeRowWithHandle(addRowBend(row, 0.5)!.row, 'b0', { x: 0.5, y: 0.15 });
+    const project = { ...createTraceProject('s', 'p', 'image', [{ id: 'page-1', assetId: 'a', width: 10, height: 10, pageNumber: 1 }]), rows: [bent] };
+    expect(normalizeTraceProject(JSON.parse(JSON.stringify(project))).rows[0].bends).toEqual(bent.bends);
+  });
+});
+
+describe('barlines', () => {
+  test('barlines on the picture decide the measures, so a pickup stays short', () => {
+    const measures = rowMarksToMeasures(row, [
+      mark({ x: 0.15 }),
+      mark({ x: 0.2, barline: true }),
+      mark({ x: 0.25 }), mark({ x: 0.3 }), mark({ x: 0.35 }), mark({ x: 0.4 }),
+      mark({ x: 0.45, barline: true }),
+      mark({ x: 0.5, duration: '2' }), mark({ x: 0.55, duration: '2' }),
+      mark({ x: 0.85, barline: true }),
+    ], [4, 4]);
+    expect(measures.map(measure => measure.notes.length)).toEqual([1, 4, 2]);
+  });
+
+  test('a bar holding too much is still split by counting beats', () => {
+    const measures = rowMarksToMeasures(row, [
+      mark({ x: 0.15, duration: '2' }), mark({ x: 0.2, duration: '2' }), mark({ x: 0.25, duration: '2' }),
+      mark({ x: 0.3, barline: true }),
+      mark({ x: 0.35, duration: '1' }),
+    ], [4, 4]);
+    expect(measures.map(measure => measure.notes.length)).toEqual([2, 1, 1]);
+  });
+
+  test('barlines are kept when loading', () => {
+    const project = {
+      ...createTraceProject('s', 'p', 'image', [{ id: 'page-1', assetId: 'a', width: 10, height: 10, pageNumber: 1 }]),
+      rows: [row],
+      marks: [mark({ x: 0.3, barline: true, staffStep: 2 })],
+    };
+    const loaded = normalizeTraceProject(JSON.parse(JSON.stringify(project))).marks[0];
+    expect(loaded).toMatchObject({ barline: true, staffStep: 4, isRest: false });
   });
 });

@@ -26,6 +26,9 @@
     pickRowAtPoint,
     rowFromDrag,
     rowHandlePoints,
+    rowLinePoints,
+    rowTopPoints,
+    bendIndexOf,
     rowLineY,
     rowMarksToMeasures,
     rowStepY,
@@ -151,6 +154,50 @@
   let fitZoom = $state(0.5);
   let fitMode = $state(true);
   let isPhone = $state(typeof window !== 'undefined' && !!window.matchMedia?.(PHONE_QUERY).matches);
+  // --- bends & barlines -------------------------------------------------------------
+  /** Next tap in note mode places a barline instead of a note (one-shot). */
+  let barlineMode = $state(false);
+  /** The bend point last grabbed on the selected row (for "Remove bend"). */
+  let selectedBend = $state<{ rowId: string; index: number } | null>(null);
+  let lastRowTap: { time: number; x: number; y: number; rowId: string } | null = null;
+
+
+  function polyline(points: PagePoint[], W: number, H: number): string {
+    return points.map(point => `${point.x * W},${point.y * H}`).join(' ');
+  }
+
+  /** The row's area from line `fromLine` to `toLine` as one polygon (follows bends). */
+  function rowBand(row: TraceRow, fromLine: number, toLine: number, W: number, H: number): string {
+    return polyline([...rowLinePoints(row, fromLine), ...rowLinePoints(row, toLine).reverse()], W, H);
+  }
+
+  function stepPoints(row: TraceRow, step: number): PagePoint[] {
+    return rowLinePoints(row, 4 - step / 2);
+  }
+
+  function addBendToSelectedRow(x?: number): void {
+    const row = selectedRow;
+    if (!row) return;
+    const index = session.addBend(row.id, x);
+    if (index === null) {
+      showMessage('No room for another bend point there');
+      return;
+    }
+    selectedBend = { rowId: row.id, index };
+    showMessage('Drag the new point onto the staff line');
+  }
+
+  function removeSelectedBend(): void {
+    if (!selectedRow || activeBend === null) return;
+    session.removeBend(selectedRow.id, activeBend);
+    selectedBend = null;
+  }
+
+  function toggleBarlineMode(): void {
+    barlineMode = !barlineMode;
+    if (barlineMode && tool !== 'note') setTool('note');
+  }
+
   // --- listening to what has been traced ------------------------------------------
   type PreviewScope = 'row' | 'all';
   let previewPlaying = $state<PreviewScope | null>(null);
@@ -284,10 +331,11 @@
   });
   const markCounts = $derived.by(() => {
     const counts = new Map<string, number>();
-    for (const mark of project?.marks ?? []) counts.set(mark.rowId, (counts.get(mark.rowId) ?? 0) + 1);
+    for (const mark of project?.marks ?? []) if (!mark.barline) counts.set(mark.rowId, (counts.get(mark.rowId) ?? 0) + 1);
     return counts;
   });
   const selectedRow = $derived(selectedRowId ? rowsById.get(selectedRowId) ?? null : null);
+  const activeBend = $derived(selectedBend && selectedRow && selectedBend.rowId === selectedRow.id && selectedRow.bends?.[selectedBend.index] ? selectedBend.index : null);
   const selectedMark = $derived(project?.marks.find(mark => mark.id === selectedMarkId) ?? null);
   /** The note the pitch / delete / listen actions apply to: the selection, else the last placed note. */
   const activeMark = $derived(selectedMark ?? project?.marks.find(mark => mark.id === lastPlacedId) ?? null);
@@ -385,6 +433,7 @@
   }
 
   function markLabel(row: TraceRow, mark: TraceMark): string {
+    if (mark.barline) return 'Barline';
     if (mark.isRest) return 'Rest';
     return pitchLabel(row, mark.staffStep, mark.accidental);
   }
@@ -532,7 +581,7 @@
   }
 
   async function audition(row: TraceRow, mark: TraceMark): Promise<void> {
-    if (mark.isRest) return;
+    if (mark.isRest || mark.barline) return;
     const pitch = markPitch(row, mark);
     await ensureAudioReady();
     playMidi(noteToMidiInKey(pitch.noteName, mark.accidental, pitch.octave, app.currentSheet.keySignature), 0.5);
@@ -914,6 +963,8 @@
       if (hit) {
         session.beginGesture();
         gesture = { kind: 'resize-row', pointerId: event.pointerId, rowId: hit.row.id, handle: hit.handle };
+        const bend = bendIndexOf(hit.handle);
+        selectedBend = bend === null ? null : { rowId: hit.row.id, index: bend };
         return;
       }
     }
@@ -959,6 +1010,16 @@
     // A mouse can grab any row; on touch a row must be selected first so
     // one-finger panning stays possible over a page full of rows.
     if (row && (!touch || row.id === selectedRowId)) {
+      // Double tap / double click on a selected row: add a bend point there.
+      const now = performance.now();
+      const doubleTap = lastRowTap && lastRowTap.rowId === row.id && now - lastRowTap.time < 350
+        && Math.hypot(event.clientX - lastRowTap.x, event.clientY - lastRowTap.y) < (touch ? 24 : 10);
+      lastRowTap = doubleTap ? null : { time: now, x: event.clientX, y: event.clientY, rowId: row.id };
+      if (doubleTap && row.id === selectedRowId) {
+        addBendToSelectedRow(point.x);
+        return;
+      }
+      if (row.id !== selectedRowId) selectedBend = null;
       selectRow(row);
       clearMarkSelection();
       session.beginGesture();
@@ -1099,7 +1160,10 @@
       const placed = ghost;
       ghost = null;
       const row = rowsById.get(active.rowId);
-      if (placed && row) addMark(row, placed.x, placed.staffStep);
+      if (placed && row && barlineMode) {
+        session.addBarline(row.id, placed.x);
+        barlineMode = false;
+      } else if (placed && row) addMark(row, placed.x, placed.staffStep);
     }
   }
 
@@ -1195,6 +1259,8 @@
         toggleRest();
       } else if (key === 'c') {
         toggleChord();
+      } else if (key === 'b') {
+        toggleBarlineMode();
       } else if (DURATIONS.some(item => item.key === key)) {
         chooseDuration(DURATIONS.find(item => item.key === key)!.value);
       } else if (key === 'p') {
@@ -1351,9 +1417,14 @@
     <button type="button" class="chip" class:active={dotMode} aria-pressed={dotMode} title="Dotted (.)" onclick={toggleDot}>
       <span class="dot-glyph" aria-hidden="true">♩.</span><span class="sr-only">Dotted</span>
     </button>
-    <button type="button" class="chip icon-chip" class:active={restMode} aria-pressed={restMode} aria-label="Rest" title="Rest (0)" onclick={toggleRest}>{@render restIcon()}</button>
+    <button type="button" class="chip text-chip rest-chip" class:active={restMode} aria-pressed={restMode} aria-label="Rest" title="Rest / pause (0)" onclick={toggleRest}>{@render restIcon()}<span>Rest</span></button>
+    {#if !isPhone}{@render barChip()}{/if}
     <button type="button" class="chip text-chip" class:active={chordMode} aria-pressed={chordMode} title="Add to the previous note as a chord (c)" onclick={toggleChord}>Chord</button>
   </div>
+{/snippet}
+
+{#snippet barChip()}
+  <button type="button" class="chip text-chip" class:active={barlineMode} aria-pressed={barlineMode} title="Tap the picture once to place a barline (b)" onclick={toggleBarlineMode}><span class="bar-glyph" aria-hidden="true">|</span>Bar</button>
 {/snippet}
 
 {#snippet accidentalChips()}
@@ -1379,10 +1450,10 @@
         <small>{selectedMark ? 'Selected' : 'Last'}</small>{markLabel(activeMarkRow, activeMark)}
       {/if}
     </span>
-    <button type="button" class="chip" aria-label="Pitch up" title="Pitch up (↑)" onclick={() => shiftActivePitch(1)} disabled={!activeMark || activeMark.isRest}><ChevronUp size={18} /></button>
-    <button type="button" class="chip" aria-label="Pitch down" title="Pitch down (↓)" onclick={() => shiftActivePitch(-1)} disabled={!activeMark || activeMark.isRest}><ChevronDown size={18} /></button>
-    <button type="button" class="chip" aria-label="Listen" title="Listen (p)" onclick={listenActive} disabled={!activeMark || activeMark.isRest}><Volume2 size={17} /></button>
-    <button type="button" class="chip danger-chip" aria-label="Delete note" title="Delete (Del)" onclick={deleteActiveMark} disabled={!activeMark}><Trash2 size={17} /></button>
+    <button type="button" class="chip" aria-label="Pitch up" title="Pitch up (↑)" onclick={() => shiftActivePitch(1)} disabled={!activeMark || activeMark.isRest || !!activeMark.barline}><ChevronUp size={18} /></button>
+    <button type="button" class="chip" aria-label="Pitch down" title="Pitch down (↓)" onclick={() => shiftActivePitch(-1)} disabled={!activeMark || activeMark.isRest || !!activeMark.barline}><ChevronDown size={18} /></button>
+    <button type="button" class="chip" aria-label="Listen" title="Listen (p)" onclick={listenActive} disabled={!activeMark || activeMark.isRest || !!activeMark.barline}><Volume2 size={17} /></button>
+    <button type="button" class="chip danger-chip" aria-label={activeMark?.barline ? 'Delete barline' : 'Delete note'} title="Delete (Del)" onclick={deleteActiveMark} disabled={!activeMark}><Trash2 size={17} /></button>
   </div>
 {/snippet}
 
@@ -1444,6 +1515,11 @@
         </select>
       </label>
       <div class="row-clef">{@render clefChips(false)}</div>
+      <div class="row-bends">
+        <span class="guide-label">Bends {selectedRow.bends?.length ? `(${selectedRow.bends.length})` : ''}</span>
+        <button type="button" class="chip text-chip" onclick={() => addBendToSelectedRow()} title="Add a bend point (or double-click the row), then drag it onto the curved staff line">+ Bend point</button>
+        <button type="button" class="chip text-chip" onclick={removeSelectedBend} disabled={activeBend === null} title="Remove the bend point you last dragged">Remove bend</button>
+      </div>
       <button type="button" class="danger-link" onclick={deleteSelectedRow}><Trash2 size={14} /> Remove row</button>
     </div>
   {/if}
@@ -1768,6 +1844,8 @@
                     <div class="dock-line scroll-x">
                       {@render accidentalChips()}
                       <span class="sep"></span>
+                      {@render barChip()}
+                      <span class="sep"></span>
                       {#if activeMark}
                         {@render markActions()}
                       {:else}
@@ -1781,7 +1859,12 @@
                           <span class="voice-dot"></span>{rowNames.get(selectedRow.id)} · {markCounts.get(selectedRow.id) ?? 0} notes
                         </span>
                         <button type="button" class="button button-secondary" onclick={() => { sheetOpen = true; }}>Settings</button>
-                        <span class="dock-hint">Drag the row or its corners to line it up</span>
+                        <button type="button" class="chip text-chip" onclick={() => addBendToSelectedRow()} aria-label="Add a bend point">+ Bend</button>
+                        {#if activeBend !== null}
+                          <button type="button" class="chip text-chip" onclick={removeSelectedBend} aria-label="Remove the bend point">− Bend</button>
+                        {:else}
+                          <span class="dock-hint">Drag corners · double-tap to bend</span>
+                        {/if}
                       </div>
                       <div class="dock-line scroll-x">
                         {@render clefChips(true)}
@@ -1849,25 +1932,41 @@
     {@const h = row.height * H}
     <g class="source-row" class:selected style={`--row-color:${voiceColor(row.choirVoice)}`}>
       {#if selected && tool === 'note'}
-        <polygon class="row-reach" points={`${x1},${topL - h} ${x2},${topR - h} ${x2},${topR + 2 * h} ${x1},${topL + 2 * h}`} />
+        <polygon class="row-reach" points={rowBand(row, -4, 8, W, H)} />
       {/if}
-      <polygon class="row-body" points={`${x1},${topL} ${x2},${topR} ${x2},${topR + h} ${x1},${topL + h}`} />
+      <polygon class="row-body" points={rowBand(row, 0, 4, W, H)} />
       {#each [0, 1, 2, 3, 4] as line}
-        <line class="staff-guide" x1={x1} x2={x2} y1={rowLineY(row, row.x, line) * H} y2={rowLineY(row, row.x + row.width, line) * H} />
+        <polyline class="staff-guide" points={polyline(rowLinePoints(row, line), W, H)} />
       {/each}
       {#each guideLineIndices as line (line)}
-        <line class="ledger-guide" x1={x1} x2={x2} y1={rowLineY(row, row.x, line) * H} y2={rowLineY(row, row.x + row.width, line) * H} />
+        <polyline class="ledger-guide" points={polyline(rowLinePoints(row, line), W, H)} />
       {/each}
       <text class="row-label" x={x1} y={topL - (guideLines * h) / 4 - unit * 7} font-size={unit * (coarse ? 13 : 11)}>{rowNames.get(row.id)}</text>
       {#if selected && tool !== 'note'}
         {#each Object.entries(handles) as [name, position] (name)}
-          <circle
-            class="row-handle"
-            class:top={name === 'tl' || name === 'tr'}
-            cx={position.x * W}
-            cy={position.y * H}
-            r={unit * (coarse ? 10 : 6)}
-          />
+          {#if position}
+            {@const bend = bendIndexOf(name as RowHandle)}
+            {#if bend !== null}
+              {@const r = unit * (coarse ? 10 : 6)}
+              <rect
+                class="row-handle bend-handle"
+                class:active={activeBend === bend}
+                x={position.x * W - r}
+                y={position.y * H - r}
+                width={r * 2}
+                height={r * 2}
+                transform={`rotate(45 ${position.x * W} ${position.y * H})`}
+              />
+            {:else}
+              <circle
+                class="row-handle"
+                class:top={name === 'tl' || name === 'tr'}
+                cx={position.x * W}
+                cy={position.y * H}
+                r={unit * (coarse ? 10 : 6)}
+              />
+            {/if}
+          {/if}
         {/each}
       {/if}
     </g>
@@ -1891,13 +1990,16 @@
         class:rest={mark.isRest}
       >
         {#if isSelected}<circle class="note-halo" cx={cx} cy={cy} r={Math.max(ry * 2.6, unit * (coarse ? 20 : 12))} />{/if}
-        {#if !mark.isRest}
+        {#if mark.barline}
+          <line class="barline-hit" x1={cx} x2={cx} y1={rowLineY(row, mark.x, 0) * H} y2={rowLineY(row, mark.x, 4) * H} />
+          <line class="barline-mark" x1={cx} x2={cx} y1={rowLineY(row, mark.x, 0) * H} y2={rowLineY(row, mark.x, 4) * H} />
+        {:else if !mark.isRest}
           {#each ledgerSteps(mark.staffStep) as step}
             <line class="ledger" x1={cx - ry * 2.3} x2={cx + ry * 2.3} y1={rowStepY(row, mark.x, step) * H} y2={rowStepY(row, mark.x, step) * H} />
           {/each}
         {/if}
-        {@render noteGlyph(cx, cy, ry, mark.duration, mark.dotted, mark.isRest, mark.accidental)}
-        {#if showLabel}
+        {#if !mark.barline}{@render noteGlyph(cx, cy, ry, mark.duration, mark.dotted, mark.isRest, mark.accidental)}{/if}
+        {#if showLabel && !mark.barline}
           <text class="note-label" x={cx} y={cy + ry * 2.2 + unit * 10} font-size={unit * (coarse ? 12 : 10)} text-anchor="middle">{markLabel(row, mark)}{mark.chord ? ' +' : ''}</text>
         {/if}
       </g>
@@ -1911,13 +2013,17 @@
       {@const cy = ghost.y * H}
       {@const ry = Math.max((row.height * H) / 8 * 0.95, unit * (coarse ? 5.5 : 4))}
       <g class="ghost-note">
-        <line class="ghost-guide" x1={row.x * W} x2={(row.x + row.width) * W} y1={rowStepY(row, row.x, ghost.staffStep) * H} y2={rowStepY(row, row.x + row.width, ghost.staffStep) * H} />
+        {#if barlineMode}
+          <line class="barline-mark ghost-bar" x1={cx} x2={cx} y1={rowLineY(row, ghost.x, 0) * H} y2={rowLineY(row, ghost.x, 4) * H} />
+        {:else}
+        <polyline class="ghost-guide" points={polyline(stepPoints(row, ghost.staffStep), W, H)} />
         {#if !restMode}
           {#each ledgerSteps(ghost.staffStep) as step}
             <line class="ledger" x1={cx - ry * 2.3} x2={cx + ry * 2.3} y1={rowStepY(row, ghost.x, step) * H} y2={rowStepY(row, ghost.x, step) * H} />
           {/each}
         {/if}
         {@render noteGlyph(cx, cy, ry, selectedDuration, dotMode, restMode, restMode ? '' : selectedAccidental)}
+        {/if}
       </g>
     {/if}
   {/if}
@@ -2101,7 +2207,18 @@
   .music-settings { display: grid; gap: 7px; }
   .music-settings .control-label { margin: 0; }
   .row-clef { grid-column: 1 / -1; }
+  .row-bends { display: flex; grid-column: 1 / -1; flex-wrap: wrap; align-items: center; gap: 6px; }
   .row-clef .clef-chips { align-items: center; }
+  .staff-guide, .ledger-guide, .ghost-guide { fill: none; }
+  .bend-handle { fill: white; stroke: var(--row-color); stroke-width: 2px; vector-effect: non-scaling-stroke; }
+  .bend-handle.active { fill: var(--row-color); }
+  .barline-mark { stroke: #16a34a; stroke-width: 3px; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .trace-note.selected .barline-mark { stroke: #d97706; }
+  .trace-note.last .barline-mark { stroke: #15803d; }
+  .barline-hit { stroke: transparent; stroke-width: 18px; vector-effect: non-scaling-stroke; }
+  .ghost-bar { stroke: #2563eb; stroke-dasharray: 4 3; }
+  .rest-chip { gap: 5px; }
+  .bar-glyph { margin-right: 4px; font-weight: 800; }
   .ledger-guide { stroke: var(--row-color); stroke-width: 1.1px; stroke-dasharray: 5 4; opacity: .7; vector-effect: non-scaling-stroke; }
   .guide-chips { align-items: center; margin: 10px 0 2px; }
   .trace-dock .chip.text-chip { white-space: nowrap; }

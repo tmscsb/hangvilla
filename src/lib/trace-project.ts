@@ -55,6 +55,12 @@ export interface TraceRow {
   height: number;
   /** Vertical offset of the lines at the right edge relative to the left edge. */
   tilt: number;
+  /**
+   * Bend points of the top staff line between the two ends (page coordinates,
+   * left to right), for staves that curve on a photographed page. The lines run
+   * straight from point to point; each section can take its own direction.
+   */
+  bends?: PagePoint[];
   choirVoice: ChoirVoice;
   clef: Clef;
   targetStaffId: string;
@@ -72,6 +78,8 @@ export interface TraceMark {
   isRest: boolean;
   accidental: Accidental;
   chord: boolean;
+  /** A barline drawn on the picture: measures split here instead of by counting beats. */
+  barline?: boolean;
 }
 
 export interface TraceProject {
@@ -92,7 +100,11 @@ export interface TraceStaffUpdate {
   measures: Measure[];
 }
 
-export type RowHandle = 'tl' | 'tr' | 'bl' | 'br';
+/** The four corners, plus `b0`, `b1`… for the bend points of the top line. */
+export type RowHandle = 'tl' | 'tr' | 'bl' | 'br' | `b${number}`;
+
+/** Closest a bend point may sit to an end or another bend (normalized page width). */
+const MIN_BEND_GAP = 0.01;
 
 export interface PagePoint {
   x: number;
@@ -142,7 +154,54 @@ export function normalizeTraceRow(row: TraceRow): TraceRow {
   const minY = Math.max(0, -tilt);
   const maxY = Math.min(1 - height, 1 - height - tilt);
   const y = clamp(finite(row.y), minY, Math.max(minY, maxY));
-  return { ...row, x, y, width, height, tilt };
+  const right = x + width;
+  const bends: PagePoint[] = [];
+  for (const bend of [...(row.bends ?? [])].sort((a, b) => a.x - b.x)) {
+    const bx = finite(bend.x, -1);
+    const previous = bends[bends.length - 1]?.x ?? x;
+    if (bx < previous + MIN_BEND_GAP || bx > right - MIN_BEND_GAP) continue;
+    bends.push({ x: bx, y: clamp(finite(bend.y), 0, 1 - height) });
+  }
+  const next: TraceRow = { ...row, x, y, width, height, tilt };
+  if (bends.length) next.bends = bends;
+  else delete next.bends;
+  return next;
+}
+
+/** The top staff line as a polyline: left end, bend points, right end. */
+export function rowTopPoints(row: TraceRow): PagePoint[] {
+  return [{ x: row.x, y: row.y }, ...(row.bends ?? []), { x: row.x + row.width, y: row.y + row.tilt }];
+}
+
+/** Staff line k (0 = top, 4 = bottom; outside 0..4 for ledger guides) as a polyline. */
+export function rowLinePoints(row: TraceRow, line: number): PagePoint[] {
+  return rowTopPoints(row).map(point => ({ x: point.x, y: point.y + (line * row.height) / 4 }));
+}
+
+/** A bend point on the top line at page x, keeping the line where it is (drag it afterwards). */
+export function addRowBend(row: TraceRow, pageX: number): { row: TraceRow; index: number } | null {
+  const x = clamp(pageX, row.x, row.x + row.width);
+  const points = rowTopPoints(row);
+  if (points.some(point => Math.abs(point.x - x) < MIN_BEND_GAP)) return null;
+  const bends = [...(row.bends ?? []), { x, y: rowTopAt(row, x) }].sort((a, b) => a.x - b.x);
+  const next = normalizeTraceRow({ ...row, bends });
+  const index = next.bends?.findIndex(bend => bend.x === x) ?? -1;
+  return index === -1 ? null : { row: next, index };
+}
+
+export function removeRowBend(row: TraceRow, index: number): TraceRow {
+  return normalizeTraceRow({ ...row, bends: (row.bends ?? []).filter((_, i) => i !== index) });
+}
+
+/** Where a new bend goes when none is pointed at: the middle of the longest section. */
+export function longestSectionMiddle(row: TraceRow): number {
+  const points = rowTopPoints(row);
+  let best = { length: -1, x: row.x + row.width / 2 };
+  for (let i = 1; i < points.length; i++) {
+    const length = points[i].x - points[i - 1].x;
+    if (length > best.length) best = { length, x: (points[i].x + points[i - 1].x) / 2 };
+  }
+  return best.x;
 }
 
 /** Fraction (0..1) of the way along the row at page x. */
@@ -150,9 +209,20 @@ export function rowProgress(row: TraceRow, pageX: number): number {
   return clamp((pageX - row.x) / Math.max(row.width, 1e-6), 0, 1);
 }
 
-/** y of the top staff line at page x. */
+/** y of the top staff line at page x (straight between the ends and bend points). */
 export function rowTopAt(row: TraceRow, pageX: number): number {
-  return row.y + row.tilt * rowProgress(row, pageX);
+  if (!row.bends?.length) return row.y + row.tilt * rowProgress(row, pageX);
+  const points = rowTopPoints(row);
+  const x = clamp(pageX, row.x, row.x + row.width);
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    if (x <= b.x || i === points.length - 1) {
+      const t = b.x - a.x > 1e-9 ? (x - a.x) / (b.x - a.x) : 0;
+      return a.y + (b.y - a.y) * clamp(t, 0, 1);
+    }
+  }
+  return row.y;
 }
 
 /** y of staff line k (0 = top, 4 = bottom) at page x. */
@@ -215,8 +285,8 @@ export function snapPointToRow(
 }
 
 /** Where a mark is drawn: its x and the y of its staff step (middle line for rests). */
-export function markPoint(row: TraceRow, mark: Pick<TraceMark, 'x' | 'staffStep' | 'isRest'>): PagePoint {
-  return { x: mark.x, y: rowStepY(row, mark.x, mark.isRest ? MIDDLE_LINE_STEP : mark.staffStep) };
+export function markPoint(row: TraceRow, mark: Pick<TraceMark, 'x' | 'staffStep' | 'isRest' | 'barline'>): PagePoint {
+  return { x: mark.x, y: rowStepY(row, mark.x, mark.isRest || mark.barline ? MIDDLE_LINE_STEP : mark.staffStep) };
 }
 
 /** Ledger-line steps needed to display a note at `staffStep`. */
@@ -251,15 +321,21 @@ export function rowFromDrag(
   });
 }
 
-/** Page positions of the four row handles. */
-export function rowHandlePoints(row: TraceRow): Record<RowHandle, PagePoint> {
+/** Page positions of the row handles: four corners and one per bend point. */
+export function rowHandlePoints(row: TraceRow): Partial<Record<RowHandle, PagePoint>> {
   const right = row.x + row.width;
-  return {
+  const handles: Partial<Record<RowHandle, PagePoint>> = {
     tl: { x: row.x, y: row.y },
     tr: { x: right, y: row.y + row.tilt },
     bl: { x: row.x, y: row.y + row.height },
     br: { x: right, y: row.y + row.tilt + row.height },
   };
+  (row.bends ?? []).forEach((bend, index) => { handles[`b${index}`] = bend; });
+  return handles;
+}
+
+export function bendIndexOf(handle: RowHandle): number | null {
+  return handle.startsWith('b') && handle !== 'bl' && handle !== 'br' ? Number(handle.slice(1)) : null;
 }
 
 /**
@@ -268,6 +344,17 @@ export function rowHandlePoints(row: TraceRow): Record<RowHandle, PagePoint> {
  * - bl / br change the staff height and that side's x / width.
  */
 export function resizeRowWithHandle(original: TraceRow, handle: RowHandle, point: PagePoint): TraceRow {
+  const bendIndex = bendIndexOf(handle);
+  if (bendIndex !== null) {
+    // A bend point moves freely between its neighbours; the sections either side follow it.
+    const points = rowTopPoints(original);
+    const before = points[bendIndex];
+    const after = points[bendIndex + 2];
+    if (!before || !after) return original;
+    const x = clamp(point.x, before.x + MIN_BEND_GAP, after.x - MIN_BEND_GAP);
+    const bends = (original.bends ?? []).map((bend, i) => i === bendIndex ? { x, y: point.y } : bend);
+    return normalizeTraceRow({ ...original, bends });
+  }
   const right = original.x + original.width;
   const rightTop = original.y + original.tilt;
   let { x, y, width, height, tilt } = original;
@@ -294,7 +381,20 @@ export function resizeRowWithHandle(original: TraceRow, handle: RowHandle, point
 
 /** Move a row (and keep it on the page). */
 export function moveRow(original: TraceRow, dx: number, dy: number): TraceRow {
-  return normalizeTraceRow({ ...original, x: original.x + dx, y: original.y + dy });
+  // Keep the whole row (bends included) on the page while dragging.
+  const points = rowTopPoints(original);
+  const minDx = -Math.min(...points.map(p => p.x));
+  const maxDx = 1 - Math.max(...points.map(p => p.x));
+  const minDy = -Math.min(...points.map(p => p.y));
+  const maxDy = 1 - original.height - Math.max(...points.map(p => p.y));
+  const mx = clamp(dx, minDx, Math.max(minDx, maxDx));
+  const my = clamp(dy, minDy, Math.max(minDy, maxDy));
+  return normalizeTraceRow({
+    ...original,
+    x: original.x + mx,
+    y: original.y + my,
+    bends: original.bends?.map(bend => ({ x: bend.x + mx, y: bend.y + my })),
+  });
 }
 
 /** Refresh cached mark positions after their row changed. */
@@ -325,8 +425,9 @@ export function rowMarksToMeasures(
   options: TraceToNotesOptions = {},
 ): Measure[] {
   const capacity = getMeasureCapacity(timeSignature);
-  const rowMarks = marks.filter(mark => mark.rowId === row.id);
+  const rowMarks = marks.filter(mark => mark.rowId === row.id && !mark.barline);
   if (!rowMarks.length) return [];
+  const barlineXs = marks.filter(mark => mark.rowId === row.id && mark.barline).map(mark => mark.x).sort((a, b) => a - b);
 
   const byX = (a: TraceMark, b: TraceMark) => a.x - b.x || b.staffStep - a.staffStep;
   const isChordMark = (mark: TraceMark) => mark.chord && !mark.isRest;
@@ -366,7 +467,21 @@ export function rowMarksToMeasures(
     };
   };
 
-  return packIntoMeasures(groups, group => durationToBeats(group.root.duration, group.root.dotted), capacity)
+  // Barlines on the picture decide the measures (a pickup stays short); beats are
+  // counted only inside a bar that holds too much, or when no barlines were drawn.
+  const bars: Array<typeof groups> = [[]];
+  let nextBarline = 0;
+  for (const group of groups) {
+    while (nextBarline < barlineXs.length && barlineXs[nextBarline] < group.root.x) {
+      bars.push([]);
+      nextBarline += 1;
+    }
+    bars[bars.length - 1].push(group);
+  }
+
+  return bars
+    .filter(bar => bar.length)
+    .flatMap(bar => packIntoMeasures(bar, group => durationToBeats(group.root.duration, group.root.dotted), capacity))
     .map(measureGroups => ({
       id: genId(),
       notes: measureGroups.flatMap(group => [
@@ -459,6 +574,9 @@ export function normalizeTraceProject(raw: unknown): TraceProject {
         width: finite(row.width, 0.5),
         height: legacy ? height * 0.6 : height,
         tilt: legacy ? 0 : finite(row.tilt),
+        bends: Array.isArray(row.bends)
+          ? row.bends.filter(isObject).map(bend => ({ x: finite(bend.x, -1), y: finite(bend.y) }))
+          : undefined,
         choirVoice,
         clef: typeof row.clef === 'string' ? row.clef as Clef : choirVoiceClef(choirVoice),
         targetStaffId: str(row.targetStaffId),
@@ -471,10 +589,12 @@ export function normalizeTraceProject(raw: unknown): TraceProject {
     .filter(mark => rowsById.has(str(mark.rowId)))
     .map(mark => {
       const row = rowsById.get(str(mark.rowId))!;
-      const isRest = mark.isRest === true;
-      const staffStep = clampStaffStep(finite(mark.staffStep));
+      const barline = mark.barline === true;
+      const isRest = mark.isRest === true && !barline;
+      const staffStep = barline ? MIDDLE_LINE_STEP : clampStaffStep(finite(mark.staffStep));
       const x = clamp(finite(mark.x, row.x), row.x, row.x + row.width);
       return {
+        ...(barline ? { barline: true } : {}),
         id: str(mark.id) || genId(),
         rowId: row.id,
         x,
@@ -484,7 +604,7 @@ export function normalizeTraceProject(raw: unknown): TraceProject {
         dotted: mark.dotted === true,
         isRest,
         accidental: ACCIDENTALS.includes(mark.accidental as Accidental) ? mark.accidental as Accidental : '',
-        chord: mark.chord === true && !isRest,
+        chord: mark.chord === true && !isRest && !barline,
       };
     });
 
