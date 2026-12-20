@@ -67,9 +67,8 @@ export function inferredChoirVoice(staffIndex: number): ChoirVoice | undefined {
 }
 
 export function choirVoiceClef(voice: ChoirVoice): Clef {
-  if (voice === 'bass') return 'bass';
-  if (voice === 'tenor') return 'treble8';
-  return 'treble';
+  // Choir scores usually print the tenor in the bass clef (often on a shared T/B staff).
+  return voice === 'tenor' || voice === 'bass' ? 'bass' : 'treble';
 }
 
 export const CLEF_LABELS: Record<Clef, string> = {
@@ -204,6 +203,11 @@ function clefBottomLineDiatonic(clef: Clef): number {
   if (clef === 'bass') return 18;
   if (clef === 'treble8') return 23;
   return 30;
+}
+
+/** Staff step (0 = bottom line, 2 = next line up) of a written pitch in a clef: the inverse of staffStepToNote. */
+export function staffStepOf(name: NoteName, octave: number, clef: Clef): number {
+  return octave * 7 + NOTE_ORDER.indexOf(name) - clefBottomLineDiatonic(clef);
 }
 
 export function staffStepToNote(step: number, clef: Clef): { name: NoteName; octave: number } {

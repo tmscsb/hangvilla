@@ -93,7 +93,9 @@ describe('layout from drawn events', () => {
 });
 
 describe('queries', () => {
-  const sheet = equalizeMeasureCounts(createNewSheet('T'));
+  const base = equalizeMeasureCounts(createNewSheet('T'));
+  // Tenor staff set to treble 8vb, to show the drawn clef (not the role) decides pitch.
+  const sheet: Sheet = { ...base, staves: base.staves.map((staff, index) => index === 2 ? { ...staff, clef: 'treble8' as const } : staff) };
   const layout = buildLayout([drawnMeasure(0, []), drawnMeasure(2, [], 300)], buildScoreMusicXml(sheet).groups, sheet.staves.map(s => s.id));
   const treble = layout.measures[0];
   const tenor = layout.measures[1];

@@ -1,6 +1,12 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
   import { locateNote, midiOf } from '$lib/editor';
+  import { referenceMidi } from '$lib/entry';
+  import { keyHint } from '$lib/key-hint';
+  import { nearestPitchForLetter } from '$lib/music';
+  import { drawnClef } from '$lib/parts';
+  import StaffHint from './StaffHint.svelte';
+  import Music from '@lucide/svelte/icons/music';
   import { midi as midiInput } from '$lib/midi.svelte';
   import type { NoteName } from '$lib/music';
   import PianoKeyboard from './PianoKeyboard.svelte';
@@ -37,6 +43,18 @@
     return [midiOf(location.note, app.currentSheet.keySignature)];
   });
 
+  /** Clef of the staff being written in, when key hints are on. */
+  const hintClef = $derived(app.keyHints && app.activeStaff ? drawnClef(app.activeStaff) : null);
+
+  /** Where each letter key would put its note right now, in the current staff's clef. */
+  const letterHints = $derived.by(() => {
+    if (!hintClef) return null;
+    const state = app.entryState;
+    const key = state.sheet.keySignature;
+    const reference = referenceMidi(state);
+    return Object.fromEntries(LETTERS.map(name => [name, keyHint(nearestPitchForLetter(name, reference, key).midi, hintClef, key)]));
+  });
+
   function letter(name: NoteName): void {
     app.run({ kind: 'letter', name });
   }
@@ -59,7 +77,11 @@
   {#if effectiveMode === 'letters'}
     <div class="letters" role="group" aria-label="Enter notes by name">
       {#each LETTERS as name (name)}
-        <button class="letter" onclick={() => letter(name)} aria-label={`Enter ${name}`}>{name}</button>
+        {@const hint = letterHints?.[name]}
+        <button class="letter" class:hinted={!!letterHints} onclick={() => letter(name)} aria-label={`Enter ${name}`}>
+          <span>{name}</span>
+          {#if hint}<StaffHint {hint} width={24} height={34} />{/if}
+        </button>
       {/each}
       <button class="letter side" onclick={() => app.run({ kind: 'rest' })} aria-label="Enter rest"><NoteIcon kind="rest" size={22} /></button>
       <div class="octave">
@@ -68,7 +90,7 @@
       </div>
     </div>
   {:else if effectiveMode === 'piano'}
-    <PianoKeyboard onKeyPress={pianoKey} {marked} compact={phone} />
+    <PianoKeyboard onKeyPress={pianoKey} {marked} compact={phone} {hintClef} keySignature={app.currentSheet.keySignature} />
   {/if}
 
   <div class="switcher" role="group" aria-label="Input method">
@@ -85,6 +107,9 @@
       <button class:on={effectiveMode === 'letters'} onclick={() => setMode('letters')} title="Letter pad" aria-label="Letter pad"><CaseUpper size={16} /></button>
       <button class:on={effectiveMode === 'piano'} onclick={() => setMode('piano')} title="Piano" aria-label="Piano"><Piano size={16} /></button>
       <button class:on={effectiveMode === 'hidden'} onclick={() => setMode('hidden')} title="Hide input" aria-label="Hide input"><ChevronDown size={16} /></button>
+    {/if}
+    {#if effectiveMode !== 'hidden'}
+      <button class:on={app.keyHints} onclick={() => app.setKeyHints(!app.keyHints)} title="Show where each key is written on the staff" aria-label="Staff hints on keys" aria-pressed={app.keyHints}><Music size={15} /></button>
     {/if}
     {#if midiInput.connected}<span class="midi" title={midiInput.deviceName ?? ''}>MIDI</span>{/if}
   </div>
@@ -119,6 +144,16 @@
     font: 600 20px 'Crimson Pro', Georgia, serif;
     cursor: pointer;
     touch-action: manipulation;
+  }
+
+  .letter.hinted {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0;
+    height: 70px;
+    line-height: 1;
   }
 
   .letter:active {
@@ -188,12 +223,16 @@
 
   .phone .switcher button {
     width: 34px;
-    height: 22px;
+    height: 20px;
   }
 
   .phone .letter {
     height: 48px;
     font-size: 19px;
+  }
+
+  .phone .letter.hinted {
+    height: 66px;
   }
 
   .phone .letters {

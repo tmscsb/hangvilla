@@ -86,6 +86,8 @@ export class AppState {
   traceOpen = $state(false);
   scoreSettingsOpen = $state(false);
   scoreZoom = $state(readZoomPref());
+  /** Little staves on the input keys showing where each pitch is written. */
+  keyHints = $state(readPref('hangvilla-key-hints', ['on', 'off'] as const, 'on') === 'on');
   notice = $state<Notice | null>(null);
   segmentClipboard = $state.raw<Measure[] | null>(null);
 
@@ -559,6 +561,11 @@ export class AppState {
     const value = Math.max(0.6, Math.min(1.4, Math.round(zoom * 20) / 20));
     this.scoreZoom = value;
     writePref('hangvilla-zoom', String(value));
+  }
+
+  setKeyHints(on: boolean): void {
+    this.keyHints = on;
+    writePref('hangvilla-key-hints', on ? 'on' : 'off');
   }
 
   setOthersLevel(level: OthersLevel): void {

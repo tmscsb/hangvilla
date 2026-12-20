@@ -17,7 +17,7 @@ describe('share links', () => {
     sheet.staves[0].measures[0].repeatEnd = true;
     const decoded = decodeSheet(encodeSheet(sheet))!;
     expect(decoded.title).toBe('Ave');
-    expect(decoded.staves.map(staff => staff.clef)).toEqual(['treble', 'treble', 'treble8', 'bass']);
+    expect(decoded.staves.map(staff => staff.clef)).toEqual(['treble', 'treble', 'bass', 'bass']);
     expect(decoded.staves[0]).toMatchObject({ name: 'Sop 1', choirVoice: 'soprano', voice2ChoirVoice: 'alto', voice2Clef: 'treble' });
     const notes = decoded.staves[0].measures[0].notes;
     expect(notes.map(note => [note.noteName, note.accidental, note.octave])).toEqual([['C', '', 5], ['E', '', 5], ['D', '#', 5], ['F', 'n', 4]]);

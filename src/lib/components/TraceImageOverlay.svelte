@@ -5,6 +5,8 @@
     CHOIR_VOICES,
     CHOIR_VOICE_LABELS,
     CLEF_LABELS,
+    KEY_SIGNATURES,
+    TIME_SIGNATURES,
     choirVoiceClef,
     noteToMidiInKey,
     accidentalSymbol,
@@ -144,6 +146,55 @@
   let fitZoom = $state(0.5);
   let fitMode = $state(true);
   let isPhone = $state(typeof window !== 'undefined' && !!window.matchMedia?.(PHONE_QUERY).matches);
+  // The picture's key and time signature are the score's: notes are read and applied with them.
+  const CLEF_CHOICES: Array<{ clef: Clef; label: string; short: string }> = [
+    { clef: 'treble', label: 'Treble', short: 'Treble' },
+    { clef: 'bass', label: 'Bass', short: 'Bass' },
+    { clef: 'treble8', label: 'Treble 8vb', short: '8vb' },
+  ];
+
+  function keyLabel(value: number): string {
+    return KEY_SIGNATURES.find(key => key.value === value)?.label ?? String(value);
+  }
+
+  function keyShort(value: number): string {
+    return value === 0 ? '♮' : value > 0 ? `${value}♯` : `${-value}♭`;
+  }
+
+  function setTimeFromText(text: string): void {
+    const [num, den] = text.split('/').map(Number);
+    if (num && den) app.setTimeSignature([num, den]);
+  }
+
+  function stepKey(direction: -1 | 1): void {
+    const next = Math.max(-7, Math.min(7, app.currentSheet.keySignature + direction));
+    if (next !== app.currentSheet.keySignature) app.setKeySignature(next);
+  }
+
+  function isTime(ts: [number, number]): boolean {
+    const [num, den] = app.currentSheet.timeSignature;
+    return ts[0] === num && ts[1] === den;
+  }
+
+  // Dashed ledger-line guides drawn above and below every staff row (0–3 each side).
+  const GUIDE_KEY = 'hangvilla-trace-guides';
+  let guideLines = $state(readGuideLines());
+  const guideLineIndices = $derived([
+    ...Array.from({ length: guideLines }, (_, i) => -1 - i),
+    ...Array.from({ length: guideLines }, (_, i) => 5 + i),
+  ]);
+
+  function readGuideLines(): number {
+    if (typeof localStorage === 'undefined') return 2;
+    const stored = Number(localStorage.getItem(GUIDE_KEY) ?? 2);
+    return Number.isInteger(stored) && stored >= 0 && stored <= 3 ? stored : 2;
+  }
+
+  function setGuideLines(count: number): void {
+    guideLines = count;
+    try { localStorage.setItem(GUIDE_KEY, String(count)); } catch { /* optional */ }
+  }
+
   let coarse = $state(typeof window !== 'undefined' && !!window.matchMedia?.(COARSE_QUERY).matches);
   let sheetOpen = $state(false);
   let menuOpen = $state(false);
@@ -1131,6 +1182,83 @@
   </svg>
 {/snippet}
 
+{#snippet keyStepper(compact: boolean)}
+  <div class="key-stepper" class:compact role="group" aria-label="Key signature">
+    <button type="button" class="chip" onclick={() => stepKey(-1)} disabled={app.currentSheet.keySignature <= -7} aria-label="One more flat (or one less sharp)">♭</button>
+    <span class="key-value" title={keyLabel(app.currentSheet.keySignature)}>{compact ? keyShort(app.currentSheet.keySignature) : keyLabel(app.currentSheet.keySignature)}</span>
+    <button type="button" class="chip" onclick={() => stepKey(1)} disabled={app.currentSheet.keySignature >= 7} aria-label="One more sharp (or one less flat)">♯</button>
+  </div>
+{/snippet}
+
+{#snippet timeChips()}
+  <div class="chip-group time-chips" role="group" aria-label="Time signature">
+    {#each TIME_SIGNATURES as ts (ts.join('/'))}
+      <button type="button" class="chip text-chip" class:active={isTime(ts)} aria-pressed={isTime(ts)} onclick={() => app.setTimeSignature(ts)}>{ts[0]}/{ts[1]}</button>
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet timeSelect()}
+  <select class="time-select" aria-label="Time signature" value={app.currentSheet.timeSignature.join('/')} onchange={(event) => setTimeFromText(event.currentTarget.value)}>
+    {#each TIME_SIGNATURES as ts (ts.join('/'))}
+      <option value={ts.join('/')}>{ts[0]}/{ts[1]}</option>
+    {/each}
+  </select>
+{/snippet}
+
+{#snippet clefChips(compact: boolean)}
+  {#if selectedRow}
+    <div class="chip-group clef-chips" role="group" aria-label={`Clef of ${rowNames.get(selectedRow.id) ?? 'the row'} in the picture`}>
+      {#if !compact}<span class="guide-label">Clef</span>{/if}
+      {#each CLEF_CHOICES as choice (choice.clef)}
+        <button
+          type="button"
+          class="chip text-chip"
+          class:active={selectedRow.clef === choice.clef}
+          aria-pressed={selectedRow.clef === choice.clef}
+          title={`${choice.label} clef`}
+          onclick={() => updateSelectedRow({ clef: choice.clef })}
+        >{compact ? choice.short : choice.label}</button>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet musicSettings()}
+  <div class="music-settings">
+    <div class="control-label">Key (sharps / flats)</div>
+    {@render keyStepper(false)}
+    <div class="control-label">Time</div>
+    {@render timeChips()}
+  </div>
+{/snippet}
+
+{#snippet guideChips(compact: boolean)}
+  {#if compact}
+    <button
+      type="button"
+      class="chip text-chip"
+      title="Dashed ledger lines above and below each row (tap to change)"
+      aria-label={`Extra lines: ${guideLines}. Tap to change`}
+      onclick={() => setGuideLines((guideLines + 1) % 4)}
+    >Lines ±{guideLines}</button>
+  {:else}
+  <div class="chip-group guide-chips" role="group" aria-label="Dashed ledger lines above and below each row">
+    <span class="guide-label">Extra lines</span>
+    {#each [0, 1, 2, 3] as count}
+      <button
+        type="button"
+        class="chip"
+        class:active={guideLines === count}
+        aria-pressed={guideLines === count}
+        title={count ? `${count} dashed ledger line${count > 1 ? 's' : ''} above and below each row` : 'No extra lines'}
+        onclick={() => setGuideLines(count)}
+      >{count}</button>
+    {/each}
+  </div>
+  {/if}
+{/snippet}
+
 {#snippet voiceChips(compact: boolean)}
   <div class="voice-chips" class:compact role="group" aria-label="Voice for new rows">
     {#each CHOIR_VOICES as voice}
@@ -1260,13 +1388,7 @@
           {/each}
         </select>
       </label>
-      <label>Clef in picture
-        <select value={selectedRow.clef} onchange={(event) => updateSelectedRow({ clef: event.currentTarget.value as Clef })}>
-          {#each Object.entries(CLEF_LABELS) as [clef, label]}
-            <option value={clef}>{label}</option>
-          {/each}
-        </select>
-      </label>
+      <div class="row-clef">{@render clefChips(false)}</div>
       <button type="button" class="danger-link" onclick={deleteSelectedRow}><Trash2 size={14} /> Remove row</button>
     </div>
   {/if}
@@ -1449,11 +1571,17 @@
               </section>
 
               <section class="step-card">
+                <div class="step-heading"><span>♯♭</span><div><h3>Key & time</h3><p>As printed in the picture</p></div></div>
+                {@render musicSettings()}
+              </section>
+
+              <section class="step-card">
                 <div class="step-heading"><span>2</span><div><h3>Staff rows</h3><p>Top line → bottom line, one per voice</p></div></div>
                 {@render voiceChips(false)}
                 <button type="button" class="button full-button" class:button-primary={tool !== 'row'} class:button-active={tool === 'row'} onclick={() => setTool('row')}>
                   <Rows3 size={15} /> {tool === 'row' ? 'Drag over a staff…' : `Draw ${CHOIR_VOICE_LABELS[selectedVoice]} row`}
                 </button>
+                {@render guideChips(false)}
                 {@render rowList()}
                 {@render rowSettings()}
               </section>
@@ -1555,9 +1683,20 @@
               <div class="trace-dock">
                 <div class="dock-context">
                   {#if tool === 'row'}
-                    <div class="dock-line">
+                    <div class="dock-line scroll-x">
                       {@render voiceChips(true)}
+                      <span class="sep"></span>
+                      {@render guideChips(true)}
                       <span class="dock-hint">Drag top-left → bottom-right of the staff</span>
+                    </div>
+                    <div class="dock-line scroll-x">
+                      {#if selectedRow}
+                        {@render clefChips(true)}
+                        <span class="sep"></span>
+                      {/if}
+                      {@render keyStepper(true)}
+                      <span class="sep"></span>
+                      {@render timeSelect()}
                     </div>
                   {:else if tool === 'note' || selectedMark}
                     <div class="dock-line scroll-x">
@@ -1575,17 +1714,26 @@
                       {/if}
                     </div>
                   {:else}
-                    <div class="dock-line">
-                      {#if selectedRow}
+                    {#if selectedRow}
+                      <div class="dock-line">
                         <span class="row-pill" style={`--voice-color:${voiceColor(selectedRow.choirVoice)}`}>
                           <span class="voice-dot"></span>{rowNames.get(selectedRow.id)} · {markCounts.get(selectedRow.id) ?? 0} notes
                         </span>
                         <button type="button" class="button button-secondary" onclick={() => { sheetOpen = true; }}>Settings</button>
                         <span class="dock-hint">Drag the row or its corners to line it up</span>
-                      {:else}
+                      </div>
+                      <div class="dock-line scroll-x">
+                        {@render clefChips(true)}
+                        <span class="sep"></span>
+                        {@render keyStepper(true)}
+                        <span class="sep"></span>
+                        {@render timeSelect()}
+                      </div>
+                    {:else}
+                      <div class="dock-line">
                         <span class="dock-hint">{hint}</span>
-                      {/if}
-                    </div>
+                      </div>
+                    {/if}
                   {/if}
                 </div>
                 <div class="dock-main">
@@ -1613,6 +1761,7 @@
               <button type="button" class="icon-button" onclick={() => { sheetOpen = false; }} aria-label="Close panel"><ChevronDown size={20} /></button>
             </div>
             <div class="sheet-body">
+              {@render musicSettings()}
               {@render rowList()}
               {@render rowSettings()}
               {@render preview()}
@@ -1642,7 +1791,10 @@
       {#each [0, 1, 2, 3, 4] as line}
         <line class="staff-guide" x1={x1} x2={x2} y1={rowLineY(row, row.x, line) * H} y2={rowLineY(row, row.x + row.width, line) * H} />
       {/each}
-      <text class="row-label" x={x1} y={topL - unit * 7} font-size={unit * (coarse ? 13 : 11)}>{rowNames.get(row.id)}</text>
+      {#each guideLineIndices as line (line)}
+        <line class="ledger-guide" x1={x1} x2={x2} y1={rowLineY(row, row.x, line) * H} y2={rowLineY(row, row.x + row.width, line) * H} />
+      {/each}
+      <text class="row-label" x={x1} y={topL - (guideLines * h) / 4 - unit * 7} font-size={unit * (coarse ? 13 : 11)}>{rowNames.get(row.id)}</text>
       {#if selected && tool !== 'note'}
         {#each Object.entries(handles) as [name, position] (name)}
           <circle
@@ -1713,6 +1865,9 @@
       {#each [0, 1, 2, 3, 4] as line}
         <line class="staff-guide" x1={x1} x2={x2} y1={rowLineY(draftRow, draftRow.x, line) * H} y2={rowLineY(draftRow, draftRow.x, line) * H} />
       {/each}
+      {#each guideLineIndices as line (line)}
+        <line class="ledger-guide" x1={x1} x2={x2} y1={rowLineY(draftRow, draftRow.x, line) * H} y2={rowLineY(draftRow, draftRow.x, line) * H} />
+      {/each}
     </g>
   {/if}
 {/snippet}
@@ -1720,7 +1875,7 @@
 <style>
   /* ---------- shell ---------- */
   .trace-backdrop { position: fixed; inset: 0; z-index: 90; padding: 12px; background: rgb(15 23 42 / .58); backdrop-filter: blur(5px); }
-  .trace-workspace { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr); width: 100%; height: 100%; overflow: hidden; border: 1px solid color-mix(in oklch, var(--line) 82%, white); border-radius: 14px; background: var(--surface); box-shadow: 0 30px 90px rgb(15 23 42 / .32); color: var(--ink); font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+  .trace-workspace { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr); width: 100%; height: 100%; overflow: clip; border: 1px solid color-mix(in oklch, var(--line) 82%, white); border-radius: 14px; background: var(--surface); box-shadow: 0 30px 90px rgb(15 23 42 / .32); color: var(--ink); font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
   .trace-backdrop.phone { padding: 0; background: var(--surface); backdrop-filter: none; }
   .phone .trace-workspace { border: 0; border-radius: 0; box-shadow: none; }
 
@@ -1869,6 +2024,23 @@
   .source-row.selected .row-body { fill: color-mix(in srgb, var(--row-color) 11%, transparent); stroke-width: 1.5px; stroke-dasharray: none; }
   .row-reach { fill: color-mix(in srgb, var(--row-color) 5%, transparent); stroke: none; }
   .staff-guide { stroke: var(--row-color); stroke-width: 1.2px; opacity: .8; vector-effect: non-scaling-stroke; }
+  .key-stepper { display: flex; flex: none; align-items: center; gap: 6px; }
+  .key-stepper .chip { min-width: 40px; font-size: 18px; }
+  .key-value { min-width: 92px; color: var(--ink); font: 650 13px Inter, sans-serif; text-align: center; white-space: nowrap; }
+  .key-stepper.compact { gap: 3px; }
+  .key-stepper.compact .key-value { min-width: 30px; font-size: 13px; }
+  .trace-dock .clef-chips .chip { min-width: 40px; padding: 0 8px; }
+  .time-select { flex: none; height: 42px; padding: 0 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font: 650 14px Inter, sans-serif; }
+  .time-chips .chip { min-width: 40px; }
+  .dock-line .clef-chips { flex-wrap: nowrap; }
+  .music-settings { display: grid; gap: 7px; }
+  .music-settings .control-label { margin: 0; }
+  .row-clef { grid-column: 1 / -1; }
+  .row-clef .clef-chips { align-items: center; }
+  .ledger-guide { stroke: var(--row-color); stroke-width: 1.1px; stroke-dasharray: 5 4; opacity: .7; vector-effect: non-scaling-stroke; }
+  .guide-chips { align-items: center; margin: 10px 0 2px; }
+  .trace-dock .chip.text-chip { white-space: nowrap; }
+  .guide-label { margin-right: 4px; color: var(--ink-3); font: 600 11px Inter, sans-serif; }
   .row-label { fill: var(--row-color); font-family: Inter, sans-serif; font-weight: 750; paint-order: stroke; stroke: white; stroke-width: 3px; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
   .row-handle { fill: white; stroke: var(--row-color); stroke-width: 2.5px; vector-effect: non-scaling-stroke; }
   .row-handle.top { fill: var(--row-color); stroke: white; }

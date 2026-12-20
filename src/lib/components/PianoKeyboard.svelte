@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { buildKeyboard, type PianoKey } from '$lib/music';
+  import { buildKeyboard, type Clef, type PianoKey } from '$lib/music';
+  import { keyHint } from '$lib/key-hint';
+  import StaffHint from './StaffHint.svelte';
   import ChevronLeft from '@lucide/svelte/icons/chevron-left';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
 
@@ -8,9 +10,15 @@
     /** MIDI numbers to mark (e.g. the selected note, held MIDI keys). */
     marked?: number[];
     compact?: boolean;
+    /** Draw a little staff on each key showing where its pitch is written in this clef. */
+    hintClef?: Clef | null;
+    keySignature?: number;
   }
 
-  let { onKeyPress, marked = [], compact = false }: Props = $props();
+  let { onKeyPress, marked = [], compact = false, hintClef = null, keySignature = 0 }: Props = $props();
+
+  const HINT_H = 46;
+  const LABEL_H = 15;
 
   let containerWidth = $state(0);
   let scrollEl = $state<HTMLDivElement | null>(null);
@@ -29,8 +37,10 @@
   const blackKeys = $derived(keys.filter(k => k.isBlack));
   const keyW = $derived(containerWidth > 0 ? Math.max(paged ? 24 : 18, Math.floor(containerWidth / whiteKeys.length)) : 32);
   const blackW = $derived(Math.round(keyW * 0.6));
-  const keyH = $derived(compact ? Math.min(118, Math.round(keyW * 3.2)) : Math.min(118, Math.round(keyW * 3.6)));
-  const blackH = $derived(Math.round(keyH * 0.62));
+  const baseKeyH = $derived(compact ? Math.min(118, Math.round(keyW * 3.2)) : Math.min(118, Math.round(keyW * 3.6)));
+  const blackH = $derived(Math.round(baseKeyH * 0.62));
+  // With hints, white keys grow so the hint fits below the black keys and above the C label.
+  const keyH = $derived(hintClef ? Math.max(baseKeyH, blackH + HINT_H + LABEL_H + 4) : baseKeyH);
   const markedSet = $derived(new Set(marked));
 
   $effect(() => {
@@ -86,7 +96,13 @@
           tabindex="-1"
           onpointerdown={(event) => down(event, key)}
         >
-          {#if key.name === 'C' && keyW >= 22}<span>C{key.octave}</span>{/if}
+          {#if hintClef}
+            {@const hint = keyHint(key.midi, hintClef, keySignature)}
+            {#if hint}
+              <span class="hint" style={`top:${blackH + 3}px;`}><StaffHint {hint} width={keyW - 5} height={HINT_H} /></span>
+            {/if}
+          {/if}
+          {#if key.name === 'C' && keyW >= 22}<span class="label">C{key.octave}</span>{/if}
         </button>
       {/each}
       {#each blackKeys as key (key.midi)}
@@ -98,7 +114,14 @@
           aria-label={`${key.name} sharp ${key.octave}`}
           tabindex="-1"
           onpointerdown={(event) => down(event, key)}
-        ></button>
+        >
+          {#if hintClef}
+            {@const hint = keyHint(key.midi, hintClef, keySignature)}
+            {#if hint}
+              <span class="hint" style={`top:${blackH - HINT_H - 5}px;`}><StaffHint {hint} width={blackW - 2} height={HINT_H} inverted /></span>
+            {/if}
+          {/if}
+        </button>
       {/each}
     </div>
   </div>
@@ -137,7 +160,14 @@
     padding: 0;
   }
 
-  .key-white span {
+  .hint {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+
+  .key-white .label {
     position: absolute;
     right: 0;
     bottom: 5px;

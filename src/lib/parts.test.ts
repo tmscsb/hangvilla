@@ -32,7 +32,7 @@ describe('parts', () => {
     expect(parts.map(part => [part.role, part.voice, part.homeClef])).toEqual([
       ['soprano', 1, 'treble'],
       ['alto', 1, 'treble'],
-      ['tenor', 1, 'treble8'],
+      ['tenor', 1, 'bass'],
       ['bass', 1, 'bass'],
     ]);
   });
@@ -43,15 +43,15 @@ describe('parts', () => {
     expect(parts.map(part => [part.role, part.staffIndex, part.voice, part.homeClef])).toEqual([
       ['soprano', 0, 1, 'treble'],
       ['alto', 0, 2, 'treble'],
-      ['tenor', 1, 1, 'treble8'],
+      ['tenor', 1, 1, 'bass'],
       ['bass', 1, 2, 'bass'],
     ]);
   });
 
   test('both voices of a merged staff are drawn in the staff clef', () => {
-    const tenorBass = merged().staves[1];
-    expect(drawnClef(tenorBass)).toBe('treble8');
-    expect(homeClef(tenorBass, 2)).toBe('bass');
+    const sopranoAlto = { ...merged().staves[0], clef: 'treble8' as const };
+    expect(drawnClef(sopranoAlto)).toBe('treble8');
+    expect(homeClef(sopranoAlto, 2)).toBe('treble');
   });
 
   test('voice-2 presence: merged role, stored clef, or voice-2 notes', () => {

@@ -131,6 +131,6 @@ describe('workspace storage', () => {
   });
 
   test('new scores use the tenor 8vb clef', () => {
-    expect(createNewSheet('x').staves.map(staff => staff.clef)).toEqual(['treble', 'treble', 'treble8', 'bass']);
+    expect(createNewSheet('x').staves.map(staff => staff.clef)).toEqual(['treble', 'treble', 'bass', 'bass']);
   });
 });
