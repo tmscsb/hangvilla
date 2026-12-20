@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { app } from '$lib/state.svelte';
+  import { SCORE_ZOOM_MAX, SCORE_ZOOM_MIN, app } from '$lib/state.svelte';
   import { locateNote } from '$lib/editor';
   import {
     EMPTY_LAYOUT,
@@ -116,7 +116,7 @@
   } | null = null;
 
   function onPointerDown(event: PointerEvent): void {
-    if (!wrapperEl || event.button > 0) return;
+    if (!wrapperEl || event.button > 0 || pinch) return;
     const p = point(event);
     const note = noteAt(layout, p.x, p.y, hitRadius);
     press = { id: event.pointerId, x: p.x, y: p.y, note, dragging: false, lastStep: 0, moved: false };
@@ -127,7 +127,62 @@
     }
   }
 
+  // ── Pinch to zoom: the drawn score is scaled live, and redrawn sharp at the new size on release.
+  let pinch = $state<{ distance: number; startZoom: number; scale: number; originX: number; originY: number } | null>(null);
+
+  function touchDistance(touches: TouchList): number {
+    return Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+  }
+
+  function startPinch(event: TouchEvent): void {
+    if (!wrapperEl) return;
+    if (press?.dragging) app.endGesture();
+    press = null;
+    clearGhost();
+    const rect = wrapperEl.getBoundingClientRect();
+    const [a, b] = [event.touches[0], event.touches[1]];
+    pinch = {
+      distance: Math.max(1, touchDistance(event.touches)),
+      startZoom: app.scoreZoom,
+      scale: 1,
+      originX: (a.clientX + b.clientX) / 2 - rect.left,
+      originY: (a.clientY + b.clientY) / 2 - rect.top,
+    };
+  }
+
+  function onPinchMove(event: TouchEvent): void {
+    if (!pinch || event.touches.length < 2) return;
+    event.preventDefault();
+    const target = Math.max(SCORE_ZOOM_MIN, Math.min(SCORE_ZOOM_MAX, pinch.startZoom * (touchDistance(event.touches) / pinch.distance)));
+    pinch = { ...pinch, scale: target / pinch.startZoom };
+  }
+
+  function onPinchEnd(event: TouchEvent): void {
+    if (!pinch || event.touches.length >= 2) return;
+    const target = pinch.startZoom * pinch.scale;
+    pinch = null;
+    if (Math.abs(target - app.scoreZoom) > 0.02) app.setScoreZoom(target);
+  }
+
+  $effect(() => {
+    const el = overlayEl;
+    if (!el) return;
+    // Not passive, so a pinch does not also scroll the page.
+    el.addEventListener('touchmove', onPinchMove, { passive: false });
+    el.addEventListener('touchend', onPinchEnd);
+    el.addEventListener('touchcancel', onPinchEnd);
+    return () => {
+      el.removeEventListener('touchmove', onPinchMove);
+      el.removeEventListener('touchend', onPinchEnd);
+      el.removeEventListener('touchcancel', onPinchEnd);
+    };
+  });
+
   function onTouchStart(event: TouchEvent): void {
+    if (event.touches.length === 2) {
+      startPinch(event);
+      return;
+    }
     // Dragging an already selected note on a phone must not scroll the page.
     if (event.touches.length !== 1 || !wrapperEl) return;
     const touch = event.touches[0];
@@ -137,6 +192,7 @@
   }
 
   function onPointerMove(event: PointerEvent): void {
+    if (pinch) return;
     const p = point(event);
     if (press && press.id === event.pointerId) {
       if (Math.hypot(p.x - press.x, p.y - press.y) > 6) press.moved = true;
@@ -301,7 +357,12 @@
 
 </script>
 
-<div class="score-wrapper" bind:this={wrapperEl} class:input-mode={app.inputMode}>
+<div
+  class="score-wrapper"
+  bind:this={wrapperEl}
+  class:input-mode={app.inputMode}
+  style={pinch ? `transform:scale(${pinch.scale});transform-origin:${pinch.originX}px ${pinch.originY}px` : undefined}
+>
   {#if renderError}
     <div class="score-state error">
       <strong>The score could not be drawn.</strong>

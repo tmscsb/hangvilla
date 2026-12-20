@@ -49,10 +49,13 @@ function writePref(key: string, value: string): void {
   } catch { /* preferences are optional */ }
 }
 
+export const SCORE_ZOOM_MIN = 0.5;
+export const SCORE_ZOOM_MAX = 2;
+
 function readZoomPref(): number {
   if (typeof localStorage === 'undefined') return 1;
   const value = Number(localStorage.getItem('hangvilla-zoom'));
-  return Number.isFinite(value) && value >= 0.6 && value <= 1.4 ? value : 1;
+  return Number.isFinite(value) && value >= SCORE_ZOOM_MIN && value <= SCORE_ZOOM_MAX ? value : 1;
 }
 
 export class AppState {
@@ -558,7 +561,7 @@ export class AppState {
   // ───────────────────────────── preferences & playback
 
   setScoreZoom(zoom: number): void {
-    const value = Math.max(0.6, Math.min(1.4, Math.round(zoom * 20) / 20));
+    const value = Math.max(SCORE_ZOOM_MIN, Math.min(SCORE_ZOOM_MAX, Math.round(zoom * 20) / 20));
     this.scoreZoom = value;
     writePref('hangvilla-zoom', String(value));
   }
