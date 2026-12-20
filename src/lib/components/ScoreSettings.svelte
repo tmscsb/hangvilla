@@ -162,7 +162,7 @@
         <h3>View</h3>
         <label class="field full">
           <span>Score size {Math.round(app.scoreZoom * 100)}%</span>
-          <input type="range" min="0.6" max="1.4" step="0.05" value={app.scoreZoom} oninput={(event) => app.setScoreZoom(Number((event.currentTarget as HTMLInputElement).value))} />
+          <input type="range" min="0.5" max="2" step="0.05" value={app.scoreZoom} oninput={(event) => app.setScoreZoom(Number((event.currentTarget as HTMLInputElement).value))} />
         </label>
       </section>
     </div>

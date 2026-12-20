@@ -104,9 +104,10 @@ export async function createScoreDisplay(host: HTMLElement, profile: EngravingPr
       const current = ++version;
       const { zoom, ...xmlOptions } = drawOptions;
       const data = buildScoreMusicXml(sheet, xmlOptions);
-      if (zoom !== undefined) osmd.zoom = zoom;
       await osmd.load(data.xml);
       if (current !== version) throw new SupersededDraw();
+      // After load: OSMD's load() resets the zoom to 1.
+      if (zoom !== undefined) osmd.Zoom = zoom;
       osmd.render();
       return data.groups;
     },
