@@ -1,16 +1,5 @@
 import * as Tone from 'tone';
 
-// Phones get a larger audio buffer: with the smallest one ('interactive') a phone busy
-// drawing a big picture (the tracer) runs the buffer dry and the playback stutters.
-// 'balanced' still keeps tapped keys feeling immediate.
-if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches) {
-  try {
-    Tone.setContext(new Tone.Context({ latencyHint: 'balanced', lookAhead: 0.05 }));
-  } catch {
-    // Keep the default context.
-  }
-}
-
 let sampler: Tone.Sampler | null = null;
 let loadPromise: Promise<void> | null = null;
 
