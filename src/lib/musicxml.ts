@@ -74,6 +74,7 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
   const title = options.title?.trim() || sheet.title || 'Untitled';
   const composer = options.composer?.trim();
   const groups: RenderedGroup[][][] = staves.map(() => []);
+  const slurs = melismaSlurs(sheet);
 
   const xml: string[] = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -134,10 +135,10 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
       }
       const measureGroups: RenderedGroup[] = [];
       const hasVoice2 = voiceNotes(measure, 2).length > 0;
-      xml.push(...buildVoiceXml(sheet, staff, measure, measureIndex, 1, measureGroups));
+      xml.push(...buildVoiceXml(sheet, staff, measure, measureIndex, 1, measureGroups, slurs));
       if (hasVoice2) {
         xml.push(`      <backup><duration>${beatsToDivisions(measureCapacity(sheet, measureIndex))}</duration></backup>`);
-        xml.push(...buildVoiceXml(sheet, staff, measure, measureIndex, 2, measureGroups));
+        xml.push(...buildVoiceXml(sheet, staff, measure, measureIndex, 2, measureGroups, slurs));
       }
       groups[staffIndex].push(measureGroups);
       if (repeatSource?.repeatEnd) {
@@ -161,6 +162,7 @@ function buildVoiceXml(
   measureIndex: number,
   voice: Voice,
   rendered: RenderedGroup[],
+  slurs: Map<string, 'start' | 'stop'>,
 ): string[] {
   const out: string[] = [];
   const groups = chordGroups(voiceNotes(measure, voice));
@@ -222,6 +224,7 @@ function buildVoiceXml(
         tieStop: tiedInto.has(note.id),
         lyrics: index === 0 && !root.isRest ? noteLyrics(root) : undefined,
         previousLyrics,
+        slur: index === 0 ? slurs.get(root.id) : undefined,
       }));
     });
     if (!root.isRest) previousLyrics = noteLyrics(root);
@@ -245,6 +248,50 @@ function buildVoiceXml(
   return out;
 }
 
+/** Longest run of notes drawn under one slur; a longer run is lyrics that stop, not a held syllable. */
+const MAX_MELISMA_NOTES = 8;
+
+/**
+ * Slurs over held syllables (melismas): a sung syllable followed by notes without one,
+ * up to the next syllable or rest, gets a slur from its note to the last held note.
+ * Only in voices with lyrics; a run that is only a tie needs no slur.
+ */
+export function melismaSlurs(sheet: Sheet): Map<string, 'start' | 'stop'> {
+  const slurs = new Map<string, 'start' | 'stop'>();
+  for (const staff of sheet.staves) {
+    for (const voice of [1, 2] as Voice[]) {
+      const roots = staff.measures.flatMap(measure => chordGroups(voiceNotes(measure, voice)).map(group => group[0]).filter(Boolean));
+      let start: Note | undefined;
+      let held: Note[] = [];
+      let onlyTies = true;
+      const close = () => {
+        if (start && held.length && !onlyTies && held.length < MAX_MELISMA_NOTES) {
+          slurs.set(start.id, 'start');
+          slurs.set(held[held.length - 1].id, 'stop');
+        }
+        start = undefined;
+        held = [];
+        onlyTies = true;
+      };
+      let previous: Note | undefined;
+      for (const root of roots) {
+        if (root.isRest) {
+          close();
+        } else if (noteLyrics(root).some(Boolean)) {
+          close();
+          start = root;
+        } else if (start) {
+          if (!previous?.tie) onlyTies = false;
+          held.push(root);
+        }
+        previous = root;
+      }
+      close();
+    }
+  }
+  return slurs;
+}
+
 function formatNoteXml(
   sheet: Sheet,
   note: Note,
@@ -258,6 +305,7 @@ function formatNoteXml(
     /** Lyric per verse (index 0 = verse 1). */
     lyrics?: Array<string | undefined>;
     previousLyrics: Array<string | undefined>;
+    slur?: 'start' | 'stop';
   },
 ): string[] {
   const lines: string[] = ['      <note>'];
@@ -290,6 +338,8 @@ function formatNoteXml(
   const notations: string[] = [];
   if (context.tieStop) notations.push('<tied type="stop"/>');
   if (context.tieStart) notations.push('<tied type="start"/>');
+  // Held-syllable slurs sit below the notes, by the lyrics.
+  if (context.slur) notations.push(`<slur type="${context.slur}" number="1" placement="below"/>`);
   if (context.tuplet === 'start' || context.tuplet === 'both') notations.push('<tuplet type="start" bracket="yes"/>');
   if (context.tuplet === 'stop' || context.tuplet === 'both') notations.push('<tuplet type="stop"/>');
   if (notations.length) lines.push(`        <notations>${notations.join('')}</notations>`);

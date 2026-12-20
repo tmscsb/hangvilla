@@ -5,6 +5,7 @@
  * through `importScore` / `sheetFromLink` and come out as a normalised score
  * (valid fields, legacy rows migrated, equal measure counts) or a readable error.
  */
+import { pageTextToSheet, parsePageText } from './score-text';
 import { BEAT_EPS, getMeasureCapacity, noteDurationBeats, pickupBeats, type Measure, type Sheet } from './music';
 import { voiceNotes } from './editor';
 import { parseMusicXml } from './musicxml';
@@ -32,7 +33,7 @@ export function withDetectedPickup(sheet: Sheet): Sheet {
   return first > BEAT_EPS && first < full - BEAT_EPS && secondFull ? { ...sheet, pickup: first } : sheet;
 }
 
-/** Import pasted or uploaded text: MusicXML, a saved score (JSON) or a share link. */
+/** Import pasted or uploaded text: MusicXML, a saved score (JSON), a share link or page text. */
 export function importScore(text: string): ImportResult {
   const trimmed = text.trim();
   if (!trimmed) return { ok: false, error: 'Nothing to import' };
@@ -47,7 +48,12 @@ export function importScore(text: string): ImportResult {
     }
     const linked = sheetFromLink(trimmed);
     if (linked) return { ok: true, sheet: linked };
-    return { ok: false, error: 'Paste MusicXML, a saved score or a share link' };
+    if (/^\s*[SATB]\s*:/im.test(trimmed)) {
+      const page = parsePageText(trimmed);
+      if (!page.ok) return { ok: false, error: `Page text: ${page.error}` };
+      if (page.page.systems.length) return { ok: true, sheet: normalizeImported(pageTextToSheet(page.page), page.page.title) };
+    }
+    return { ok: false, error: 'Paste a share link, a saved score, MusicXML or page text' };
   } catch (error) {
     return { ok: false, error: error instanceof Error && error.message ? error.message : 'Import failed' };
   }

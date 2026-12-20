@@ -59,7 +59,15 @@ its word ends with `-`, and `_` stands for a note that holds the syllable before
 lyrics S: Ma- gasz- tal- juk Is- te- nün- ket nagy buz- gón ez é- jen,
 ```
 
-Voices singing the same words still each need their line.
+Voices singing the same words still each need their line. Further verses go in
+`lyrics S 2: …`, `lyrics S 3: …`; `Úr‿s` puts two words on one note.
+
+A syllable is held over several notes where the print slurs or beams them under one
+syllable (often the first beamed pair of a bar, as in "Csen-" of *Csendes éj*): write `_`
+for each extra note, and the score draws the slur. A tie is part of the notes, not the
+lyrics: write `~` after the first note (`B3:q.~ B3:q`), and the tied note takes no
+syllable. The OMR reading already writes homr's ties as `~`, and lists its slurs among the
+bars to check.
 
 ## 4. Apply
 

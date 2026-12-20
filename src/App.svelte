@@ -14,6 +14,7 @@
   import LyricsBar from '$lib/components/LyricsBar.svelte';
   import ScoreSettings from '$lib/components/ScoreSettings.svelte';
   import ExportModal from '$lib/components/ExportModal.svelte';
+  import ImportModal from '$lib/components/ImportModal.svelte';
   import TraceImageOverlay from '$lib/components/TraceImageOverlay.svelte';
   import Menu from '@lucide/svelte/icons/menu';
   import Undo2 from '@lucide/svelte/icons/undo-2';
@@ -56,12 +57,14 @@
     if (moreOpen) { moreOpen = false; return true; }
     if (helpOpen) { helpOpen = false; return true; }
     if (exportOpen) { exportOpen = false; return true; }
+    if (app.importOpen) { app.importOpen = false; return true; }
     if (app.scoreSettingsOpen) { app.scoreSettingsOpen = false; return true; }
     if (app.sidebarOpen) { app.sidebarOpen = false; return true; }
     return false;
   }
 
   function onKeydown(event: KeyboardEvent): void {
+    if (app.importOpen) return; // the dialog handles its own keys
     if (helpOpen || exportOpen || app.scoreSettingsOpen || app.sidebarOpen) {
       if (event.key === 'Escape') { closeOverlays(); event.preventDefault(); }
       return;
@@ -195,6 +198,7 @@
 
 <ScoreSettings />
 <ExportModal open={exportOpen} onClose={() => { exportOpen = false; }} />
+<ImportModal open={app.importOpen} onClose={() => { app.importOpen = false; }} />
 
 <dialog
   bind:this={helpDialog}

@@ -9,7 +9,7 @@
  */
 import { getMeasureCapacity, type ChoirVoice } from './music';
 import type { BarBox } from './page-read';
-import type { PageText, PageTextVoiceLine } from './score-text';
+import { VOICE_LETTERS, type BarProblem, type PageText, type PageTextVoiceLine } from './score-text';
 
 interface Event {
   voice: number;
@@ -19,8 +19,10 @@ interface Event {
   type: string;
   dotted: boolean;
   rest: boolean;
-  /** Written pitches, lowest first. */
-  pitches: Array<{ step: string; alter: number; octave: number }>;
+  /** Written pitches, lowest first; `tie`: tied to the next note. */
+  pitches: Array<{ step: string; alter: number; octave: number; tie?: boolean }>;
+  /** A slur starts on this note (one syllable sung over several notes). */
+  slur?: boolean;
   x?: number;
   y?: number;
 }
@@ -70,17 +72,19 @@ function parseParts(xml: string): { parts: PartMeasure[][]; keySignature: number
         if (token.startsWith('<forward')) { time += duration; continue; }
         const chord = token.includes('<chord');
         const position = /imgpos:\s*([\d.]+),\s*([\d.]+)/.exec(token);
-        let pitch = token.includes('<pitch>')
-          ? { step: tag(token, 'step') ?? 'C', alter: Number(tag(token, 'alter') ?? 0), octave: Number(tag(token, 'octave') ?? 4) }
+        const tie = /<tied[^>]*type="start"/.test(token) || /<tie[^>]*type="start"/.test(token);
+        let pitch: Event['pitches'][number] | null = token.includes('<pitch>')
+          ? { step: tag(token, 'step') ?? 'C', alter: Number(tag(token, 'alter') ?? 0), octave: Number(tag(token, 'octave') ?? 4), ...(tie ? { tie } : {}) }
           : null;
         if (pitch && shift) {
           const at = pitch.octave * 7 + STEP_ORDER.indexOf(pitch.step) + shift;
           const step = STEP_ORDER[((at % 7) + 7) % 7];
-          pitch = { step, octave: Math.floor(at / 7), alter: token.includes('<accidental') ? pitch.alter : keyAlter(step, keySignature) };
+          pitch = { step, octave: Math.floor(at / 7), alter: token.includes('<accidental') ? pitch.alter : keyAlter(step, keySignature), ...(tie ? { tie } : {}) };
         }
         if (chord && events.length) {
           const previous = events[events.length - 1];
           if (pitch) previous.pitches.push(pitch);
+          if (/<slur[^>]*type="start"/.test(token)) previous.slur = true;
           continue;
         }
         const event: Event = {
@@ -91,6 +95,7 @@ function parseParts(xml: string): { parts: PartMeasure[][]; keySignature: number
           dotted: token.includes('<dot'),
           rest: token.includes('<rest'),
           pitches: pitch ? [pitch] : [],
+          ...(/<slur[^>]*type="start"/.test(token) ? { slur: true } : {}),
           ...(position ? { x: Number(position[1]), y: Number(position[2]) } : {}),
         };
         events.push(event);
@@ -136,6 +141,11 @@ function length(event: Pick<Event, 'type' | 'dotted'>): string {
   return `:${TYPE_LETTER[event.type] ?? 'q'}${event.dotted ? '.' : ''}`;
 }
 
+/** "~" when the note (one pitch, or any pitch of a chord) is tied to the next. */
+function tieMark(pitches: Array<{ tie?: boolean }>): string {
+  return pitches.some(pitch => pitch.tie) ? '~' : '';
+}
+
 /**
  * One voice of a staff that holds two (upper or lower): voice 1 gives the upper voice's
  * notes (top of a chord); the lower voice takes voice 2 where there is one and the
@@ -145,10 +155,12 @@ function voiceBar(measure: PartMeasure | undefined, which: 'upper' | 'lower' | '
   if (!measure) return '';
   const one = measure.events.filter(event => event.voice === 1);
   const two = measure.events.filter(event => event.voice !== 1);
-  const take = (event: Event, top: boolean) => event.rest || !event.pitches.length
-    ? `r${length(event)}`
-    : `${pitchText(top ? event.pitches[event.pitches.length - 1] : event.pitches[0], keySignature)}${length(event)}`;
-  if (which === 'only') return one.map(event => event.rest ? `r${length(event)}` : `${event.pitches.map(p => pitchText(p, keySignature)).join('+')}${length(event)}`).join(' ');
+  const take = (event: Event, top: boolean) => {
+    if (event.rest || !event.pitches.length) return `r${length(event)}`;
+    const pitch = top ? event.pitches[event.pitches.length - 1] : event.pitches[0];
+    return `${pitchText(pitch, keySignature)}${length(event)}${tieMark([pitch])}`;
+  };
+  if (which === 'only') return one.map(event => event.rest ? `r${length(event)}` : `${event.pitches.map(p => pitchText(p, keySignature)).join('+')}${length(event)}${tieMark(event.pitches)}`).join(' ');
   if (which === 'upper' || !two.length) return one.map(event => take(event, which === 'upper')).join(' ');
   // Lower voice: voice 2 where it sounds, voice 1's bottom notes in the gaps.
   const merged: Event[] = [...two];
@@ -162,6 +174,8 @@ function voiceBar(measure: PartMeasure | undefined, which: 'upper' | 'lower' | '
 export interface OmrReading {
   page: PageText;
   boxes: BarBox[];
+  /** Where the OMR program saw a slur: one syllable held over notes, "_" in the lyrics. */
+  slurs: BarProblem[];
 }
 
 /** Read OMR MusicXML (homr) into page text. `layout` as in Auto-detect. */
@@ -219,5 +233,19 @@ export function readOmrMusicXml(xml: string, options: { layout?: 'satb-2' | 'one
       });
     });
   });
-  return { page, boxes };
+  const slurs: BarProblem[] = [];
+  systems.forEach((indexes, systemIndex) => indexes.forEach((index, position) => parts.forEach((part, partIndex) => {
+    const sounding = (part[index]?.events ?? []).filter(event => !event.rest).sort((a, b) => a.at - b.at || a.voice - b.voice);
+    sounding.forEach((event, at) => {
+      if (!event.slur) return;
+      const staff = layout === 'satb-2' ? (partIndex === 0 ? 'upper staff (S/A)' : 'lower staff (T/B)') : VOICE_LETTERS[voices[partIndex]?.voice ?? 'soprano'];
+      slurs.push({
+        bar: page.pickup ? index : index + 1,
+        system: systemIndex + 1,
+        position: position + 1,
+        message: `slur from note ${at + 1} in the ${staff}: if it joins notes of one voice, that syllable is held ("_" in the lyrics)`,
+      });
+    });
+  })));
+  return { page, boxes, slurs };
 }

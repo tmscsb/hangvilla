@@ -77,6 +77,8 @@ export class AppState {
   /** Tap on the staff to place notes (MuseScore "note input" mode). */
   inputMode = $state(false);
   lyricEditing = $state(false);
+  /** The import dialog (pick a file or paste). */
+  importOpen = $state(false);
   /** Which verse the lyrics bar types into (1-based). */
   lyricVerse = $state(1);
   hoveredMidi = $state<number | null>(null);

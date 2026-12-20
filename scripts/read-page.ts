@@ -93,7 +93,7 @@ async function read(args: string[]): Promise<void> {
     if (run.exitCode === 0 && existsSync(xmlPath)) {
       const omr = readOmrMusicXml(await Bun.file(xmlPath).text(), { layout, title, height });
       if (args.includes('--key') && omr.page.keySignature !== key) console.log(`Note: homr read key ${omr.page.keySignature}, you gave ${key}; using homr's (correct "key:" in page.txt if needed).`);
-      reading = { page: omr.page, problems: [...checkPage(omr.page), ...compareReadings(omr.page, auto.page, 'Auto-detect')], boxes: omr.boxes.length ? omr.boxes : auto.boxes };
+      reading = { page: omr.page, problems: [...checkPage(omr.page), ...compareReadings(omr.page, auto.page, 'Auto-detect'), ...omr.slurs], boxes: omr.boxes.length ? omr.boxes : auto.boxes };
       reader = 'homr, checked by Auto-detect';
     } else {
       console.log(`homr failed, using Auto-detect alone: ${run.stderr.toString().trim().split('\n').pop()}`);

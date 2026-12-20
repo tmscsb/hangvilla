@@ -1,23 +1,17 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
-  import { importScore } from '$lib/interchange';
   import { getShareUrl } from '$lib/sheet-url';
   import type { Sheet } from '$lib/music';
   import Copy from '@lucide/svelte/icons/copy';
   import Download from '@lucide/svelte/icons/download';
-  import FileUp from '@lucide/svelte/icons/file-up';
   import Plus from '@lucide/svelte/icons/plus';
   import Share2 from '@lucide/svelte/icons/share-2';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Upload from '@lucide/svelte/icons/upload';
-  import X from '@lucide/svelte/icons/x';
 
   let newTitle = $state('');
   let editingId = $state<string | null>(null);
   let editTitle = $state('');
-  let showImport = $state(false);
-  let importText = $state('');
-  let importError = $state<string | null>(null);
   let copiedSheetId = $state<string | null>(null);
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -75,33 +69,6 @@
     }
   }
 
-  async function importSheetPayload(payload: string): Promise<void> {
-    const text = payload.trim();
-    if (!text) return;
-
-    importError = null;
-    const result = importScore(text);
-    if (!result.ok) {
-      importError = result.error;
-      return;
-    }
-    app.addImportedSheet(result.sheet);
-    importText = '';
-    showImport = false;
-  }
-
-  function handleFileImport(e: Event) {
-    const file = (e.target as HTMLInputElement).files?.[0];
-    if (!file) return;
-    const r = new FileReader();
-    r.onload = () => {
-      if (typeof r.result === 'string') {
-        void importSheetPayload(r.result);
-      }
-      (e.target as HTMLInputElement).value = '';
-    };
-    r.readAsText(file);
-  }
 
 
 </script>
@@ -199,42 +166,12 @@
       ><Plus size={15} strokeWidth={2} /></button>
     </div>
 
-    {#if showImport}
-      <textarea
-        class="sheet-import"
-        placeholder="Paste JSON or MusicXML"
-        bind:value={importText}
-      ></textarea>
-      <div class="import-actions">
-        <button
-          class="btn btn-small sheet-import-btn"
-          onclick={() => { void importSheetPayload(importText); }}
-        ><Upload size={13} strokeWidth={1.8} />Import</button>
-        <button
-          class="btn btn-icon btn-small"
-          onclick={() => { showImport = false; importText = ''; importError = null; }}
-          aria-label="Cancel import"
-        ><X size={13} strokeWidth={1.8} /></button>
-      </div>
-      {#if importError}
-        <p class="sheet-import-error">{importError}</p>
-      {/if}
-    {:else}
-      <div class="import-actions">
-        <button
-          class="btn btn-small btn-ghost sheet-import-toggle"
-          onclick={() => { showImport = true; importError = null; }}
-        ><Upload size={13} strokeWidth={1.8} />Import</button>
-        <label
-          class="btn btn-icon btn-small sheet-file"
-          title="Import file"
-          aria-label="Import file"
-        >
-          <FileUp size={13} strokeWidth={1.8} />
-          <input type="file" accept=".json,.xml,.musicxml,application/xml,text/xml" style="display: none;" onchange={handleFileImport}/>
-        </label>
-      </div>
-    {/if}
+    <div class="import-actions">
+      <button
+        class="btn btn-small btn-ghost sheet-import-toggle"
+        onclick={() => { app.importOpen = true; }}
+      ><Upload size={13} strokeWidth={1.8} />Import</button>
+    </div>
   </div>
 </aside>
 
@@ -419,8 +356,7 @@
   }
 
   .sheet-input,
-  .sheet-edit,
-  .sheet-import {
+  .sheet-edit {
     width: 100%;
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -444,43 +380,20 @@
     padding: 0 9px;
   }
 
-  .sheet-import {
-    display: block;
-    height: 72px;
-    margin-bottom: 7px;
-    padding: 8px;
-    resize: none;
-    font-family: "JetBrains Mono", ui-monospace, monospace;
-    font-size: 10px;
-  }
-
   .sheet-input:focus,
-  .sheet-edit:focus,
-  .sheet-import:focus {
+  .sheet-edit:focus {
     border-color: color-mix(in oklch, var(--accent) 70%, var(--line));
     box-shadow: 0 0 0 2px color-mix(in oklch, var(--accent) 14%, transparent);
   }
 
-  .sheet-create,
-  .sheet-import-btn {
+  .sheet-create {
     border-color: color-mix(in oklch, var(--accent) 76%, black);
     background: var(--accent);
     color: var(--key-white);
   }
 
-  .sheet-import-btn,
   .sheet-import-toggle {
     flex: 1;
-  }
-
-  .sheet-file input {
-    display: none;
-  }
-
-  .sheet-import-error {
-    margin: 8px 0 0;
-    color: var(--accent);
-    font-size: 12px;
   }
 
   @media (max-width: 699px) {

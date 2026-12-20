@@ -76,7 +76,7 @@ export interface BarProblem {
 export const PAGE_TEXT_HELP =
   'One line per voice per system ("S: …", "A: …", "T: …", "B: …"), bars separated by "|", same bar count in every line of a system. ' +
   'Notes as printed: letter, accidental only if printed (# b n), octave (C4 = middle C); the key signature applies. ' +
-  'Length :w :h :q :e :s, "." for dotted; a note without a length repeats the previous length. r = rest, C4+E4 = chord. ' +
+  'Length :w :h :q :e :s, "." for dotted; a note without a length repeats the previous length. r = rest, C4+E4 = chord, "~" ties to the next note (B3:q.~ B3:q; the tied note takes no syllable). ' +
   'Lyrics: "lyrics S: Ma- gasz- tal- juk" (syllables in note order, "-" when the word goes on, "_" for a note that holds the syllable before, e.g. under a slur). Verse 2 and on: "lyrics S 2: …". "Úr‿s" puts two words on one note.';
 
 // ─────────────────────────────────────────────────────────── format
@@ -214,22 +214,33 @@ function barNotes(text: string): Note[] {
       dotted: item.dotted,
       isRest: false,
       ...(index > 0 ? { chord: true } : {}),
+      ...(item.tie ? { tie: true } : {}),
     }));
   }
   return notes;
 }
 
+/** The notes of a voice that take a syllable: no rests, chord notes or notes a tie continues. */
+function syllableNotes(notes: Note[]): Note[] {
+  const out: Note[] = [];
+  let tied = false;
+  for (const note of notes) {
+    if (note.chord) continue;
+    if (note.isRest) { tied = false; continue; }
+    if (!tied) out.push(note);
+    tied = !!note.tie;
+  }
+  return out;
+}
+
 function layLyrics(measures: Measure[], text: string, verse: number): void {
   const syllables = text.split(/\s+/).filter(Boolean);
   let next = 0;
-  for (const measure of measures) {
-    for (const note of measure.notes) {
-      if (note.isRest || note.chord) continue;
-      if (next >= syllables.length) return;
-      const syllable = syllables[next++];
-      // "_": the syllable before goes on; "‿" joins two words on one note (shown as a space).
-      if (syllable !== '_') Object.assign(note, withVerseLyric(note, verse, syllable.replace(/‿/g, '\u00a0')));
-    }
+  for (const note of syllableNotes(measures.flatMap(measure => measure.notes))) {
+    if (next >= syllables.length) return;
+    const syllable = syllables[next++];
+    // "_": the syllable before goes on; "‿" joins two words on one note (shown as a space).
+    if (syllable !== '_') Object.assign(note, withVerseLyric(note, verse, syllable.replace(/‿/g, '\u00a0')));
   }
 }
 
@@ -279,8 +290,7 @@ export function checkPage(page: PageText): BarProblem[] {
   });
   for (const { voice, verse, text } of lyricLines(page)) {
     const syllables = text.split(/\s+/).filter(Boolean).length;
-    const notes = page.systems.flatMap(system => system.filter(line => line.voice === voice).flatMap(line => line.bars.flatMap(bar => barNotes(bar))))
-      .filter(note => !note.isRest && !note.chord).length;
+    const notes = syllableNotes(page.systems.flatMap(system => system.filter(line => line.voice === voice).flatMap(line => line.bars.flatMap(bar => barNotes(bar))))).length;
     if (syllables > notes) problems.push({ bar: number(0), system: 1, position: 1, voice, message: `${verse > 1 ? `verse ${verse}: ` : ''}${syllables} lyric syllables but only ${notes} notes` });
   }
   return problems;

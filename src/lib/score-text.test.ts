@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { checkPage, formatPageText, pageTextToSheet, parsePageText } from './score-text';
 import { compareReadings } from './page-read';
 import { readOmrMusicXml } from './omr-musicxml';
+import { buildScoreMusicXml, melismaSlurs } from './musicxml';
 
 const TEXT = `title: Test
 key: -1
@@ -114,7 +115,7 @@ lyrics S 3: _ Ó- ra
   });
 
   test('every verse reaches MusicXML and the share link', async () => {
-    const { buildScoreMusicXml } = await import('./musicxml');
+
     const { encodeSheet, decodeSheet } = await import('./sheet-url');
     const parsed = parsePageText(text);
     if (!parsed.ok) throw new Error(parsed.error);
@@ -124,5 +125,41 @@ lyrics S 3: _ Ó- ra
     expect(xml).toContain('<lyric number="3"><syllabic>end</syllabic><text>ra</text></lyric>');
     const back = decodeSheet(encodeSheet(sheet));
     expect(back?.staves[0].measures.flatMap(measure => measure.notes).map(note => note.verses)).toEqual([['Csen-'], ['des', 'Ó-'], ['éj', 'ra']]);
+  });
+});
+
+describe('ties and held syllables', () => {
+  const text = [
+    'title: Held', 'time: 3/4', '',
+    'system 1',
+    'S: B4:e. F4:s D4:e F4:e E4:e C4:e | B3:h~ B3:q',
+    'A: D4:q D4:q D4:q | D4:h. ',
+    '',
+    'lyrics S: Szent _ fi- ú a- lud- jál!',
+    'lyrics A: La la la la',
+  ].join('\n');
+
+  test('"~" ties a note, and the tied note takes no syllable', () => {
+    const parsed = parsePageText(text);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(checkPage(parsed.page)).toEqual([]);
+    const sheet = pageTextToSheet(parsed.page);
+    const [first, second] = sheet.staves[0].measures;
+    expect(first.notes.map(note => note.lyric ?? '')).toEqual(['Szent', '', 'fi-', 'ú', 'a-', 'lud-']);
+    expect(second.notes[0]).toMatchObject({ tie: true, lyric: 'jál!' });
+    expect(second.notes[1].lyric).toBeUndefined();
+  });
+
+  test('a held syllable gets a slur; a tie alone does not', () => {
+    const parsed = parsePageText(text);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const sheet = pageTextToSheet(parsed.page);
+    const slurs = melismaSlurs(sheet);
+    const [first, second] = sheet.staves[0].measures;
+    expect(slurs.get(first.notes[0].id)).toBe('start');
+    expect(slurs.get(first.notes[1].id)).toBe('stop');
+    expect(slurs.has(second.notes[0].id)).toBe(false);
+    const { xml } = buildScoreMusicXml(sheet);
+    expect(xml.match(/<slur type="start"/g)).toHaveLength(1);
   });
 });

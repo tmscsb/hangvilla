@@ -45,7 +45,7 @@ interface TextPitch {
 }
 
 export type TextItem =
-  | { kind: 'note'; pitches: TextPitch[]; duration: Duration; dotted: boolean }
+  | { kind: 'note'; pitches: TextPitch[]; duration: Duration; dotted: boolean; tie?: boolean }
   | { kind: 'rest'; duration: Duration; dotted: boolean }
   | { kind: 'bar' };
 
@@ -79,7 +79,9 @@ export function parseNoteText(text: string): { ok: true; items: TextItem[] } | {
       items.push({ kind: 'bar' });
       continue;
     }
-    const [body, length, ...extra] = token.split(/[:/]/);
+    // "~" at the end ties the note to the next one.
+    const tie = token.endsWith('~');
+    const [body, length, ...extra] = (tie ? token.slice(0, -1) : token).split(/[:/]/);
     if (extra.length) return { ok: false, error: `"${token}": use one ":" before the length, e.g. C4:q` };
     if (length !== undefined) {
       const match = LENGTH.exec(length);
@@ -104,7 +106,7 @@ export function parseNoteText(text: string): { ok: true; items: TextItem[] } | {
         octave: Number(match[3]),
       });
     }
-    items.push({ kind: 'note', pitches, duration, dotted });
+    items.push(tie ? { kind: 'note', pitches, duration, dotted, tie } : { kind: 'note', pitches, duration, dotted });
   }
   return { ok: true, items };
 }
