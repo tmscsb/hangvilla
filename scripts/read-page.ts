@@ -10,13 +10,16 @@
  *       score.json   the score, ready for Hangvilla's Import
  *       link.txt     a hangvilla.pages.dev link that opens the score
  *
+ *   bun scripts/read-page.ts crop DIR N [M …]
+ *     A picture of any bar (bar-N.png), e.g. one that sounds wrong but was not listed.
+ *
  *   bun scripts/read-page.ts apply DIR/page.txt
  *     After correcting page.txt (and adding "lyrics S: …" lines): re-checks every bar and
  *     rewrites score.json and link.txt next to it.
  *
  * Needs ImageMagick (`magick`) to open the picture. See docs/reading-a-page.md.
  */
-import { mkdirSync, existsSync } from 'node:fs';
+import { mkdirSync, existsSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { detectPage } from '../src/lib/page-detect';
 import { compareReadings, readDetection, type BarBox } from '../src/lib/page-read';
@@ -77,11 +80,16 @@ async function read(args: string[]): Promise<void> {
 
   const homr = args.includes('--no-homr') ? null : homrPath(arg(args, 'homr'));
   if (homr) {
-    console.log('Reading with homr (about half a minute)…');
     const picture = join(out, 'page.png');
-    Bun.spawnSync(['magick', photo, '-auto-orient', picture]);
-    const run = Bun.spawnSync([homr, picture], { cwd: out });
+    if (!existsSync(join(out, 'page.musicxml'))) {
+      console.log('Reading with homr (about half a minute)…');
+      Bun.spawnSync(['magick', photo, '-auto-orient', picture]);
+    }
     const xmlPath = join(out, 'page.musicxml');
+    // Same photo read before into this folder: reuse homr's reading (it takes half a minute).
+    const fresh = existsSync(xmlPath) && statSync(xmlPath).mtimeMs > statSync(photo).mtimeMs && !args.includes('--fresh');
+    const run = fresh ? { exitCode: 0, stderr: Buffer.from('') } : Bun.spawnSync([homr, picture], { cwd: out });
+    if (fresh) console.log('Reusing homr\'s earlier reading (--fresh to read again).');
     if (run.exitCode === 0 && existsSync(xmlPath)) {
       const omr = readOmrMusicXml(await Bun.file(xmlPath).text(), { layout, title, height });
       if (args.includes('--key') && omr.page.keySignature !== key) console.log(`Note: homr read key ${omr.page.keySignature}, you gave ${key}; using homr's (correct "key:" in page.txt if needed).`);
@@ -94,6 +102,7 @@ async function read(args: string[]): Promise<void> {
   await Bun.write(join(out, 'page.txt'), formatPageText(reading.page, reading.problems));
   await writeOutputs(out, formatPageText(reading.page));
 
+  await Bun.write(join(out, 'boxes.json'), JSON.stringify({ photo: resolve(photo), boxes: reading.boxes, heads: detection.heads.map(head => ({ x: Math.round(head.x), y: Math.round(head.y) })) }));
   // A picture of each bar to check, lighting flattened, detected heads boxed.
   const flat = flattenLighting(gray, width, height);
   const bars = [...new Set(reading.problems.map(problem => problem.bar))];
@@ -152,6 +161,23 @@ async function apply(args: string[]): Promise<void> {
   console.log(problems.length ? `${problems.length} thing(s) still to check. score.json and link.txt written anyway.` : 'Every bar adds up. score.json and link.txt written.');
 }
 
+async function crop(args: string[]): Promise<void> {
+  const [dir, ...bars] = args;
+  const file = join(dir ?? '', 'boxes.json');
+  if (!dir || !bars.length || !existsSync(file)) fail('Usage: bun scripts/read-page.ts crop DIR N [M …]   (DIR from an earlier read)');
+  const saved = await Bun.file(file).json() as { photo: string; boxes: BarBox[]; heads: Array<{ x: number; y: number }> };
+  const { gray, width, height } = await loadGray(saved.photo);
+  const flat = flattenLighting(gray, width, height);
+  for (const bar of bars.map(Number)) {
+    const box = saved.boxes.find(candidate => candidate.bar === bar);
+    if (!box) { console.log(`No bar ${bar} on this page.`); continue; }
+    const path = join(dir, `bar-${bar}.png`);
+    await Bun.write(path, cropPng(flat, width, box, saved.heads.filter(head => head.x >= box.left && head.x <= box.right && head.y >= box.top && head.y <= box.bottom)));
+    console.log(path);
+  }
+}
+
 const [command, ...rest] = process.argv.slice(2);
 if (command === 'apply') await apply(rest);
+else if (command === 'crop') await crop(rest);
 else await read(process.argv.slice(2));

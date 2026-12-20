@@ -252,6 +252,9 @@ export function checkPage(page: PageText): BarProblem[] {
         const notes = barNotes(line.bars[position] ?? '');
         const beats = notes.filter(note => !note.chord).reduce((sum, note) => sum + noteDurationBeats(note), 0);
         const at = { bar: number(index), system: systemIndex + 1, position: position + 1, voice: line.voice };
+        const closing = systemIndex === page.systems.length - 1 && position === count - 1 && index > 0 && beats < expected
+          && system.every(other => Math.abs(barNotes(other.bars[position] ?? '').filter(note => !note.chord).reduce((sum, note) => sum + noteDurationBeats(note), 0) - beats) < BEAT_EPS);
+        if (closing) continue; // A short final bar in every voice: the end completing a pickup.
         if (Math.abs(beats - expected) > BEAT_EPS) {
           const hint = index === 0 && !page.pickup && beats < full ? ' (a pickup bar? add "pickup: ' + beats + '")' : '';
           problems.push({ ...at, message: `${fmt(beats)} beats, the bar needs ${fmt(expected)}${hint}` });

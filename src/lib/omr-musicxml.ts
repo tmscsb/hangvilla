@@ -47,8 +47,17 @@ function parseParts(xml: string): { parts: PartMeasure[][]; keySignature: number
   let divisions = 1;
   for (const part of xml.split(/<part\s/).slice(1)) {
     const measures: PartMeasure[] = [];
+    // Hymns print the clef only at the start: a different clef later is the OMR program's
+    // guess for a system without one. Keep the first and move those notes onto it.
+    let firstClef: number | undefined;
+    let shift = 0;
     for (const measureXml of part.split(/<measure\b/).slice(1)) {
       divisions = Number(tag(measureXml, 'divisions') ?? divisions);
+      const clef = clefBottom(measureXml);
+      if (clef !== undefined) {
+        firstClef ??= clef;
+        shift = firstClef - clef;
+      }
       const events: Event[] = [];
       let time = 0;
       let lastStart = 0;
@@ -59,9 +68,14 @@ function parseParts(xml: string): { parts: PartMeasure[][]; keySignature: number
         if (token.startsWith('<forward')) { time += duration; continue; }
         const chord = token.includes('<chord');
         const position = /imgpos:\s*([\d.]+),\s*([\d.]+)/.exec(token);
-        const pitch = token.includes('<pitch>')
+        let pitch = token.includes('<pitch>')
           ? { step: tag(token, 'step') ?? 'C', alter: Number(tag(token, 'alter') ?? 0), octave: Number(tag(token, 'octave') ?? 4) }
           : null;
+        if (pitch && shift) {
+          const at = pitch.octave * 7 + STEP_ORDER.indexOf(pitch.step) + shift;
+          const step = STEP_ORDER[((at % 7) + 7) % 7];
+          pitch = { step, octave: Math.floor(at / 7), alter: token.includes('<accidental') ? pitch.alter : keyAlter(step, keySignature) };
+        }
         if (chord && events.length) {
           const previous = events[events.length - 1];
           if (pitch) previous.pitches.push(pitch);
@@ -88,6 +102,16 @@ function parseParts(xml: string): { parts: PartMeasure[][]; keySignature: number
     parts.push(measures);
   }
   return { parts, keySignature, timeSignature, title };
+}
+
+/** The diatonic step (octave·7 + C=0…B=6) of a measure's clef's bottom line, if it sets one. */
+function clefBottom(measureXml: string): number | undefined {
+  const clef = /<clef[^>]*>([\s\S]*?)<\/clef>/.exec(measureXml)?.[1];
+  if (!clef) return undefined;
+  const sign = tag(clef, 'sign');
+  const line = Number(tag(clef, 'line') ?? 2);
+  const base = sign === 'F' ? 3 * 7 + 3 : sign === 'C' ? 4 * 7 : 4 * 7 + 4;
+  return base - 2 * (line - 1) + 7 * Number(tag(clef, 'clef-octave-change') ?? 0);
 }
 
 function midiOf(pitch: { step: string; alter: number; octave: number }): number {

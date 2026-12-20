@@ -260,7 +260,9 @@ export function readDrawnMeasures(display: ScoreDisplay, svg: SVGSVGElement, ori
   const drawn: DrawnMeasure[] = [];
   for (let measureIndex = 0; measureIndex < list.length; measureIndex++) {
     const row = list[measureIndex] ?? [];
-    const domMeasures = byNumber.get(String(measureIndex + 1)) ?? [];
+    // The drawn bar's own number: a pickup bar is bar 0, so the index is not number − 1.
+    const number = row.find(gm => gm?.MeasureNumber !== undefined)?.MeasureNumber ?? measureIndex + 1;
+    const domMeasures = byNumber.get(String(number)) ?? [];
     for (let staffIndex = 0; staffIndex < row.length; staffIndex++) {
       const gm = row[staffIndex];
       const pos = gm?.PositionAndShape?.AbsolutePosition;
