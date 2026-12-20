@@ -1,4 +1,4 @@
-import type { TraceProject } from '$lib/trace-project';
+import { normalizeTraceProject, type TraceProject } from '$lib/trace-project';
 
 const DATABASE_NAME = 'hangvilla-trace';
 const DATABASE_VERSION = 1;
@@ -48,7 +48,7 @@ export async function loadTraceProject(sheetId: string): Promise<TraceProject | 
     const transaction = database.transaction(PROJECT_STORE, 'readonly');
     const value = await requestResult(transaction.objectStore(PROJECT_STORE).get(sheetId));
     await transactionDone(transaction);
-    return value as TraceProject | null;
+    return value ? normalizeTraceProject(value) : null;
   } finally {
     database.close();
   }
@@ -105,6 +105,28 @@ export async function deleteTraceProject(sheetId: string): Promise<void> {
     const previous = await requestResult(projects.get(sheetId)) as TraceProject | undefined;
     for (const page of previous?.pages ?? []) assets.delete(page.assetId);
     projects.delete(sheetId);
+    await transactionDone(transaction);
+  } finally {
+    database.close();
+  }
+}
+
+/**
+ * Swap one page image (e.g. after rotating it) and save the project in a
+ * single transaction. The old asset is deleted.
+ */
+export async function replaceTraceAsset(
+  project: TraceProject,
+  oldAssetId: string,
+  asset: { id: string; blob: Blob },
+): Promise<void> {
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction([PROJECT_STORE, ASSET_STORE], 'readwrite');
+    const assetStore = transaction.objectStore(ASSET_STORE);
+    if (oldAssetId !== asset.id) assetStore.delete(oldAssetId);
+    assetStore.put(asset satisfies StoredAsset);
+    transaction.objectStore(PROJECT_STORE).put({ ...project, updatedAt: Date.now() });
     await transactionDone(transaction);
   } finally {
     database.close();

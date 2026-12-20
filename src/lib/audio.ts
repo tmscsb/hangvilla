@@ -59,17 +59,14 @@ export function stopAllMidi(): void {
   sampler?.releaseAll();
 }
 
-export async function playSequence(
-  notes: Array<{ midi: number; durationSec: number; delay: number }>,
-  onNote?: (idx: number) => void
-): Promise<void> {
-  await initSampler();
-  await Tone.start();
+let click: Tone.Synth | null = null;
 
-  for (let i = 0; i < notes.length; i++) {
-    const { midi, durationSec, delay } = notes[i];
-    await new Promise<void>((resolve) => setTimeout(resolve, delay * 1000));
-    onNote?.(i);
-    sampler!.triggerAttackRelease(midiToNote(midi), durationSec);
-  }
+/** A short metronome click on the audio clock. */
+export function playClickAt(timeSec: number, accent: boolean): void {
+  click ??= new Tone.Synth({
+    oscillator: { type: 'triangle' },
+    envelope: { attack: 0.001, decay: 0.05, sustain: 0, release: 0.02 },
+    volume: -10,
+  }).toDestination();
+  click.triggerAttackRelease(accent ? 'C6' : 'G5', 0.03, timeSec, accent ? 0.9 : 0.55);
 }

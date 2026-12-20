@@ -1,7 +1,8 @@
 export type NoteName = 'C' | 'D' | 'E' | 'F' | 'G' | 'A' | 'B';
 export type Accidental = '#' | 'b' | 'n' | '';
 export type Duration = '1' | '2' | '4' | '8' | '16';
-export type Clef = 'treble' | 'bass';
+/** `treble8` is the octave-transposing G clef used for tenor parts (sounds an octave lower). */
+export type Clef = 'treble' | 'treble8' | 'bass';
 export type ChoirVoice = 'soprano' | 'alto' | 'tenor' | 'bass';
 
 export interface Note {
@@ -14,6 +15,12 @@ export interface Note {
   isRest: boolean;
   chord?: boolean;
   voice?: 1 | 2;
+  /** Tied to the following note of the same pitch in the same voice. */
+  tie?: boolean;
+  /** Part of a triplet (three in the time of two). */
+  triplet?: boolean;
+  /** Lyric syllable; a trailing '-' joins it to the next syllable. Stored on the chord root. */
+  lyric?: string;
 }
 
 export interface Measure {
@@ -27,12 +34,11 @@ export interface Staff {
   id: string;
   clef: Clef;
   measures: Measure[];
+  /** Optional custom label; defaults to the choir voice name. */
+  name?: string;
   choirVoice?: ChoirVoice;
   /** Choir role carried by the second notation voice after two staves are merged. */
   voice2ChoirVoice?: ChoirVoice;
-  groupId?: string;
-  splitAt?: number;
-  splitClef?: Clef;
   voice2Clef?: Clef;
 }
 
@@ -61,7 +67,27 @@ export function inferredChoirVoice(staffIndex: number): ChoirVoice | undefined {
 }
 
 export function choirVoiceClef(voice: ChoirVoice): Clef {
-  return voice === 'bass' ? 'bass' : 'treble';
+  if (voice === 'bass') return 'bass';
+  if (voice === 'tenor') return 'treble8';
+  return 'treble';
+}
+
+export const CLEF_LABELS: Record<Clef, string> = {
+  treble: 'Treble',
+  treble8: 'Treble 8vb (tenor)',
+  bass: 'Bass',
+};
+
+export function staffLabel(staff: Pick<Staff, 'name' | 'choirVoice'>, index: number): string {
+  if (staff.name?.trim()) return staff.name.trim();
+  if (staff.choirVoice) return CHOIR_VOICE_LABELS[staff.choirVoice];
+  return `Staff ${index + 1}`;
+}
+
+export function staffShortLabel(staff: Pick<Staff, 'name' | 'choirVoice'>, index: number): string {
+  if (staff.name?.trim()) return staff.name.trim().slice(0, 3);
+  if (staff.choirVoice) return CHOIR_VOICE_LABELS[staff.choirVoice][0];
+  return String(index + 1);
 }
 
 const NOTE_ORDER: NoteName[] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
@@ -175,14 +201,21 @@ export function midiToFreq(midi: number): number {
 export function noteToStaffStep(name: NoteName, octave: number, clef: Clef): number {
   const idx = NOTE_ORDER.indexOf(name);
   const diatonic = octave * 7 + idx;
-  // treble: E4 = 4*7+2 = 30 = step 0 (bottom line)
-  // bass:   G2 = 2*7+4 = 18 = step 0 (bottom line)
-  const ref = clef === 'treble' ? 30 : 18;
-  return diatonic - ref;
+  return diatonic - clefBottomLineDiatonic(clef);
+}
+
+/**
+ * Diatonic index (octave * 7 + letter) of the pitch on the bottom staff line.
+ * treble: E4 = 30, treble 8vb: E3 = 23, bass: G2 = 18.
+ */
+function clefBottomLineDiatonic(clef: Clef): number {
+  if (clef === 'bass') return 18;
+  if (clef === 'treble8') return 23;
+  return 30;
 }
 
 export function staffStepToNote(step: number, clef: Clef): { name: NoteName; octave: number } {
-  const ref = clef === 'treble' ? 30 : 18;
+  const ref = clefBottomLineDiatonic(clef);
   const diatonic = ref + step;
   const octave = Math.floor(diatonic / 7);
   const index = ((diatonic % 7) + 7) % 7;
@@ -194,15 +227,16 @@ export function durationToBeats(duration: Duration, dotted: boolean): number {
   return dotted ? beats[duration] * 1.5 : beats[duration];
 }
 
-export function noteDurationBeats(note: Pick<Note, 'duration' | 'dotted'>): number {
-  return durationToBeats(note.duration, note.dotted);
+export function noteDurationBeats(note: Pick<Note, 'duration' | 'dotted'> & { triplet?: boolean }): number {
+  const beats = durationToBeats(note.duration, note.dotted);
+  return note.triplet ? (beats * 2) / 3 : beats;
 }
 
 export function getMeasureCapacity(ts: [number, number]): number {
   return (ts[0] / ts[1]) * 4;
 }
 
-export function measureUsedBeats(notes: Array<Pick<Note, 'duration' | 'dotted'> & { chord?: boolean }>): number {
+export function measureUsedBeats(notes: Array<Pick<Note, 'duration' | 'dotted'> & { chord?: boolean; triplet?: boolean }>): number {
   return notes.reduce((sum, note) => {
     if (note.chord) return sum;
     return sum + noteDurationBeats(note);
@@ -367,6 +401,7 @@ export function createEmptyStaff(clef: Clef = 'treble', choirVoice?: ChoirVoice)
 }
 
 export function createNewSheet(title = 'Untitled'): Sheet {
+  // A new choir score: Soprano, Alto, Tenor (treble 8vb) and Bass, played together.
   return {
     id: genId(),
     title,
@@ -434,4 +469,36 @@ export function buildKeyboard(startOctave = 2, endOctave = 7): PianoKey[] {
 
 export function noteLabelFull(n: Note): string {
   return `${n.noteName}${n.accidental}${n.octave}`;
+}
+
+export function accidentalSymbol(accidental: Accidental): string {
+  return accidental === '#' ? '♯' : accidental === 'b' ? '♭' : accidental === 'n' ? '♮' : '';
+}
+
+export function notePitchLabel(note: Pick<Note, 'noteName' | 'accidental' | 'octave'>): string {
+  return `${note.noteName}${accidentalSymbol(note.accidental)}${note.octave}`;
+}
+
+/** Midi pitch of the closest octave of a letter name to a reference pitch (MuseScore letter entry). */
+export function nearestPitchForLetter(
+  name: NoteName,
+  referenceMidi: number,
+  keySignature: number,
+): { name: NoteName; accidental: Accidental; octave: number; midi: number } {
+  let best: { name: NoteName; accidental: Accidental; octave: number; midi: number } | null = null;
+  const baseOctave = Math.floor(referenceMidi / 12) - 1;
+  for (let octave = baseOctave - 1; octave <= baseOctave + 1; octave++) {
+    const midi = noteToMidiInKey(name, '', octave, keySignature);
+    if (midi < 12 || midi > 115) continue;
+    if (!best || Math.abs(midi - referenceMidi) < Math.abs(best.midi - referenceMidi)) {
+      best = { name, accidental: '', octave, midi };
+    }
+  }
+  return best ?? { name, accidental: '', octave: 4, midi: noteToMidiInKey(name, '', 4, keySignature) };
+}
+
+export function clefDefaultMidi(clef: Clef): number {
+  if (clef === 'bass') return 50; // D3, middle of the bass staff
+  if (clef === 'treble8') return 59; // B3
+  return 71; // B4
 }

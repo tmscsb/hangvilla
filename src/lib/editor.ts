@@ -1,0 +1,635 @@
+/**
+ * Pure score-editing operations.
+ *
+ * The score is a set of simultaneous staves that always have the same number of
+ * measures, so bar N of every staff lines up. Every edit is either local to one
+ * measure or pushes overflowing notes forward until a measure with free space
+ * absorbs them. Notes never move backwards across a barline, so one voice can
+ * never drift out of alignment with the others.
+ */
+import {
+  BEAT_EPS,
+  createEmptyMeasure,
+  genId,
+  getMeasureCapacity,
+  midiToNoteInKey,
+  noteDurationBeats,
+  noteToMidiInKey,
+  normalizeChordFlags,
+  type Accidental,
+  type Measure,
+  type Note,
+  type NoteName,
+  type Sheet,
+  type Staff,
+} from '$lib/music';
+
+export type Voice = 1 | 2;
+
+export interface NoteLocation {
+  staffIndex: number;
+  measureIndex: number;
+  staff: Staff;
+  measure: Measure;
+  note: Note;
+  voice: Voice;
+}
+
+export interface Pitch {
+  name: NoteName;
+  accidental: Accidental;
+  octave: number;
+}
+
+export type GroupTemplate = Pick<Note, 'duration' | 'dotted' | 'isRest'> & {
+  triplet?: boolean;
+  pitches: Pitch[];
+  tie?: boolean;
+};
+
+export function noteVoice(note: Pick<Note, 'voice'>): Voice {
+  return note.voice === 2 ? 2 : 1;
+}
+
+export function voiceNotes(measure: Measure | undefined, voice: Voice): Note[] {
+  return (measure?.notes ?? []).filter(note => noteVoice(note) === voice);
+}
+
+/** Split one voice's notes into chord groups (root followed by its chord members). */
+export function chordGroups(notes: Note[]): Note[][] {
+  const groups: Note[][] = [];
+  for (const note of notes) {
+    if (note.chord && groups.length) groups[groups.length - 1].push(note);
+    else groups.push([note]);
+  }
+  return groups;
+}
+
+export function groupBeats(group: Note[]): number {
+  return group[0] ? noteDurationBeats(group[0]) : 0;
+}
+
+export function voiceBeats(measure: Measure | undefined, voice: Voice): number {
+  return chordGroups(voiceNotes(measure, voice)).reduce((sum, group) => sum + groupBeats(group), 0);
+}
+
+/** Rebuild a measure with new notes for one voice, keeping the other voice untouched. */
+export function withVoiceNotes(measure: Measure, voice: Voice, notes: Note[]): Measure {
+  const voiceTagged = notes.map(note => voice === 2 ? { ...note, voice: 2 as const } : { ...note, voice: undefined });
+  const v1 = voice === 1 ? voiceTagged : voiceNotes(measure, 1);
+  const v2 = voice === 2 ? voiceTagged : voiceNotes(measure, 2);
+  return { ...measure, notes: normalizeChordFlags([...v1, ...v2]) };
+}
+
+export function sheetCapacity(sheet: Pick<Sheet, 'timeSignature'>): number {
+  return getMeasureCapacity(sheet.timeSignature);
+}
+
+export function measureCount(sheet: Sheet): number {
+  return Math.max(1, ...sheet.staves.map(staff => staff.measures.length));
+}
+
+/** Pad every staff with empty measures so all staves have the same length. */
+export function equalizeMeasureCounts(sheet: Sheet, minimum = 1): Sheet {
+  const count = Math.max(minimum, measureCount(sheet));
+  let changed = false;
+  const staves = sheet.staves.map(staff => {
+    if (staff.measures.length >= count) return staff;
+    changed = true;
+    const measures = [...staff.measures];
+    while (measures.length < count) measures.push(createEmptyMeasure());
+    return { ...staff, measures };
+  });
+  return changed ? { ...sheet, staves } : sheet;
+}
+
+export function insertMeasure(sheet: Sheet, index: number): Sheet {
+  const at = Math.max(0, Math.min(measureCount(sheet), index));
+  return equalizeMeasureCounts({
+    ...sheet,
+    staves: sheet.staves.map(staff => {
+      const measures = [...staff.measures];
+      measures.splice(Math.min(at, measures.length), 0, createEmptyMeasure());
+      return { ...staff, measures };
+    }),
+  });
+}
+
+export function deleteMeasure(sheet: Sheet, index: number): Sheet {
+  if (measureCount(sheet) <= 1) {
+    return {
+      ...sheet,
+      staves: sheet.staves.map(staff => ({ ...staff, measures: [{ ...(staff.measures[0] ?? createEmptyMeasure()), notes: [] }] })),
+    };
+  }
+  return equalizeMeasureCounts({
+    ...sheet,
+    staves: sheet.staves.map(staff => ({
+      ...staff,
+      measures: staff.measures.filter((_, measureIndex) => measureIndex !== index),
+    })),
+  });
+}
+
+export function clearMeasure(sheet: Sheet, staffId: string, index: number): Sheet {
+  return mapStaff(sheet, staffId, staff => ({
+    ...staff,
+    measures: staff.measures.map((measure, measureIndex) => measureIndex === index ? { ...measure, notes: [] } : measure),
+  }));
+}
+
+export function locateNote(sheet: Sheet, noteId: string | null | undefined): NoteLocation | null {
+  if (!noteId) return null;
+  for (let staffIndex = 0; staffIndex < sheet.staves.length; staffIndex++) {
+    const staff = sheet.staves[staffIndex];
+    for (let measureIndex = 0; measureIndex < staff.measures.length; measureIndex++) {
+      const measure = staff.measures[measureIndex];
+      const note = measure.notes.find(candidate => candidate.id === noteId);
+      if (note) return { staffIndex, measureIndex, staff, measure, note, voice: noteVoice(note) };
+    }
+  }
+  return null;
+}
+
+/** The chord group (root first) that contains a note. */
+export function groupOf(measure: Measure, noteId: string): Note[] {
+  const note = measure.notes.find(candidate => candidate.id === noteId);
+  if (!note) return [];
+  return chordGroups(voiceNotes(measure, noteVoice(note))).find(group => group.some(member => member.id === noteId)) ?? [];
+}
+
+function mapStaff(sheet: Sheet, staffId: string, fn: (staff: Staff) => Staff): Sheet {
+  return { ...sheet, staves: sheet.staves.map(staff => staff.id === staffId ? fn(staff) : staff) };
+}
+
+/**
+ * Push overflowing notes of one voice forward, starting at `startIndex`.
+ * Notes are never pulled backwards; the cascade stops at the first measure that
+ * has room. Returns null if a single chord group is longer than a measure.
+ */
+export function pushReflow(measures: Measure[], startIndex: number, voice: Voice, capacity: number): Measure[] | null {
+  const next = [...measures];
+  let carry: Note[][] = [];
+  for (let index = startIndex; index < next.length || carry.length; index++) {
+    if (index >= next.length) next.push(createEmptyMeasure());
+    const groups = [...carry, ...chordGroups(voiceNotes(next[index], voice))];
+    if (groups.some(group => groupBeats(group) > capacity + BEAT_EPS)) return null;
+    const keep: Note[][] = [];
+    const overflow: Note[][] = [];
+    let used = 0;
+    for (const group of groups) {
+      const beats = groupBeats(group);
+      if (!overflow.length && used + beats <= capacity + BEAT_EPS) {
+        keep.push(group);
+        used += beats;
+      } else {
+        overflow.push(group);
+      }
+    }
+    const changed = carry.length > 0 || overflow.length > 0;
+    if (changed) next[index] = withVoiceNotes(next[index], voice, keep.flat());
+    carry = overflow;
+    if (!carry.length && index >= startIndex) break;
+  }
+  return next;
+}
+
+function buildGroup(template: GroupTemplate, voice: Voice): Note[] {
+  const pitches = template.isRest || template.pitches.length === 0
+    ? [{ name: 'B' as NoteName, accidental: '' as Accidental, octave: 4 }]
+    : template.pitches;
+  return (template.isRest ? pitches.slice(0, 1) : pitches).map((pitch, index) => ({
+    id: genId(),
+    noteName: pitch.name,
+    accidental: template.isRest ? '' : pitch.accidental,
+    octave: pitch.octave,
+    duration: template.duration,
+    dotted: template.dotted,
+    isRest: template.isRest,
+    ...(template.triplet ? { triplet: true } : {}),
+    ...(template.tie && !template.isRest ? { tie: true } : {}),
+    ...(index > 0 ? { chord: true } : {}),
+    ...(voice === 2 ? { voice: 2 as const } : {}),
+  }));
+}
+
+export interface InsertResult {
+  sheet: Sheet;
+  measureIndex: number;
+  noteIds: string[];
+}
+
+/**
+ * Insert a chord group for a staff voice.
+ * - `beforeNoteId`: insert in front of that note's chord group.
+ * - otherwise: append after the last note of `measureIndex`; if that measure is
+ *   full the group goes to the start of the next measure (created when needed).
+ */
+export function insertGroup(
+  sheet: Sheet,
+  options: { staffId: string; voice: Voice; measureIndex: number; beforeNoteId?: string | null; template: GroupTemplate },
+): InsertResult | null {
+  const capacity = sheetCapacity(sheet);
+  const group = buildGroup(options.template, options.voice);
+  if (groupBeats(group) > capacity + BEAT_EPS) return null;
+
+  let base = equalizeMeasureCounts(sheet);
+  const staff = base.staves.find(candidate => candidate.id === options.staffId);
+  if (!staff) return null;
+
+  let targetIndex = Math.max(0, Math.min(options.measureIndex, staff.measures.length));
+  let insertAt: number | undefined;
+
+  const beforeLocation = options.beforeNoteId ? locateNote(base, options.beforeNoteId) : null;
+  if (beforeLocation && beforeLocation.staff.id === staff.id && beforeLocation.voice === options.voice) {
+    targetIndex = beforeLocation.measureIndex;
+    const notes = voiceNotes(beforeLocation.measure, options.voice);
+    const groups = chordGroups(notes);
+    const groupIndex = groups.findIndex(candidate => candidate.some(note => note.id === beforeLocation.note.id));
+    insertAt = groups.slice(0, Math.max(0, groupIndex)).reduce((sum, candidate) => sum + candidate.length, 0);
+  } else {
+    if (targetIndex >= staff.measures.length) {
+      base = equalizeMeasureCounts(base, targetIndex + 1);
+    } else {
+      const free = capacity - voiceBeats(staff.measures[targetIndex], options.voice);
+      if (free + BEAT_EPS < groupBeats(group)) {
+        targetIndex += 1;
+        base = equalizeMeasureCounts(base, targetIndex + 1);
+        insertAt = 0;
+      }
+    }
+  }
+  insertAt ??= voiceNotes(base.staves.find(candidate => candidate.id === staff.id)!.measures[targetIndex], options.voice).length;
+
+  const currentStaff = base.staves.find(candidate => candidate.id === staff.id)!;
+  const measures = [...currentStaff.measures];
+  const notes = voiceNotes(measures[targetIndex], options.voice);
+  notes.splice(insertAt, 0, ...group);
+  measures[targetIndex] = withVoiceNotes(measures[targetIndex], options.voice, notes);
+  const reflowed = pushReflow(measures, targetIndex, options.voice, capacity);
+  if (!reflowed) return null;
+
+  const nextSheet = equalizeMeasureCounts(mapStaff(base, staff.id, value => ({ ...value, measures: reflowed })));
+  const location = locateNote(nextSheet, group[0].id);
+  return {
+    sheet: nextSheet,
+    measureIndex: location?.measureIndex ?? targetIndex,
+    noteIds: group.map(note => note.id),
+  };
+}
+
+/** Remove a note. Later notes of the same measure move up; other measures never move. */
+export function removeNote(sheet: Sheet, noteId: string): Sheet {
+  const location = locateNote(sheet, noteId);
+  if (!location) return sheet;
+  return mapStaff(sheet, location.staff.id, staff => ({
+    ...staff,
+    measures: staff.measures.map((measure, index) => {
+      if (index !== location.measureIndex) return measure;
+      const remaining = voiceNotes(measure, location.voice).filter(note => note.id !== noteId);
+      const removedRoot = !location.note.chord;
+      // When a chord root goes, its first member inherits the lyric.
+      if (removedRoot && location.note.lyric) {
+        const groups = chordGroups(voiceNotes(measure, location.voice));
+        const group = groups.find(candidate => candidate[0]?.id === noteId);
+        const heir = group?.[1];
+        if (heir) {
+          const heirIndex = remaining.findIndex(note => note.id === heir.id);
+          if (heirIndex >= 0) remaining[heirIndex] = { ...remaining[heirIndex], chord: undefined, lyric: location.note.lyric };
+        }
+      }
+      return withVoiceNotes(measure, location.voice, remaining);
+    }),
+  }));
+}
+
+/** Remove a whole chord group (used for Backspace at the input cursor). */
+export function removeGroup(sheet: Sheet, noteId: string): Sheet {
+  const location = locateNote(sheet, noteId);
+  if (!location) return sheet;
+  const ids = new Set(groupOf(location.measure, noteId).map(note => note.id));
+  return mapStaff(sheet, location.staff.id, staff => ({
+    ...staff,
+    measures: staff.measures.map((measure, index) => index === location.measureIndex
+      ? withVoiceNotes(measure, location.voice, voiceNotes(measure, location.voice).filter(note => !ids.has(note.id)))
+      : measure),
+  }));
+}
+
+export type RhythmPatch = Partial<Pick<Note, 'duration' | 'dotted' | 'triplet'>>;
+
+/**
+ * Change duration/dot/triplet of a note's whole chord group. Longer values push
+ * following notes forward (never backwards). Returns null if it can't fit.
+ */
+export function setGroupRhythm(sheet: Sheet, noteId: string, patch: RhythmPatch): Sheet | null {
+  const location = locateNote(sheet, noteId);
+  if (!location) return null;
+  const capacity = sheetCapacity(sheet);
+  const ids = new Set(groupOf(location.measure, noteId).map(note => note.id));
+  const measures = location.staff.measures.map((measure, index) => {
+    if (index !== location.measureIndex) return measure;
+    const notes = voiceNotes(measure, location.voice).map(note => {
+      if (!ids.has(note.id)) return note;
+      const next = { ...note, ...patch };
+      if (!next.triplet) delete next.triplet;
+      return next;
+    });
+    return withVoiceNotes(measure, location.voice, notes);
+  });
+  const reflowed = pushReflow(measures, location.measureIndex, location.voice, capacity);
+  if (!reflowed) return null;
+  return equalizeMeasureCounts(mapStaff(sheet, location.staff.id, staff => ({ ...staff, measures: reflowed })));
+}
+
+/** Patch non-rhythmic properties of notes (pitch, tie, lyric…). */
+export function patchNotes(sheet: Sheet, noteIds: Iterable<string>, patch: (note: Note) => Note): Sheet {
+  const ids = new Set(noteIds);
+  if (!ids.size) return sheet;
+  return {
+    ...sheet,
+    staves: sheet.staves.map(staff => ({
+      ...staff,
+      measures: staff.measures.map(measure => measure.notes.some(note => ids.has(note.id))
+        ? { ...measure, notes: normalizeChordFlags(measure.notes.map(note => ids.has(note.id) ? patch(note) : note)) }
+        : measure),
+    })),
+  };
+}
+
+export function setPitch(sheet: Sheet, noteId: string, pitch: Pitch): Sheet {
+  return patchNotes(sheet, [noteId], note => note.isRest ? note : {
+    ...note,
+    noteName: pitch.name,
+    accidental: pitch.accidental,
+    octave: pitch.octave,
+  });
+}
+
+/** Turn a note (and its chord) into a rest of the same length, or a rest into a pitched note. */
+export function setGroupRest(sheet: Sheet, noteId: string, rest: boolean, pitch?: Pitch): Sheet {
+  const location = locateNote(sheet, noteId);
+  if (!location) return sheet;
+  const group = groupOf(location.measure, noteId);
+  const root = group[0];
+  if (!root) return sheet;
+  const ids = new Set(group.map(note => note.id));
+  return mapStaff(sheet, location.staff.id, staff => ({
+    ...staff,
+    measures: staff.measures.map((measure, index) => {
+      if (index !== location.measureIndex) return measure;
+      const notes: Note[] = [];
+      for (const note of voiceNotes(measure, location.voice)) {
+        if (!ids.has(note.id)) {
+          notes.push(note);
+          continue;
+        }
+        if (note.id !== root.id) continue;
+        const next: Note = {
+          ...root,
+          isRest: rest,
+          chord: undefined,
+          tie: undefined,
+          lyric: rest ? undefined : root.lyric,
+          accidental: rest ? '' : (pitch?.accidental ?? root.accidental),
+          noteName: pitch?.name ?? root.noteName,
+          octave: pitch?.octave ?? root.octave,
+        };
+        notes.push(next);
+      }
+      return withVoiceNotes(measure, location.voice, notes);
+    }),
+  }));
+}
+
+/** Add a chord tone to the group that contains `noteId`. Returns the new note id. */
+export function addChordTone(sheet: Sheet, noteId: string, pitch: Pitch): { sheet: Sheet; noteId: string } | null {
+  const location = locateNote(sheet, noteId);
+  if (!location) return null;
+  const group = groupOf(location.measure, noteId);
+  const root = group[0];
+  if (!root || root.isRest) return null;
+  const midi = noteToMidiInKey(pitch.name, pitch.accidental, pitch.octave, sheet.keySignature);
+  if (group.some(note => noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature) === midi)) {
+    return null;
+  }
+  const chordNote: Note = {
+    id: genId(),
+    noteName: pitch.name,
+    accidental: pitch.accidental,
+    octave: pitch.octave,
+    duration: root.duration,
+    dotted: root.dotted,
+    isRest: false,
+    chord: true,
+    ...(root.triplet ? { triplet: true } : {}),
+    ...(location.voice === 2 ? { voice: 2 as const } : {}),
+  };
+  const lastId = group[group.length - 1].id;
+  const next = mapStaff(sheet, location.staff.id, staff => ({
+    ...staff,
+    measures: staff.measures.map((measure, index) => {
+      if (index !== location.measureIndex) return measure;
+      const notes = voiceNotes(measure, location.voice);
+      const at = notes.findIndex(note => note.id === lastId);
+      notes.splice(at + 1, 0, chordNote);
+      return withVoiceNotes(measure, location.voice, notes);
+    }),
+  }));
+  return { sheet: next, noteId: chordNote.id };
+}
+
+export function transposePitch(pitch: Pitch, semitones: number, keySignature: number): Pitch {
+  const midi = noteToMidiInKey(pitch.name, pitch.accidental, pitch.octave, keySignature) + semitones;
+  const clamped = Math.max(12, Math.min(115, midi));
+  const next = midiToNoteInKey(clamped, keySignature);
+  return { name: next.name, accidental: next.accidental, octave: next.octave };
+}
+
+export function transposeSheet(sheet: Sheet, semitones: number): Sheet {
+  if (!semitones) return sheet;
+  return {
+    ...sheet,
+    staves: sheet.staves.map(staff => ({
+      ...staff,
+      measures: staff.measures.map(measure => ({
+        ...measure,
+        notes: measure.notes.map(note => {
+          if (note.isRest) return note;
+          const pitch = transposePitch({ name: note.noteName, accidental: note.accidental, octave: note.octave }, semitones, sheet.keySignature);
+          return { ...note, noteName: pitch.name, accidental: pitch.accidental, octave: pitch.octave };
+        }),
+      })),
+    })),
+  };
+}
+
+/** Ordered chord-group roots of a staff voice, across measures. */
+export function voiceTimeline(staff: Staff, voice: Voice): Array<{ measureIndex: number; group: Note[] }> {
+  const timeline: Array<{ measureIndex: number; group: Note[] }> = [];
+  staff.measures.forEach((measure, measureIndex) => {
+    for (const group of chordGroups(voiceNotes(measure, voice))) timeline.push({ measureIndex, group });
+  });
+  return timeline;
+}
+
+/** The root id of the next/previous chord group in the same staff voice. */
+export function neighborGroup(sheet: Sheet, noteId: string, direction: 1 | -1): { noteId: string; measureIndex: number } | null {
+  const location = locateNote(sheet, noteId);
+  if (!location) return null;
+  const timeline = voiceTimeline(location.staff, location.voice);
+  const index = timeline.findIndex(entry => entry.group.some(note => note.id === noteId));
+  const target = timeline[index + direction];
+  return target ? { noteId: target.group[0].id, measureIndex: target.measureIndex } : null;
+}
+
+/** The last chord group at or before a measure in a staff voice (the input cursor's "previous note"). */
+export function lastGroupBefore(staff: Staff, voice: Voice, measureIndex: number): Note[] | null {
+  for (let index = Math.min(measureIndex, staff.measures.length - 1); index >= 0; index--) {
+    const groups = chordGroups(voiceNotes(staff.measures[index], voice));
+    if (groups.length) return groups[groups.length - 1];
+  }
+  return null;
+}
+
+export function midiOf(note: Pick<Note, 'noteName' | 'accidental' | 'octave'>, keySignature: number): number {
+  return noteToMidiInKey(note.noteName, note.accidental, note.octave, keySignature);
+}
+
+/** Notes that a tie from `note` lands on: same pitch in the next chord group of the voice. */
+export function tieTargets(sheet: Sheet, noteId: string): Note[] {
+  const location = locateNote(sheet, noteId);
+  if (!location || location.note.isRest || !location.note.tie) return [];
+  const timeline = voiceTimeline(location.staff, location.voice);
+  const index = timeline.findIndex(entry => entry.group.some(note => note.id === noteId));
+  const next = timeline[index + 1];
+  if (!next) return [];
+  const midi = midiOf(location.note, sheet.keySignature);
+  return next.group.filter(note => !note.isRest && midiOf(note, sheet.keySignature) === midi);
+}
+
+/** Lyric display text without the hyphen marker. */
+export function lyricText(lyric: string | undefined): string {
+  return (lyric ?? '').replace(/-+$/, '').trim();
+}
+
+export function lyricContinues(lyric: string | undefined): boolean {
+  return /-$/.test(lyric ?? '');
+}
+
+/** Apply a lyric to a chord group root (empty string clears it). */
+export function setLyric(sheet: Sheet, noteId: string, lyric: string): Sheet {
+  const location = locateNote(sheet, noteId);
+  if (!location) return sheet;
+  const root = groupOf(location.measure, noteId)[0];
+  if (!root || root.isRest) return sheet;
+  const value = lyric.trim();
+  return patchNotes(sheet, [root.id], note => {
+    const next = { ...note };
+    if (value) next.lyric = value;
+    else delete next.lyric;
+    return next;
+  });
+}
+
+export function setTie(sheet: Sheet, noteId: string, tie: boolean): Sheet {
+  const location = locateNote(sheet, noteId);
+  if (!location) return sheet;
+  const ids = groupOf(location.measure, noteId).filter(note => !note.isRest).map(note => note.id);
+  return patchNotes(sheet, ids, note => {
+    const next = { ...note };
+    if (tie) next.tie = true;
+    else delete next.tie;
+    return next;
+  });
+}
+
+/** Copy of a measure's content with fresh ids. */
+export function cloneMeasureContent(measure: Measure): Measure {
+  return { ...measure, id: genId(), notes: measure.notes.map(note => ({ ...note, id: genId() })) };
+}
+
+/** Paste measure contents (one per measure) into a staff starting at measureIndex, overwriting. */
+export function pasteMeasures(sheet: Sheet, staffId: string, measureIndex: number, content: Measure[]): Sheet {
+  if (!content.length) return sheet;
+  const padded = equalizeMeasureCounts(sheet, measureIndex + content.length);
+  return mapStaff(padded, staffId, staff => ({
+    ...staff,
+    measures: staff.measures.map((measure, index) => {
+      const source = content[index - measureIndex];
+      if (!source) return measure;
+      return { ...measure, notes: normalizeChordFlags(source.notes.map(note => ({ ...note, id: genId() }))), repeatStart: source.repeatStart, repeatEnd: source.repeatEnd };
+    }),
+  }));
+}
+
+/**
+ * Merge two adjacent staves into one staff with two notation voices.
+ * Measures stay index-aligned, so nothing shifts in time.
+ */
+export function mergeStavesAsVoices(sheet: Sheet, upperId: string, lowerId: string): Sheet {
+  const upperIndex = sheet.staves.findIndex(staff => staff.id === upperId);
+  const lowerIndex = sheet.staves.findIndex(staff => staff.id === lowerId);
+  if (upperIndex < 0 || lowerIndex < 0 || upperIndex === lowerIndex) return sheet;
+  const equal = equalizeMeasureCounts(sheet);
+  const upper = equal.staves[upperIndex];
+  const lower = equal.staves[lowerIndex];
+  if (voiceNotes(upper.measures[0], 2).length || upper.measures.some(m => voiceNotes(m, 2).length) || lower.measures.some(m => voiceNotes(m, 2).length)) {
+    return sheet;
+  }
+  const merged: Staff = {
+    ...upper,
+    voice2Clef: lower.clef,
+    voice2ChoirVoice: lower.choirVoice,
+    measures: upper.measures.map((measure, index) => withVoiceNotes(
+      { ...measure, repeatStart: measure.repeatStart ?? lower.measures[index]?.repeatStart, repeatEnd: measure.repeatEnd ?? lower.measures[index]?.repeatEnd },
+      2,
+      voiceNotes(lower.measures[index], 1),
+    )),
+  };
+  return {
+    ...equal,
+    staves: equal.staves
+      .map((staff, index) => index === upperIndex ? merged : staff)
+      .filter((_, index) => index !== lowerIndex),
+  };
+}
+
+export function splitStaffVoices(sheet: Sheet, staffId: string): { sheet: Sheet; newStaffId: string } | null {
+  const index = sheet.staves.findIndex(staff => staff.id === staffId);
+  const staff = sheet.staves[index];
+  if (!staff) return null;
+  const hasVoice2 = !!staff.voice2Clef || staff.measures.some(measure => voiceNotes(measure, 2).length);
+  if (!hasVoice2) return null;
+  const upper: Staff = {
+    ...staff,
+    voice2Clef: undefined,
+    voice2ChoirVoice: undefined,
+    measures: staff.measures.map(measure => ({ ...measure, notes: normalizeChordFlags(voiceNotes(measure, 1)) })),
+  };
+  const lower: Staff = {
+    id: genId(),
+    clef: staff.voice2Clef ?? 'bass',
+    choirVoice: staff.voice2ChoirVoice,
+    measures: staff.measures.map(measure => ({
+      id: genId(),
+      notes: normalizeChordFlags(voiceNotes(measure, 2).map(note => ({ ...note, voice: undefined }))),
+      repeatStart: measure.repeatStart,
+      repeatEnd: measure.repeatEnd,
+    })),
+  };
+  const staves = [...sheet.staves];
+  staves.splice(index, 1, upper, lower);
+  return { sheet: { ...sheet, staves }, newStaffId: lower.id };
+}
+
+/** Trailing measures that are empty in every staff (they can be trimmed for export/playback). */
+export function contentMeasureCount(sheet: Sheet): number {
+  let last = 0;
+  for (const staff of sheet.staves) {
+    staff.measures.forEach((measure, index) => {
+      if (measure.notes.length || measure.repeatEnd || measure.repeatStart) last = Math.max(last, index + 1);
+    });
+  }
+  return last;
+}

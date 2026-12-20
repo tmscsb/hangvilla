@@ -4,6 +4,7 @@ import {
   createNewSheet,
   genId,
   inferredChoirVoice,
+  choirVoiceClef,
   type Accidental,
   type ChoirVoice,
   type Clef,
@@ -17,7 +18,7 @@ import {
 
 export const WORKSPACE_STORAGE_KEY = 'hangvilla-workspace-v2';
 export const LEGACY_WORKSPACE_STORAGE_KEY = 'hangvilla-v1';
-export const WORKSPACE_VERSION = 2 as const;
+export const WORKSPACE_VERSION = 3 as const;
 
 export interface StoredWorkspace {
   version: typeof WORKSPACE_VERSION;
@@ -35,7 +36,7 @@ export interface WorkspaceStorage {
 const NOTE_NAMES = new Set<NoteName>(['C', 'D', 'E', 'F', 'G', 'A', 'B']);
 const ACCIDENTALS = new Set<Accidental>(['', '#', 'b', 'n']);
 const DURATIONS = new Set<Duration>(['1', '2', '4', '8', '16']);
-const CLEFS = new Set<Clef>(['treble', 'bass']);
+const CLEFS = new Set<Clef>(['treble', 'treble8', 'bass']);
 const CHOIR_VOICES = new Set<ChoirVoice>(['soprano', 'alto', 'tenor', 'bass']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -65,7 +66,12 @@ function normalizeNote(value: unknown): Note | null {
     dotted: value.dotted === true,
     isRest: value.isRest === true,
     chord: value.chord === true || undefined,
-    voice: value.voice === 2 ? 2 : value.voice === 1 ? 1 : undefined,
+    voice: value.voice === 2 ? 2 : undefined,
+    ...(value.tie === true && value.isRest !== true ? { tie: true } : {}),
+    ...(value.triplet === true ? { triplet: true } : {}),
+    ...(typeof value.lyric === 'string' && value.lyric.trim() && value.isRest !== true
+      ? { lyric: value.lyric.trim().slice(0, 40) }
+      : {}),
   };
 }
 
@@ -98,17 +104,62 @@ function normalizeStaff(value: unknown, staffIndex: number): Staff {
     ? value.voice2ChoirVoice as ChoirVoice
     : undefined;
 
-  return {
+  const staff: Staff = {
     id: normalizedId(value.id),
-    clef: CLEFS.has(value.clef as Clef) ? value.clef as Clef : choirVoice === 'bass' ? 'bass' : 'treble',
+    clef: CLEFS.has(value.clef as Clef) ? value.clef as Clef : choirVoice ? choirVoiceClef(choirVoice) : 'treble',
     measures,
     choirVoice,
-    voice2ChoirVoice,
-    groupId: typeof value.groupId === 'string' && value.groupId ? value.groupId : undefined,
-    splitAt: typeof value.splitAt === 'number' && value.splitAt >= 0 ? Math.trunc(value.splitAt) : undefined,
-    splitClef: CLEFS.has(value.splitClef as Clef) ? value.splitClef as Clef : undefined,
-    voice2Clef: CLEFS.has(value.voice2Clef as Clef) ? value.voice2Clef as Clef : undefined,
   };
+  if (typeof value.name === 'string' && value.name.trim()) staff.name = value.name.trim().slice(0, 40);
+  if (voice2ChoirVoice) staff.voice2ChoirVoice = voice2ChoirVoice;
+  if (CLEFS.has(value.voice2Clef as Clef)) staff.voice2Clef = value.voice2Clef as Clef;
+  return staff;
+}
+
+/**
+ * Older versions rendered every staff as its own row and played unlinked rows one
+ * after another. Rows that were linked into identical repeated blocks (e.g. a
+ * piano grand staff written as several systems) are joined into continuous
+ * staves; everything else becomes simultaneous parts.
+ */
+function migrateLegacyRows(rawStaves: unknown[], staves: Staff[]): Staff[] {
+  const groupIds = rawStaves.map(raw => isRecord(raw) && typeof raw.groupId === 'string' && raw.groupId ? raw.groupId : null);
+  if (!groupIds.some(Boolean)) return staves;
+
+  const blocks: Staff[][] = [];
+  staves.forEach((staff, index) => {
+    const groupId = groupIds[index];
+    const previous = blocks[blocks.length - 1];
+    if (groupId && index > 0 && groupIds[index - 1] === groupId && previous) previous.push(staff);
+    else blocks.push([staff]);
+  });
+
+  const size = blocks[0]?.length ?? 0;
+  const clefPattern = (block: Staff[]) => block.map(staff => staff.clef).join(',');
+  const sequential = blocks.length > 1
+    && size > 1
+    && blocks.every(block => block.length === size && clefPattern(block) === clefPattern(blocks[0]));
+  if (!sequential) return staves;
+
+  return blocks[0].map((staff, row) => {
+    const measures: Measure[] = [];
+    for (const block of blocks) {
+      const length = Math.max(...block.map(candidate => candidate.measures.length));
+      const source = block[row].measures;
+      for (let index = 0; index < length; index++) measures.push(source[index] ?? createEmptyMeasure());
+    }
+    return { ...staff, measures };
+  });
+}
+
+function equalizeStaves(staves: Staff[]): Staff[] {
+  const count = Math.max(1, ...staves.map(staff => staff.measures.length));
+  return staves.map(staff => {
+    if (staff.measures.length >= count) return staff;
+    const measures = [...staff.measures];
+    while (measures.length < count) measures.push(createEmptyMeasure());
+    return { ...staff, measures };
+  });
 }
 
 export function normalizeSheet(value: unknown, fallbackTitle = 'Untitled'): Sheet {
@@ -118,8 +169,9 @@ export function normalizeSheet(value: unknown, fallbackTitle = 'Untitled'): Shee
   const numerator = Math.max(1, Math.min(32, Math.trunc(finiteNumber(rawSignature[0], 4))));
   const denominatorValue = Math.trunc(finiteNumber(rawSignature[1], 4));
   const denominator = [1, 2, 4, 8, 16].includes(denominatorValue) ? denominatorValue : 4;
-  const staves = Array.isArray(value.staves) && value.staves.length
-    ? value.staves.map(normalizeStaff)
+  const rawStaves = Array.isArray(value.staves) ? value.staves : [];
+  const staves = rawStaves.length
+    ? equalizeStaves(migrateLegacyRows(rawStaves, rawStaves.map(normalizeStaff)))
     : createNewSheet(fallbackTitle).staves;
 
   return {

@@ -1,0 +1,260 @@
+<script lang="ts">
+  import { app, type OthersLevel } from '$lib/state.svelte';
+  import { startPlayback, stopPlayback } from '$lib/playback';
+  import { CHOIR_VOICE_LABELS, staffShortLabel, staffLabel, type ChoirVoice } from '$lib/music';
+  import Play from '@lucide/svelte/icons/play';
+  import Square from '@lucide/svelte/icons/square';
+  import SkipBack from '@lucide/svelte/icons/skip-back';
+  import Repeat from '@lucide/svelte/icons/repeat';
+  import Timer from '@lucide/svelte/icons/timer';
+
+  interface Props {
+    compact?: boolean;
+  }
+
+  let { compact = false }: Props = $props();
+
+  type Chip = { key: string; label: string; title: string; active: boolean; select: () => void };
+
+  const chips = $derived.by<Chip[]>(() => {
+    const focus = app.playbackFocus;
+    const result: Chip[] = [];
+    const seen = new Set<ChoirVoice>();
+    app.currentSheet.staves.forEach((staff, index) => {
+      const roles: Array<ChoirVoice | undefined> = [staff.choirVoice];
+      if (staff.voice2ChoirVoice) roles.push(staff.voice2ChoirVoice);
+      for (const role of roles) {
+        if (role && !seen.has(role)) {
+          seen.add(role);
+          result.push({
+            key: role,
+            label: compact ? CHOIR_VOICE_LABELS[role].slice(0, 1) : CHOIR_VOICE_LABELS[role],
+            title: `Practise ${CHOIR_VOICE_LABELS[role]}`,
+            active: focus === role,
+            select: () => app.focusChoirVoice(focus === role ? 'all' : role),
+          });
+        } else if (!role) {
+          result.push({
+            key: staff.id,
+            label: staffShortLabel(staff, index),
+            title: `Practise ${staffLabel(staff, index)}`,
+            active: typeof focus === 'object' && focus.staffId === staff.id,
+            select: () => app.focusStaff(staff.id),
+          });
+        }
+      }
+    });
+    return result;
+  });
+
+  const LEVELS: Array<{ value: OthersLevel; label: string }> = [
+    { value: 'mute', label: 'Mute' },
+    { value: 'soft', label: 'Soft' },
+    { value: 'full', label: 'Full' },
+  ];
+
+  function play(): void {
+    if (app.isPlaying) stopPlayback();
+    else void startPlayback(app.cursorMeasureIndex);
+  }
+
+  function playFromStart(): void {
+    if (app.isPlaying) stopPlayback();
+    void startPlayback(0);
+  }
+
+  const tempoPercent = $derived(Math.round(app.tempoFactor * 100));
+  const bpm = $derived(Math.round(app.currentSheet.tempo * app.tempoFactor));
+</script>
+
+<div class="bar" class:compact role="toolbar" aria-label="Playback and practice">
+  <button class="play" class:playing={app.isPlaying} onclick={play} title={app.isPlaying ? 'Stop (Space)' : `Play from measure ${app.cursorMeasureIndex + 1} (Space)`}>
+    {#if app.isPlaying}<Square size={15} fill="currentColor" />{:else}<Play size={16} fill="currentColor" />{/if}
+    {#if !compact}<span>{app.isPlaying ? 'Stop' : `Play${app.cursorMeasureIndex > 0 ? ` from m.${app.cursorMeasureIndex + 1}` : ''}`}</span>{/if}
+  </button>
+  <button class="icon" onclick={playFromStart} title="Play from the beginning" aria-label="Play from the beginning"><SkipBack size={16} /></button>
+
+  <div class="sep"></div>
+
+  <div class="chips" role="group" aria-label="Part to practise">
+    <button class="chip" class:on={app.playbackFocus === 'all'} onclick={() => app.focusChoirVoice('all')} title="Everyone at full volume">All</button>
+    {#each chips as chip (chip.key)}
+      <button class="chip" class:on={chip.active} onclick={chip.select} title={chip.title}>{chip.label}</button>
+    {/each}
+  </div>
+
+  {#if app.playbackFocus !== 'all'}
+    <div class="chips others" role="group" aria-label="Other parts">
+      <span class="muted-label">others</span>
+      {#each LEVELS as level (level.value)}
+        <button class="chip small" class:on={app.othersLevel === level.value} onclick={() => app.setOthersLevel(level.value)}>{level.label}</button>
+      {/each}
+    </div>
+  {/if}
+
+  <div class="sep"></div>
+
+  <label class="tempo" title="Practice speed">
+    <span class="muted-label">{tempoPercent}%</span>
+    <input
+      type="range"
+      min="0.4"
+      max="1.5"
+      step="0.05"
+      value={app.tempoFactor}
+      oninput={(event) => { app.tempoFactor = Number((event.currentTarget as HTMLInputElement).value); }}
+      aria-label="Practice speed"
+    />
+    {#if !compact}<span class="bpm">{bpm} bpm</span>{/if}
+  </label>
+
+  <button class="icon" class:on={app.loopPlayback} onclick={() => { app.loopPlayback = !app.loopPlayback; }} title="Loop" aria-label="Loop" aria-pressed={app.loopPlayback}><Repeat size={16} /></button>
+  <button class="icon" class:on={app.metronome} onclick={() => { app.metronome = !app.metronome; }} title="Metronome click" aria-label="Metronome" aria-pressed={app.metronome}><Timer size={16} /></button>
+</div>
+
+<style>
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 6px 12px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .bar > * {
+    flex: none;
+  }
+
+  .play {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--accent);
+    color: white;
+    font: 600 13px Inter, sans-serif;
+    cursor: pointer;
+    box-shadow: 0 3px 10px color-mix(in oklch, var(--accent) 28%, transparent);
+  }
+
+  .compact .play {
+    width: 38px;
+    height: 38px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .play.playing {
+    background: var(--ink);
+  }
+
+  .icon {
+    display: grid;
+    width: 34px;
+    height: 34px;
+    place-items: center;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .icon:hover {
+    background: var(--surface-2);
+  }
+
+  .icon.on {
+    border-color: color-mix(in oklch, var(--accent) 40%, var(--line));
+    background: color-mix(in oklch, var(--accent) 10%, var(--surface));
+    color: var(--accent);
+  }
+
+  .sep {
+    width: 1px;
+    height: 22px;
+    background: var(--line);
+  }
+
+  .chips {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .chip {
+    min-width: 32px;
+    height: 30px;
+    padding: 0 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--ink-2);
+    font: 600 12px Inter, sans-serif;
+    cursor: pointer;
+  }
+
+  .chip.small {
+    min-width: 0;
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .chip.on {
+    border-color: var(--ink);
+    background: var(--ink);
+    color: white;
+  }
+
+  .muted-label,
+  .bpm {
+    color: var(--ink-3);
+    font: 600 11px 'JetBrains Mono', monospace;
+  }
+
+  .muted-label {
+    min-width: 34px;
+    text-align: right;
+  }
+
+  .others .muted-label {
+    min-width: 0;
+    margin-right: 2px;
+  }
+
+  .tempo {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .tempo input {
+    width: 96px;
+    accent-color: var(--accent);
+  }
+
+  .compact .tempo input {
+    width: 76px;
+  }
+
+  @media (pointer: coarse) {
+    .chip {
+      height: 34px;
+    }
+
+    .icon {
+      width: 38px;
+      height: 38px;
+    }
+  }
+</style>

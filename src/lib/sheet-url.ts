@@ -1,8 +1,8 @@
-import type { Sheet, Staff, Note, Measure, Clef, Duration } from './music';
-import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, durationToBeats } from './music';
+import type { Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice } from './music';
+import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats } from './music';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
-const VERSION = 5;
+const VERSION = 6;
 
 // 12 bits per note:
 //   bit11    : isRest
@@ -58,13 +58,6 @@ function unpackNotes(buf: Uint8Array, count: number, keySignature: number): Note
   return notes;
 }
 
-function packChordFlags(notes: Note[]): Uint8Array {
-  const buf = new Uint8Array(Math.ceil(notes.length / 8));
-  for (let i = 0; i < notes.length; i++) {
-    if (notes[i].chord) buf[i >> 3] |= 1 << (i & 7);
-  }
-  return buf;
-}
 
 function applyChordFlags(notes: Note[], flags: Uint8Array): Note[] {
   return notes.map((note, i) => {
@@ -88,23 +81,7 @@ function fromBase64Url(s: string): Uint8Array {
   return Uint8Array.from(bin, c => c.charCodeAt(0));
 }
 
-function varSize(n: number): number {
-  let size = 1;
-  while (n >= 0x80) {
-    n >>>= 7;
-    size++;
-  }
-  return size;
-}
 
-function writeVar(buf: Uint8Array, p: number, n: number): number {
-  while (n >= 0x80) {
-    buf[p++] = (n & 0x7f) | 0x80;
-    n >>>= 7;
-  }
-  buf[p++] = n;
-  return p;
-}
 
 function readVar(buf: Uint8Array, p: number): [number, number] {
   let n = 0;
@@ -122,67 +99,149 @@ function encodeMeasureFlags(measure: Measure): number {
   return (measure.repeatStart ? 1 : 0) | (measure.repeatEnd ? 2 : 0);
 }
 
-// v3 binary layout:
-//   byte version, var title byte len, title, ts num, ts den, key+7, var tempo, var staff count
-//   per staff: byte clef/group, var measure count, per measure: byte flags, var note count, packed 12-bit notes
+const CLEF_CODES: Clef[] = ['treble', 'bass', 'treble8'];
+const VOICE_CODES: Array<ChoirVoice | undefined> = [undefined, 'soprano', 'alto', 'tenor', 'bass'];
+
+class ByteWriter {
+  private bytes: number[] = [];
+  byte(value: number): void { this.bytes.push(value & 0xff); }
+  varint(value: number): void {
+    let n = Math.max(0, Math.trunc(value));
+    while (n >= 0x80) {
+      this.bytes.push((n & 0x7f) | 0x80);
+      n >>>= 7;
+    }
+    this.bytes.push(n);
+  }
+  text(value: string): void {
+    const encoded = new TextEncoder().encode(value);
+    this.varint(encoded.length);
+    for (const b of encoded) this.bytes.push(b);
+  }
+  raw(values: Uint8Array): void { for (const b of values) this.bytes.push(b); }
+  result(): Uint8Array { return Uint8Array.from(this.bytes); }
+}
+
+class ByteReader {
+  constructor(private buf: Uint8Array, public p = 0) {}
+  byte(): number {
+    if (this.p >= this.buf.length) throw new Error('Truncated share link');
+    return this.buf[this.p++];
+  }
+  varint(): number {
+    const [value, next] = readVar(this.buf, this.p);
+    this.p = next;
+    return value;
+  }
+  text(): string {
+    const length = this.varint();
+    const value = new TextDecoder().decode(this.buf.slice(this.p, this.p + length));
+    this.p += length;
+    return value;
+  }
+  slice(length: number): Uint8Array {
+    const value = this.buf.slice(this.p, this.p + length);
+    this.p += length;
+    return value;
+  }
+}
+
+// v6 layout: version, title, time signature, key, tempo, staves
+//   staff: clef/choir byte, voice-2 byte, name, measures
+//   measure: flags, note count, packed 12-bit notes, one flag byte per note, lyrics
 export function encodeSheet(sheet: Sheet): string {
-  const titleBytes = new TextEncoder().encode(sheet.title);
-  const groupIds = [...new Set(
-    sheet.staves.map(s => s.groupId).filter((g): g is string => !!g)
-  )];
-  const noteChunks = sheet.staves.map(st => st.measures.map(m => packNotes(m.notes, sheet.keySignature)));
-  const chordChunks = sheet.staves.map(st => st.measures.map(m => packChordFlags(m.notes)));
-
-  const totalSize =
-    4 + titleBytes.length +
-    varSize(titleBytes.length) +
-    varSize(sheet.tempo) +
-    varSize(sheet.staves.length) +
-    sheet.staves.reduce((staffTotal, st, si) => {
-      return staffTotal + 1 + varSize(st.measures.length) + st.measures.reduce((measureTotal, m, mi) => {
-        return measureTotal + 1 + varSize(m.notes.length) + noteChunks[si][mi].length + chordChunks[si][mi].length;
-      }, 0);
-    }, 0);
-
-  const buf = new Uint8Array(totalSize);
-  let p = 0;
-
-  buf[p++] = VERSION;
-  p = writeVar(buf, p, titleBytes.length);
-  buf.set(titleBytes, p); p += titleBytes.length;
-  buf[p++] = sheet.timeSignature[0];
-  buf[p++] = sheet.timeSignature[1];
-  buf[p++] = sheet.keySignature + 7;
-  p = writeVar(buf, p, sheet.tempo);
-  p = writeVar(buf, p, sheet.staves.length);
-
-  for (let si = 0; si < sheet.staves.length; si++) {
-    const st = sheet.staves[si];
-    const groupIdx = st.groupId ? groupIds.indexOf(st.groupId) + 1 : 0;
-    buf[p++] = (st.clef === 'bass' ? 0x80 : 0) | (groupIdx & 0x7f);
-    p = writeVar(buf, p, st.measures.length);
-    for (let mi = 0; mi < st.measures.length; mi++) {
-      const measure = st.measures[mi];
-      const notes = measure.notes;
-      const chunk = noteChunks[si][mi];
-      const chordChunk = chordChunks[si][mi];
-      buf[p++] = encodeMeasureFlags(measure);
-      p = writeVar(buf, p, notes.length);
-      buf.set(chunk, p);
-      p += chunk.length;
-      buf.set(chordChunk, p);
-      p += chordChunk.length;
+  const w = new ByteWriter();
+  w.byte(VERSION);
+  w.text(sheet.title);
+  w.byte(sheet.timeSignature[0]);
+  w.byte(sheet.timeSignature[1]);
+  w.byte(sheet.keySignature + 7);
+  w.varint(sheet.tempo);
+  w.varint(sheet.staves.length);
+  for (const staff of sheet.staves) {
+    w.byte(Math.max(0, CLEF_CODES.indexOf(staff.clef)) | (VOICE_CODES.indexOf(staff.choirVoice) << 2) | (VOICE_CODES.indexOf(staff.voice2ChoirVoice) << 5));
+    w.byte(staff.voice2Clef ? CLEF_CODES.indexOf(staff.voice2Clef) + 1 : 0);
+    w.text(staff.name ?? '');
+    w.varint(staff.measures.length);
+    for (const measure of staff.measures) {
+      w.byte(encodeMeasureFlags(measure));
+      w.varint(measure.notes.length);
+      w.raw(packNotes(measure.notes, sheet.keySignature));
+      for (const note of measure.notes) {
+        w.byte((note.chord ? 1 : 0) | (note.voice === 2 ? 2 : 0) | (note.tie ? 4 : 0) | (note.triplet ? 8 : 0) | (note.accidental === 'n' ? 16 : 0));
+      }
+      const lyrics = measure.notes.map((note, index) => ({ index, lyric: note.lyric })).filter(entry => entry.lyric);
+      w.varint(lyrics.length);
+      for (const entry of lyrics) {
+        w.varint(entry.index);
+        w.text(entry.lyric!);
+      }
     }
   }
+  return toBase64Url(w.result());
+}
 
-  return toBase64Url(buf);
+function decodeSheetV6(buf: Uint8Array): Sheet {
+  const r = new ByteReader(buf, 1);
+  const title = r.text();
+  const timeSignature: [number, number] = [r.byte(), r.byte()];
+  const keySignature = r.byte() - 7;
+  const tempo = r.varint();
+  const staffCount = r.varint();
+  const staves: Staff[] = [];
+  for (let si = 0; si < staffCount; si++) {
+    const staffByte = r.byte();
+    const voice2ClefCode = r.byte();
+    const name = r.text();
+    const staff: Staff = {
+      id: genId(),
+      clef: CLEF_CODES[staffByte & 0x3] ?? 'treble',
+      measures: [],
+    };
+    const choirVoice = VOICE_CODES[(staffByte >> 2) & 0x7];
+    const voice2ChoirVoice = VOICE_CODES[(staffByte >> 5) & 0x7];
+    if (choirVoice) staff.choirVoice = choirVoice;
+    if (voice2ChoirVoice) staff.voice2ChoirVoice = voice2ChoirVoice;
+    if (voice2ClefCode) staff.voice2Clef = CLEF_CODES[voice2ClefCode - 1];
+    if (name) staff.name = name;
+    const measureCount = r.varint();
+    for (let mi = 0; mi < measureCount; mi++) {
+      const flags = r.byte();
+      const noteCount = r.varint();
+      const notes = unpackNotes(r.slice(Math.ceil(noteCount / 2) * 3), noteCount, keySignature);
+      for (let ni = 0; ni < noteCount; ni++) {
+        const noteFlags = r.byte();
+        const note = notes[ni];
+        if (noteFlags & 1) note.chord = true;
+        if (noteFlags & 2) note.voice = 2;
+        if (noteFlags & 4) note.tie = true;
+        if (noteFlags & 8) note.triplet = true;
+        if (noteFlags & 16 && !note.isRest) note.accidental = 'n';
+      }
+      const lyricCount = r.varint();
+      for (let li = 0; li < lyricCount; li++) {
+        const index = r.varint();
+        const lyric = r.text();
+        if (notes[index]) notes[index].lyric = lyric;
+      }
+      staff.measures.push({
+        id: genId(),
+        notes,
+        repeatStart: (flags & 1) ? true : undefined,
+        repeatEnd: (flags & 2) ? true : undefined,
+      });
+    }
+    staves.push(staff);
+  }
+  return { id: genId(), title, timeSignature, keySignature, tempo, staves };
 }
 
 export function decodeSheet(encoded: string): Sheet | null {
   try {
     const buf = fromBase64Url(encoded);
+    if (buf[0] === VERSION) return decodeSheetV6(buf);
     if (buf[0] === 1) return decodeSheetV1(buf);
-    if (buf[0] !== 2 && buf[0] !== 3 && buf[0] !== 4 && buf[0] !== VERSION) return null;
+    if (buf[0] !== 2 && buf[0] !== 3 && buf[0] !== 4 && buf[0] !== 5) return null;
     const version = buf[0];
     let p = 1;
 
@@ -237,7 +296,7 @@ export function decodeSheet(encoded: string): Sheet | null {
         if (!groupIdMap.has(groupIdx)) groupIdMap.set(groupIdx, genId());
         groupId = groupIdMap.get(groupIdx);
       }
-      staves.push({ id: genId(), clef, measures, groupId });
+      staves.push({ id: genId(), clef, measures, groupId } as Staff);
     }
 
     return { id: genId(), title, timeSignature, keySignature, tempo, staves };
@@ -276,7 +335,7 @@ function decodeSheetV1(buf: Uint8Array): Sheet | null {
     let cur: Note[] = [];
     let filled = 0;
     for (const note of flat) {
-      const beats = durationToBeats(note.duration, note.dotted);
+      const beats = noteDurationBeats(note);
       if (cur.length > 0 && filled + beats > capacity + 0.001) {
         measures.push({ id: genId(), notes: cur });
         cur = [];
@@ -292,7 +351,7 @@ function decodeSheetV1(buf: Uint8Array): Sheet | null {
       if (!groupIdMap.has(groupIdx)) groupIdMap.set(groupIdx, genId());
       groupId = groupIdMap.get(groupIdx);
     }
-    staves.push({ id: genId(), clef, measures, groupId });
+    staves.push({ id: genId(), clef, measures, groupId } as Staff);
   }
 
   return { id: genId(), title, timeSignature, keySignature, tempo, staves };

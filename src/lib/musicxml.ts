@@ -4,11 +4,17 @@ import {
   createNewSheet,
   durationToBeats,
   genId,
+  getMeasureCapacity,
   keySignatureAccidentalFor,
   normalizeAccidentalForKey,
   normalizeChordFlags,
+  noteDurationBeats,
   noteToMidiInKey,
+  staffShortLabel,
+  staffLabel,
+  CHOIR_VOICES,
   type Accidental,
+  type ChoirVoice,
   type Clef,
   type Duration,
   type Measure,
@@ -17,9 +23,11 @@ import {
   type Sheet,
   type Staff,
 } from './music';
+import { chordGroups, lyricContinues, lyricText, tieTargets, voiceNotes, type Voice } from './editor';
 
-const MUSICXML_DIVISIONS = 4;
-const MUSICXML_NS = 'http://www.musicxml.org/dtds/partwise.dtd';
+/** 24 divisions per quarter represent 16ths, dotted 16ths and 16th triplets exactly. */
+const DIVISIONS = 24;
+const BEAT_EPS = 1e-6;
 const DURATION_TYPE_MAP: Record<Duration, string> = {
   '1': 'whole',
   '2': 'half',
@@ -28,12 +36,14 @@ const DURATION_TYPE_MAP: Record<Duration, string> = {
   '16': '16th',
 };
 const TYPE_DURATION_MAP: Record<string, Duration> = {
+  breve: '1',
   whole: '1',
   half: '2',
   quarter: '4',
   eighth: '8',
   '16th': '16',
   '32nd': '16',
+  '64th': '16',
 };
 const REST_SPLIT_CANDIDATES: Array<{ duration: Duration; dotted: boolean; beats: number }> = [
   { duration: '1', dotted: true, beats: 6 },
@@ -47,536 +57,307 @@ const REST_SPLIT_CANDIDATES: Array<{ duration: Duration; dotted: boolean; beats:
   { duration: '16', dotted: true, beats: 0.375 },
   { duration: '16', dotted: false, beats: 0.25 },
 ];
-const BEAT_EPS = 1e-6;
 
 export interface MusicXmlOptions {
   title?: string;
   composer?: string;
   includeTempoMarking?: boolean;
+  /** Render at least this many measures (empty bars are filled with rests). */
+  measureCount?: number;
+  /** Use short part names (S, A, T, B) instead of full names. */
+  shortNames?: boolean;
+  /** Restrict to these staves (default: all). */
+  staffIds?: string[];
 }
 
-export interface StaffRenderMusicXml {
+/** One rendered event of a staff voice in a measure, in emission order. */
+export interface RenderedGroup {
+  voice: Voice;
+  noteIds: string[];
+  isRest: boolean;
+  padding: boolean;
+}
+
+export interface ScoreRenderData {
   xml: string;
-  noteIdsByVoice: Record<1 | 2, string[]>;
-  measureIds: string[];
-}
-
-type MusicXmlPart = {
-  id: string;
-  name: string;
-  staves: Staff[];
-};
-
-type VoiceNotes = {
-  [voice: number]: Note[];
-};
-
-export function buildStaffMusicXml(sheet: Sheet, staff: Staff): StaffRenderMusicXml {
-  const noteIdsByVoice: Record<1 | 2, string[]> = { 1: [], 2: [] };
-  return {
-    xml: buildMusicXmlDocument(
-      sheet,
-      [{ id: 'P1', name: sheet.title || 'Staff', staves: [staff] }],
-      { includeTempoMarking: false },
-      noteIdsByVoice,
-    ),
-    noteIdsByVoice,
-    measureIds: staff.measures.map((measure) => measure.id),
-  };
-}
-
-export function buildStavesMusicXml(sheet: Sheet, staves: Staff[]): StaffRenderMusicXml {
-  const noteIdsByVoice: Record<1 | 2, string[]> = { 1: [], 2: [] };
-  return {
-    xml: buildMusicXmlDocument(
-      sheet,
-      [{ id: 'P1', name: sheet.title || 'Linked staves', staves }],
-      { includeTempoMarking: false },
-      noteIdsByVoice,
-    ),
-    noteIdsByVoice,
-    measureIds: staves[0]?.measures.map((measure) => measure.id) ?? [],
-  };
+  /** groups[staffIndex][measureIndex] = events in the order they were written. */
+  groups: RenderedGroup[][][];
+  measureCount: number;
 }
 
 export function sheetToMusicXml(sheet: Sheet, options: MusicXmlOptions = {}): string {
-  const parts = buildSequentialParts(sheet);
-  return buildMusicXmlDocument(sheet, parts, options);
+  return buildScoreMusicXml(sheet, options).xml;
 }
 
-export function parseMusicXml(xmlText: string): Sheet {
-  if (typeof DOMParser === 'undefined') {
-    throw new Error('MusicXML import is only available in the browser');
-  }
-
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(xmlText, 'application/xml');
-  if (doc.querySelector('parsererror')) {
-    throw new Error('Invalid MusicXML');
-  }
-
-  const score = doc.querySelector('score-partwise');
-  if (!score) {
-    throw new Error('Only score-partwise MusicXML is supported');
-  }
-
-  const title =
-    textContent(score.querySelector('work > work-title'))
-    || textContent(score.querySelector('movement-title'))
-    || textContent(score.querySelector('credit credit-words'))
-    || 'Imported MusicXML';
-
-  const imported = createNewSheet(title);
-  imported.id = genId();
-  imported.staves = [];
-
-  let globalTempo = imported.tempo;
-  let globalKey = imported.keySignature;
-  let globalTime: [number, number] = imported.timeSignature;
-
-  const partNodes = Array.from(score.querySelectorAll(':scope > part'));
-  for (const partNode of partNodes) {
-    const measuresByStaff: Measure[][] = [];
-    const initialClefs = new Map<number, Clef>();
-    const clefChanges = new Map<number, { index: number; clef: Clef }>();
-
-    let activeDivisions = MUSICXML_DIVISIONS;
-    let activeStaves = 1;
-    let activeKey = globalKey;
-    let activeTime = globalTime;
-    const activeClefs = new Map<number, Clef>([[1, 'treble']]);
-
-    const measureNodes = Array.from(partNode.querySelectorAll(':scope > measure'));
-    for (let measureIndex = 0; measureIndex < measureNodes.length; measureIndex++) {
-      const measureNode = measureNodes[measureIndex];
-      const attributes = measureNode.querySelector(':scope > attributes');
-      if (attributes) {
-        const divisionsText = textContent(attributes.querySelector('divisions'));
-        const stavesText = textContent(attributes.querySelector('staves'));
-        const fifthsText = textContent(attributes.querySelector('key > fifths'));
-        const beatsText = textContent(attributes.querySelector('time > beats'));
-        const beatTypeText = textContent(attributes.querySelector('time > beat-type'));
-
-        if (divisionsText) activeDivisions = Math.max(1, parseInt(divisionsText, 10) || activeDivisions);
-        if (stavesText) activeStaves = Math.max(1, parseInt(stavesText, 10) || activeStaves);
-        if (fifthsText) {
-          activeKey = clampFifths(parseInt(fifthsText, 10) || 0);
-          globalKey = activeKey;
-        }
-        if (beatsText && beatTypeText) {
-          activeTime = [
-            Math.max(1, parseInt(beatsText, 10) || activeTime[0]),
-            Math.max(1, parseInt(beatTypeText, 10) || activeTime[1]),
-          ];
-          globalTime = activeTime;
-        }
-
-        for (const clefNode of Array.from(attributes.querySelectorAll('clef'))) {
-          const staffNumber = Math.max(1, parseInt(clefNode.getAttribute('number') || '1', 10) || 1);
-          const clef = musicXmlSignToClef(textContent(clefNode.querySelector('sign')), textContent(clefNode.querySelector('line')));
-          activeClefs.set(staffNumber, clef);
-          if (!initialClefs.has(staffNumber)) {
-            initialClefs.set(staffNumber, clef);
-          } else if (!clefChanges.has(staffNumber) && initialClefs.get(staffNumber) !== clef) {
-            clefChanges.set(staffNumber, { index: measureIndex, clef });
-          }
-        }
-      }
-
-      while (measuresByStaff.length < activeStaves) {
-        measuresByStaff.push([]);
-      }
-
-      const voiceBuckets: VoiceNotes[] = Array.from({ length: activeStaves }, () => ({}));
-      const repeatFlags = readRepeatFlags(measureNode);
-
-      for (const child of Array.from(measureNode.children)) {
-        if (child.tagName !== 'note') continue;
-
-        const staffNumber = Math.max(1, Math.min(activeStaves, parseInt(textContent(child.querySelector('staff')) || '1', 10) || 1));
-        const voiceNumber = parseVoiceNumber(textContent(child.querySelector('voice')));
-        const note = readMusicXmlNote(child, activeDivisions, activeKey, voiceNumber);
-        if (!voiceBuckets[staffNumber - 1][voiceNumber]) {
-          voiceBuckets[staffNumber - 1][voiceNumber] = [];
-        }
-        voiceBuckets[staffNumber - 1][voiceNumber].push(note);
-      }
-
-      for (let staffIndex = 0; staffIndex < activeStaves; staffIndex++) {
-        const measure: Measure = {
-          id: genId(),
-          notes: normalizeChordFlags([
-            ...(voiceBuckets[staffIndex][1] ?? []),
-            ...(voiceBuckets[staffIndex][2] ?? []),
-          ]),
-          repeatStart: repeatFlags.repeatStart || undefined,
-          repeatEnd: repeatFlags.repeatEnd || undefined,
-        };
-        measuresByStaff[staffIndex].push(measure);
-      }
-
-      if (measureIndex === 0) {
-        const soundTempo = findMeasureTempo(measureNode);
-        if (soundTempo) globalTempo = soundTempo;
-      }
-    }
-
-    const groupId = measuresByStaff.length > 1 ? genId() : undefined;
-    for (let staffIndex = 0; staffIndex < measuresByStaff.length; staffIndex++) {
-      const staff = createEmptyStaff(initialClefs.get(staffIndex + 1) ?? (staffIndex === 0 ? 'treble' : 'bass'));
-      staff.id = genId();
-      staff.measures = measuresByStaff[staffIndex].length ? measuresByStaff[staffIndex] : [createEmptyMeasure()];
-      if (groupId) staff.groupId = groupId;
-
-      const clefChange = clefChanges.get(staffIndex + 1);
-      if (clefChange && clefChange.index > 0 && clefChange.index < staff.measures.length) {
-        staff.splitAt = clefChange.index;
-        staff.splitClef = clefChange.clef;
-      }
-
-      imported.staves.push(staff);
-    }
-  }
-
-  if (imported.staves.length === 0) {
-    imported.staves = [createEmptyStaff('treble')];
-  }
-
-  imported.keySignature = globalKey;
-  imported.timeSignature = globalTime;
-  imported.tempo = globalTempo;
-  return imported;
-}
-
-function buildSequentialParts(sheet: Sheet): MusicXmlPart[] {
-  const parts: MusicXmlPart[] = [];
-  let index = 0;
-
-  while (index < sheet.staves.length) {
-    const staff = sheet.staves[index];
-    if (!staff) break;
-
-    const staves: Staff[] = [staff];
-    if (staff.groupId) {
-      let cursor = index + 1;
-      while (cursor < sheet.staves.length && sheet.staves[cursor]?.groupId === staff.groupId) {
-        staves.push(sheet.staves[cursor]);
-        cursor += 1;
-      }
-      index = cursor;
-    } else {
-      index += 1;
-    }
-
-    parts.push({
-      id: `P${parts.length + 1}`,
-      name: staves.length > 1 ? `${sheet.title} ${parts.length + 1}` : `${sheet.title} ${parts.length + 1}`,
-      staves,
-    });
-  }
-
-  return parts.length
-    ? parts
-    : [{ id: 'P1', name: sheet.title || 'Part 1', staves: [createEmptyStaff('treble')] }];
-}
-
-function buildMusicXmlDocument(
-  sheet: Sheet,
-  parts: MusicXmlPart[],
-  options: MusicXmlOptions,
-  renderedNoteIds?: Record<1 | 2, string[]>,
-): string {
+/** Build MusicXML for the full score: one part per staff, voice 2 on the same staff. */
+export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}): ScoreRenderData {
+  const staves = options.staffIds
+    ? sheet.staves.filter(staff => options.staffIds!.includes(staff.id))
+    : sheet.staves;
+  const measureTotal = Math.max(1, options.measureCount ?? 0, ...staves.map(staff => staff.measures.length));
   const title = options.title?.trim() || sheet.title || 'Untitled';
   const composer = options.composer?.trim();
+  const groups: RenderedGroup[][][] = staves.map(() => []);
 
   const xml: string[] = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">',
-    `<score-partwise version="4.0" xmlns="${MUSICXML_NS}">`,
+    '<score-partwise version="4.0">',
     `  <work><work-title>${escapeXml(title)}</work-title></work>`,
     `  <movement-title>${escapeXml(title)}</movement-title>`,
   ];
-
   if (composer) {
-    xml.push(
-      '  <identification>',
-      `    <creator type="composer">${escapeXml(composer)}</creator>`,
-      '  </identification>',
-    );
+    xml.push('  <identification>', `    <creator type="composer">${escapeXml(composer)}</creator>`, '  </identification>');
   }
-
   xml.push('  <part-list>');
-  for (const part of parts) {
+  staves.forEach((staff, index) => {
+    const sheetIndex = sheet.staves.indexOf(staff);
+    const name = staffLabel(staff, sheetIndex);
+    const voice2 = staff.voice2ChoirVoice ? ` / ${capitalize(staff.voice2ChoirVoice)}` : '';
+    const short = staffShortLabel(staff, sheetIndex) + (staff.voice2ChoirVoice ? capitalize(staff.voice2ChoirVoice)[0] : '');
     xml.push(
-      `    <score-part id="${part.id}">`,
-      `      <part-name>${escapeXml(part.name)}</part-name>`,
+      `    <score-part id="P${index + 1}">`,
+      `      <part-name>${escapeXml(options.shortNames ? short : name + voice2)}</part-name>`,
+      `      <part-abbreviation>${escapeXml(short)}</part-abbreviation>`,
+      '      <score-instrument id="P' + (index + 1) + '-I1"><instrument-name>Voice</instrument-name></score-instrument>',
       '    </score-part>',
     );
-  }
+  });
   xml.push('  </part-list>');
 
-  parts.forEach((part) => {
-    xml.push(...buildPartXml(sheet, part, options, renderedNoteIds));
+  staves.forEach((staff, staffIndex) => {
+    xml.push(`  <part id="P${staffIndex + 1}">`);
+    for (let measureIndex = 0; measureIndex < measureTotal; measureIndex++) {
+      const measure = staff.measures[measureIndex];
+      const repeatSource = sheet.staves[0]?.measures[measureIndex] ?? measure;
+      xml.push(`    <measure number="${measureIndex + 1}">`);
+      if (measureIndex === 0) {
+        xml.push(
+          '      <attributes>',
+          `        <divisions>${DIVISIONS}</divisions>`,
+          `        <key><fifths>${sheet.keySignature}</fifths></key>`,
+          `        <time><beats>${sheet.timeSignature[0]}</beats><beat-type>${sheet.timeSignature[1]}</beat-type></time>`,
+          `        ${formatClefXml(staff.clef)}`,
+          '      </attributes>',
+        );
+        if (staffIndex === 0 && options.includeTempoMarking !== false) {
+          xml.push(
+            '      <direction placement="above">',
+            '        <direction-type><metronome><beat-unit>quarter</beat-unit>' +
+              `<per-minute>${sheet.tempo}</per-minute></metronome></direction-type>`,
+            `        <sound tempo="${sheet.tempo}"/>`,
+            '      </direction>',
+          );
+        }
+      }
+      if (repeatSource?.repeatStart) {
+        xml.push('      <barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>');
+      }
+      const measureGroups: RenderedGroup[] = [];
+      const hasVoice2 = voiceNotes(measure, 2).length > 0;
+      xml.push(...buildVoiceXml(sheet, staff, measure, measureIndex, 1, measureGroups));
+      if (hasVoice2) {
+        xml.push(`      <backup><duration>${beatsToDivisions(getMeasureCapacity(sheet.timeSignature))}</duration></backup>`);
+        xml.push(...buildVoiceXml(sheet, staff, measure, measureIndex, 2, measureGroups));
+      }
+      groups[staffIndex].push(measureGroups);
+      if (repeatSource?.repeatEnd) {
+        xml.push('      <barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>');
+      } else if (measureIndex === measureTotal - 1) {
+        xml.push('      <barline location="right"><bar-style>light-heavy</bar-style></barline>');
+      }
+      xml.push('    </measure>');
+    }
+    xml.push('  </part>');
   });
 
   xml.push('</score-partwise>');
-  return xml.join('\n');
-}
-
-function buildPartXml(
-  sheet: Sheet,
-  part: MusicXmlPart,
-  options: MusicXmlOptions,
-  renderedNoteIds?: Record<1 | 2, string[]>,
-): string[] {
-  const measureCount = Math.max(...part.staves.map((staff) => staff.measures.length), 1);
-  const out: string[] = [`  <part id="${part.id}">`];
-  const previousClefs = new Map<number, Clef>();
-
-  for (let measureIndex = 0; measureIndex < measureCount; measureIndex++) {
-    const firstStaffMeasure = part.staves[0]?.measures[measureIndex];
-    out.push(`    <measure number="${measureIndex + 1}">`);
-
-    const attributes = buildMeasureAttributes(sheet, part.staves, measureIndex, previousClefs);
-    if (attributes.length > 0) {
-      out.push('      <attributes>');
-      out.push(...attributes.map((line) => `        ${line}`));
-      out.push('      </attributes>');
-    }
-
-    if (measureIndex === 0 && options.includeTempoMarking !== false) {
-      out.push(
-        '      <direction placement="above">',
-        '        <direction-type>',
-        '          <metronome>',
-        '            <beat-unit>quarter</beat-unit>',
-        `            <per-minute>${sheet.tempo}</per-minute>`,
-        '          </metronome>',
-        '        </direction-type>',
-        `        <sound tempo="${sheet.tempo}"/>`,
-        '      </direction>',
-      );
-    }
-
-    for (let staffIndex = 0; staffIndex < part.staves.length; staffIndex++) {
-      const staff = part.staves[staffIndex];
-      const measure = staff?.measures[measureIndex];
-      const staffNumber = staffIndex + 1;
-
-      out.push(...buildVoiceXml(sheet, measure, staffNumber, 1, renderedNoteIds, part.staves.length > 1));
-      const hasVoice2 = measure?.notes.some((note) => (note.voice ?? 1) === 2) ?? false;
-      if (hasVoice2) {
-        out.push(`      <backup><duration>${beatsToMusicXmlDuration(getMeasureBeats(sheet))}</duration></backup>`);
-        out.push(...buildVoiceXml(sheet, measure, staffNumber, 2, renderedNoteIds, part.staves.length > 1));
-      }
-
-      if (staffIndex < part.staves.length - 1) {
-        out.push(`      <backup><duration>${beatsToMusicXmlDuration(getMeasureBeats(sheet))}</duration></backup>`);
-      }
-    }
-
-    if (firstStaffMeasure?.repeatStart) {
-      out.push(
-        '      <barline location="left">',
-        '        <bar-style>heavy-light</bar-style>',
-        '        <repeat direction="forward"/>',
-        '      </barline>',
-      );
-    }
-    if (firstStaffMeasure?.repeatEnd) {
-      out.push(
-        '      <barline location="right">',
-        '        <bar-style>light-heavy</bar-style>',
-        '        <repeat direction="backward"/>',
-        '      </barline>',
-      );
-    }
-
-    out.push('    </measure>');
-  }
-
-  out.push('  </part>');
-  return out;
-}
-
-function buildMeasureAttributes(
-  sheet: Sheet,
-  staves: Staff[],
-  measureIndex: number,
-  previousClefs: Map<number, Clef>,
-): string[] {
-  const lines: string[] = [];
-  const currentClefs = staves.map((staff) => effectiveClefForMeasure(staff, measureIndex));
-
-  if (measureIndex === 0) {
-    lines.push(`<divisions>${MUSICXML_DIVISIONS}</divisions>`);
-    lines.push(`  <key><fifths>${sheet.keySignature}</fifths></key>`);
-    lines.push(`  <time><beats>${sheet.timeSignature[0]}</beats><beat-type>${sheet.timeSignature[1]}</beat-type></time>`);
-    if (staves.length > 1) lines.push(`  <staves>${staves.length}</staves>`);
-    currentClefs.forEach((clef, index) => {
-      lines.push(formatClefXml(clef, staves.length > 1 ? index + 1 : undefined));
-      previousClefs.set(index + 1, clef);
-    });
-    return lines;
-  }
-
-  currentClefs.forEach((clef, index) => {
-    const staffNumber = index + 1;
-    if (previousClefs.get(staffNumber) === clef) return;
-    lines.push(formatClefXml(clef, staves.length > 1 ? staffNumber : undefined));
-    previousClefs.set(staffNumber, clef);
-  });
-
-  return lines;
+  return { xml: xml.join('\n'), groups, measureCount: measureTotal };
 }
 
 function buildVoiceXml(
   sheet: Sheet,
+  staff: Staff,
   measure: Measure | undefined,
-  staffNumber: number,
-  voice: 1 | 2,
-  renderedNoteIds: Record<1 | 2, string[]> | undefined,
-  includeStaffTag: boolean,
+  measureIndex: number,
+  voice: Voice,
+  rendered: RenderedGroup[],
 ): string[] {
-  const notes = (measure?.notes ?? []).filter((note) => (note.voice ?? 1) === voice);
-  const groups = buildVoiceGroups(notes, sheet.keySignature);
   const out: string[] = [];
-  let usedBeats = 0;
+  const groups = chordGroups(voiceNotes(measure, voice));
+  const capacity = getMeasureCapacity(sheet.timeSignature);
+  const accidentalState = new Map<string, number>();
+  const tiedInto = new Set<string>();
 
-  for (const group of groups) {
+  // Notes tied from the previous group (possibly the previous measure).
+  const previousMeasure = measureIndex > 0 ? staff.measures[measureIndex - 1] : undefined;
+  const lastPrevious = chordGroups(voiceNotes(previousMeasure, voice)).at(-1) ?? [];
+  for (const note of [...lastPrevious, ...groups.flat()]) {
+    if (note.tie) for (const target of tieTargets(sheet, note.id)) tiedInto.add(target.id);
+  }
+
+  const tupletState = { open: false, beats: 0 };
+  let used = 0;
+  let previousLyric: string | undefined;
+
+  groups.forEach((group, groupIndex) => {
     const root = group[0];
-    if (!root) continue;
-    for (let noteIndex = 0; noteIndex < group.length; noteIndex++) {
-      const note = group[noteIndex];
-      const isChord = noteIndex > 0;
-      out.push(...formatNoteXml(note, sheet.keySignature, voice, staffNumber, includeStaffTag, isChord));
-      renderedNoteIds?.[voice].push(note.id);
+    const beats = noteDurationBeats(root);
+    let tuplet: 'start' | 'stop' | 'both' | null = null;
+    if (root.triplet) {
+      const starting = !tupletState.open;
+      tupletState.open = true;
+      tupletState.beats += beats;
+      const nextIsTriplet = !!groups[groupIndex + 1]?.[0]?.triplet;
+      const complete = Math.abs(tupletState.beats * 2 - Math.round(tupletState.beats * 2)) < 1e-4;
+      if (complete || !nextIsTriplet) {
+        tuplet = starting ? 'both' : 'stop';
+        tupletState.open = false;
+        tupletState.beats = 0;
+      } else if (starting) {
+        tuplet = 'start';
+      }
+    } else {
+      tupletState.open = false;
+      tupletState.beats = 0;
     }
-    usedBeats += durationToBeats(root.duration, root.dotted);
-  }
 
-  const remainingBeats = Math.max(0, getMeasureBeats(sheet) - usedBeats);
-  for (const restSpec of splitRestDuration(remainingBeats)) {
-    const paddingRest: Note = {
-      id: genId(),
-      noteName: 'C',
-      accidental: '',
-      octave: 4,
-      duration: restSpec.duration,
-      dotted: restSpec.dotted,
-      isRest: true,
-      voice,
-    };
-    out.push(...formatNoteXml(paddingRest, sheet.keySignature, voice, staffNumber, includeStaffTag, false));
-  }
+    const sorted = root.isRest
+      ? [root]
+      : [...group].sort((a, b) => midi(a, sheet) - midi(b, sheet));
+    sorted.forEach((note, index) => {
+      out.push(...formatNoteXml(sheet, note, {
+        voice,
+        chord: index > 0,
+        tuplet: index === 0 ? tuplet : null,
+        accidentalState,
+        tieStart: !!note.tie && tieTargets(sheet, note.id).length > 0,
+        tieStop: tiedInto.has(note.id),
+        lyric: index === 0 && !root.isRest ? root.lyric : undefined,
+        previousLyric,
+        nextLyric: nextRootLyric(groups, groupIndex),
+      }));
+    });
+    if (!root.isRest && root.lyric) previousLyric = root.lyric;
+    else if (!root.isRest) previousLyric = undefined;
+    rendered.push({ voice, noteIds: sorted.map(note => note.id), isRest: root.isRest, padding: false });
+    used += beats;
+  });
 
+  const remaining = Math.max(0, capacity - used);
+  for (const rest of splitRestDuration(remaining)) {
+    out.push(
+      '      <note>',
+      groups.length === 0 && voice === 1 && Math.abs(remaining - capacity) < BEAT_EPS ? '        <rest measure="yes"/>' : '        <rest/>',
+      `        <duration>${beatsToDivisions(durationToBeats(rest.duration, rest.dotted))}</duration>`,
+      `        <voice>${voice}</voice>`,
+      `        <type>${DURATION_TYPE_MAP[rest.duration]}</type>`,
+      ...(rest.dotted ? ['        <dot/>'] : []),
+      '      </note>',
+    );
+    rendered.push({ voice, noteIds: [], isRest: true, padding: true });
+  }
   return out;
 }
 
+function nextRootLyric(groups: Note[][], index: number): string | undefined {
+  for (let cursor = index + 1; cursor < groups.length; cursor++) {
+    const root = groups[cursor][0];
+    if (root && !root.isRest) return root.lyric;
+  }
+  return undefined;
+}
+
+function midi(note: Note, sheet: Sheet): number {
+  return noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature);
+}
+
 function formatNoteXml(
+  sheet: Sheet,
   note: Note,
-  keySignature: number,
-  voice: 1 | 2,
-  staffNumber: number,
-  includeStaffTag: boolean,
-  isChord: boolean,
+  context: {
+    voice: Voice;
+    chord: boolean;
+    tuplet: 'start' | 'stop' | 'both' | null;
+    accidentalState: Map<string, number>;
+    tieStart: boolean;
+    tieStop: boolean;
+    lyric?: string;
+    previousLyric?: string;
+    nextLyric?: string;
+  },
 ): string[] {
   const lines: string[] = ['      <note>'];
-  const displayAccidental = normalizeAccidentalForKey(note.noteName, note.accidental, keySignature);
-
-  if (isChord) lines.push('        <chord/>');
+  if (context.chord) lines.push('        <chord/>');
+  let displayAccidental: Accidental | '' = '';
   if (note.isRest) {
     lines.push('        <rest/>');
   } else {
-    const effectiveAccidental = effectiveAccidentalForExport(note, keySignature);
-    lines.push('        <pitch>');
-    lines.push(`          <step>${note.noteName}</step>`);
-    if (accidentalToAlter(effectiveAccidental) !== 0) {
-      lines.push(`          <alter>${accidentalToAlter(effectiveAccidental)}</alter>`);
-    }
-    lines.push(`          <octave>${note.octave}</octave>`);
-    lines.push('        </pitch>');
+    const alter = effectiveAlter(note, sheet.keySignature);
+    lines.push('        <pitch>', `          <step>${note.noteName}</step>`);
+    if (alter !== 0) lines.push(`          <alter>${alter}</alter>`);
+    lines.push(`          <octave>${note.octave}</octave>`, '        </pitch>');
+    // Show an accidental only when it differs from what the bar already implies.
+    const key = `${note.noteName}${note.octave}`;
+    const implied = context.accidentalState.get(key) ?? accidentalToAlter(keySignatureAccidentalFor(note.noteName, sheet.keySignature));
+    if (alter !== implied && !context.tieStop) displayAccidental = alter === 1 ? '#' : alter === -1 ? 'b' : 'n';
+    context.accidentalState.set(key, alter);
   }
-
-  lines.push(`        <duration>${beatsToMusicXmlDuration(durationToBeats(note.duration, note.dotted))}</duration>`);
-  lines.push(`        <voice>${voice}</voice>`);
+  lines.push(`        <duration>${beatsToDivisions(noteDurationBeats(note))}</duration>`);
+  if (context.tieStop) lines.push('        <tie type="stop"/>');
+  if (context.tieStart) lines.push('        <tie type="start"/>');
+  lines.push(`        <voice>${context.voice}</voice>`);
   lines.push(`        <type>${DURATION_TYPE_MAP[note.duration]}</type>`);
   if (note.dotted) lines.push('        <dot/>');
-  if (includeStaffTag || staffNumber > 1) {
-    lines.push(`        <staff>${staffNumber}</staff>`);
+  if (displayAccidental) lines.push(`        <accidental>${accidentalToMusicXml(displayAccidental)}</accidental>`);
+  if (note.triplet) {
+    lines.push('        <time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>');
   }
-  if (!note.isRest && displayAccidental) {
-    lines.push(`        <accidental>${accidentalToMusicXml(displayAccidental)}</accidental>`);
+  if (context.voice === 2 && !note.isRest) lines.push('        <stem>down</stem>');
+  const notations: string[] = [];
+  if (context.tieStop) notations.push('<tied type="stop"/>');
+  if (context.tieStart) notations.push('<tied type="start"/>');
+  if (context.tuplet === 'start' || context.tuplet === 'both') notations.push('<tuplet type="start" bracket="yes"/>');
+  if (context.tuplet === 'stop' || context.tuplet === 'both') notations.push('<tuplet type="stop"/>');
+  if (notations.length) lines.push(`        <notations>${notations.join('')}</notations>`);
+  if (context.lyric && lyricText(context.lyric)) {
+    const continues = lyricContinues(context.lyric);
+    const fromPrevious = lyricContinues(context.previousLyric);
+    const syllabic = continues ? (fromPrevious ? 'middle' : 'begin') : (fromPrevious ? 'end' : 'single');
+    lines.push(
+      `        <lyric number="1"><syllabic>${syllabic}</syllabic><text>${escapeXml(lyricText(context.lyric))}</text></lyric>`,
+    );
   }
   lines.push('      </note>');
   return lines;
 }
 
-function buildVoiceGroups(notes: Note[], keySignature: number): Note[][] {
-  const groups: Note[][] = [];
-  for (let index = 0; index < notes.length; index++) {
-    const note = notes[index];
-    if (!note || note.chord) continue;
-
-    const group: Note[] = [note];
-    let cursor = index + 1;
-    while (cursor < notes.length && notes[cursor]?.chord) {
-      group.push(notes[cursor]);
-      cursor += 1;
-    }
-
-    if (group.length > 1 && !group[0].isRest) {
-      group.sort((left, right) => {
-        return noteToMidiInKey(left.noteName, left.accidental, left.octave, keySignature)
-          - noteToMidiInKey(right.noteName, right.accidental, right.octave, keySignature);
-      });
-    }
-
-    groups.push(group);
-  }
-  return groups;
+function effectiveAlter(note: Note, keySignature: number): number {
+  if (note.accidental === 'n') return 0;
+  if (note.accidental === '') return accidentalToAlter(keySignatureAccidentalFor(note.noteName, keySignature));
+  return accidentalToAlter(note.accidental);
 }
 
 function splitRestDuration(beats: number): Array<{ duration: Duration; dotted: boolean }> {
   const parts: Array<{ duration: Duration; dotted: boolean }> = [];
-  let remaining = Math.round(beats * 1000) / 1000;
-
-  while (remaining > BEAT_EPS) {
-    const next = REST_SPLIT_CANDIDATES.find((candidate) => candidate.beats <= remaining + BEAT_EPS);
+  let remaining = Math.round(beats * 1e6) / 1e6;
+  while (remaining > 1e-4) {
+    const next = REST_SPLIT_CANDIDATES.find(candidate => candidate.beats <= remaining + 1e-4);
     if (!next) break;
     parts.push({ duration: next.duration, dotted: next.dotted });
     remaining = Math.max(0, remaining - next.beats);
   }
-
   return parts;
 }
 
-function getMeasureBeats(sheet: Sheet): number {
-  return (sheet.timeSignature[0] / sheet.timeSignature[1]) * 4;
+function beatsToDivisions(beats: number): number {
+  return Math.max(1, Math.round(beats * DIVISIONS));
 }
 
-function beatsToMusicXmlDuration(beats: number): number {
-  return Math.max(1, Math.round(beats * MUSICXML_DIVISIONS));
-}
-
-function effectiveClefForMeasure(staff: Staff, measureIndex: number): Clef {
-  if (staff.splitAt !== undefined && staff.splitClef && measureIndex >= staff.splitAt) {
-    return staff.splitClef;
-  }
-  return staff.clef;
-}
-
-function formatClefXml(clef: Clef, number?: number): string {
-  const sign = clef === 'bass' ? 'F' : 'G';
-  const line = clef === 'bass' ? '4' : '2';
-  const attr = number ? ` number="${number}"` : '';
-  return `<clef${attr}><sign>${sign}</sign><line>${line}</line></clef>`;
-}
-
-function effectiveAccidentalForExport(note: Note, keySignature: number): Accidental {
-  if (note.accidental === 'n') return '';
-  if (note.accidental === '') return keySignatureAccidentalFor(note.noteName, keySignature);
-  return note.accidental;
+function formatClefXml(clef: Clef): string {
+  if (clef === 'bass') return '<clef><sign>F</sign><line>4</line></clef>';
+  if (clef === 'treble8') return '<clef><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef>';
+  return '<clef><sign>G</sign><line>2</line></clef>';
 }
 
 function accidentalToAlter(accidental: Accidental): number {
@@ -591,111 +372,199 @@ function accidentalToMusicXml(accidental: Accidental): string {
   return 'natural';
 }
 
-function readMusicXmlNote(
-  noteNode: Element,
-  divisions: number,
-  keySignature: number,
-  voice: 1 | 2,
-): Note {
+function capitalize(value: string): string {
+  return value ? value[0].toUpperCase() + value.slice(1) : value;
+}
+
+// ─────────────────────────────────────────────── import
+
+export function parseMusicXml(xmlText: string): Sheet {
+  if (typeof DOMParser === 'undefined') throw new Error('MusicXML import is only available in the browser');
+  const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+  if (doc.querySelector('parsererror')) throw new Error('Invalid MusicXML');
+  const score = doc.querySelector('score-partwise');
+  if (!score) throw new Error('Only score-partwise MusicXML is supported');
+
+  const title =
+    textContent(score.querySelector('work > work-title'))
+    || textContent(score.querySelector('movement-title'))
+    || textContent(score.querySelector('credit credit-words'))
+    || 'Imported MusicXML';
+
+  const imported = createNewSheet(title);
+  imported.id = genId();
+  imported.staves = [];
+
+  let globalTempo = imported.tempo;
+  let globalKey = imported.keySignature;
+  let globalTime: [number, number] = imported.timeSignature;
+  const partNames = new Map<string, string>();
+  for (const part of Array.from(score.querySelectorAll('part-list > score-part'))) {
+    partNames.set(part.getAttribute('id') ?? '', textContent(part.querySelector('part-name')));
+  }
+
+  for (const partNode of Array.from(score.querySelectorAll(':scope > part'))) {
+    const measuresByStaff: Measure[][] = [];
+    const clefs = new Map<number, Clef>();
+    let divisions = DIVISIONS;
+    let staffCount = 1;
+    let key = globalKey;
+
+    const measureNodes = Array.from(partNode.querySelectorAll(':scope > measure'));
+    measureNodes.forEach((measureNode, measureIndex) => {
+      for (const attributes of Array.from(measureNode.querySelectorAll(':scope > attributes'))) {
+        const divisionsText = textContent(attributes.querySelector('divisions'));
+        const stavesText = textContent(attributes.querySelector('staves'));
+        const fifthsText = textContent(attributes.querySelector('key > fifths'));
+        const beatsText = textContent(attributes.querySelector('time > beats'));
+        const beatTypeText = textContent(attributes.querySelector('time > beat-type'));
+        if (divisionsText) divisions = Math.max(1, parseInt(divisionsText, 10) || divisions);
+        if (stavesText) staffCount = Math.max(1, Math.min(4, parseInt(stavesText, 10) || staffCount));
+        if (fifthsText) key = globalKey = clamp(parseInt(fifthsText, 10) || 0, -7, 7);
+        if (beatsText && beatTypeText) {
+          globalTime = [clamp(parseInt(beatsText, 10) || 4, 1, 32), [1, 2, 4, 8, 16].includes(parseInt(beatTypeText, 10)) ? parseInt(beatTypeText, 10) : 4];
+        }
+        for (const clefNode of Array.from(attributes.querySelectorAll('clef'))) {
+          const staffNumber = Math.max(1, parseInt(clefNode.getAttribute('number') || '1', 10) || 1);
+          if (!clefs.has(staffNumber)) {
+            clefs.set(staffNumber, musicXmlClef(
+              textContent(clefNode.querySelector('sign')),
+              textContent(clefNode.querySelector('line')),
+              textContent(clefNode.querySelector('clef-octave-change')),
+            ));
+          }
+        }
+      }
+      while (measuresByStaff.length < staffCount) measuresByStaff.push([]);
+
+      const buckets: Array<Record<number, Note[]>> = Array.from({ length: staffCount }, () => ({}));
+      const voiceMap: Array<Map<string, Voice>> = Array.from({ length: staffCount }, () => new Map());
+      for (const child of Array.from(measureNode.children)) {
+        if (child.tagName !== 'note' || child.querySelector('grace') || child.querySelector('cue')) continue;
+        const staffNumber = clamp(parseInt(textContent(child.querySelector('staff')) || '1', 10) || 1, 1, staffCount);
+        const rawVoice = textContent(child.querySelector('voice')) || '1';
+        const map = voiceMap[staffNumber - 1];
+        if (!map.has(rawVoice)) map.set(rawVoice, map.size === 0 ? 1 : 2);
+        const voice = map.get(rawVoice)!;
+        const note = readMusicXmlNote(child, divisions, key, voice);
+        (buckets[staffNumber - 1][voice] ??= []).push(note);
+      }
+
+      const repeatStart = !!measureNode.querySelector(':scope > barline > repeat[direction="forward"]');
+      const repeatEnd = !!measureNode.querySelector(':scope > barline > repeat[direction="backward"]');
+      for (let staffIndex = 0; staffIndex < staffCount; staffIndex++) {
+        const measure: Measure = {
+          id: genId(),
+          notes: normalizeChordFlags([...(buckets[staffIndex][1] ?? []), ...(buckets[staffIndex][2] ?? [])]),
+        };
+        if (repeatStart) measure.repeatStart = true;
+        if (repeatEnd) measure.repeatEnd = true;
+        measuresByStaff[staffIndex].push(measure);
+      }
+      if (measureIndex === 0) {
+        const tempo = findMeasureTempo(measureNode);
+        if (tempo) globalTempo = tempo;
+      }
+    });
+
+    const partName = partNames.get(partNode.getAttribute('id') ?? '') ?? '';
+    for (let staffIndex = 0; staffIndex < measuresByStaff.length; staffIndex++) {
+      const clef = clefs.get(staffIndex + 1) ?? (staffIndex === 0 ? 'treble' : 'bass');
+      const staff = createEmptyStaff(clef, guessChoirVoice(partName, imported.staves.length));
+      staff.measures = measuresByStaff[staffIndex].length ? measuresByStaff[staffIndex] : [createEmptyMeasure()];
+      if (partName && !guessChoirVoice(partName, -1)) staff.name = measuresByStaff.length > 1 ? `${partName} ${staffIndex + 1}` : partName;
+      imported.staves.push(staff);
+    }
+  }
+
+  if (imported.staves.length === 0) imported.staves = [createEmptyStaff('treble')];
+  imported.keySignature = globalKey;
+  imported.timeSignature = globalTime;
+  imported.tempo = globalTempo;
+  linkImportedLyricHyphens(imported);
+  return imported;
+}
+
+function guessChoirVoice(partName: string, index: number): ChoirVoice | undefined {
+  const name = partName.toLowerCase();
+  const match = CHOIR_VOICES.find(voice => name.startsWith(voice) || name === voice[0] || name.startsWith(`${voice[0]}.`));
+  if (match) return match;
+  return index >= 0 && index < 4 && !partName ? CHOIR_VOICES[index] : undefined;
+}
+
+/** Hyphenated syllables were read as "Glo-"; nothing more to link, kept for clarity. */
+function linkImportedLyricHyphens(_sheet: Sheet): void {}
+
+function readMusicXmlNote(noteNode: Element, divisions: number, keySignature: number, voice: Voice): Note {
   const typeText = textContent(noteNode.querySelector('type'));
   const durationValue = parseInt(textContent(noteNode.querySelector('duration')) || '0', 10) || 0;
   const dotted = noteNode.querySelectorAll('dot').length > 0;
-  const duration = durationFromMusicXml(typeText, durationValue, divisions, dotted);
+  const actual = parseInt(textContent(noteNode.querySelector('time-modification > actual-notes')) || '0', 10);
+  const normal = parseInt(textContent(noteNode.querySelector('time-modification > normal-notes')) || '0', 10);
+  const triplet = actual === 3 && normal === 2;
+  const duration = durationFromMusicXml(typeText, durationValue, divisions, dotted, triplet);
   const isRest = !!noteNode.querySelector('rest');
   const chord = !!noteNode.querySelector('chord') && !isRest;
-
-  const step = (textContent(noteNode.querySelector('pitch > step')) || 'C') as NoteName;
-  const alter = parseInt(textContent(noteNode.querySelector('pitch > alter')) || '0', 10) || 0;
+  const step = (textContent(noteNode.querySelector('pitch > step')) || 'B') as NoteName;
+  const alter = Math.round(parseFloat(textContent(noteNode.querySelector('pitch > alter')) || '0') || 0);
   const octave = parseInt(textContent(noteNode.querySelector('pitch > octave')) || '4', 10) || 4;
-  const accidental = normalizeAccidentalForKey(
-    step,
-    alterToAccidental(alter, step, keySignature),
-    keySignature,
-  );
+  const accidental = normalizeAccidentalForKey(step, alterToAccidental(alter, step, keySignature), keySignature);
+  const tie = Array.from(noteNode.querySelectorAll(':scope > tie')).some(node => node.getAttribute('type') === 'start')
+    || Array.from(noteNode.querySelectorAll('notations > tied')).some(node => node.getAttribute('type') === 'start');
+  const lyricNode = noteNode.querySelector('lyric');
+  const lyricValue = textContent(lyricNode?.querySelector('text'));
+  const syllabic = textContent(lyricNode?.querySelector('syllabic'));
+  const lyric = lyricValue ? `${lyricValue}${syllabic === 'begin' || syllabic === 'middle' ? '-' : ''}` : '';
 
-  return {
+  const note: Note = {
     id: genId(),
     noteName: step,
-    accidental,
+    accidental: isRest ? '' : accidental,
     octave,
     duration,
     dotted,
     isRest,
-    chord: chord || undefined,
-    ...(voice === 2 ? { voice: 2 as const } : {}),
   };
+  if (chord) note.chord = true;
+  if (voice === 2) note.voice = 2;
+  if (triplet) note.triplet = true;
+  if (tie && !isRest) note.tie = true;
+  if (lyric && !isRest && !chord) note.lyric = lyric;
+  return note;
 }
 
-function durationFromMusicXml(
-  typeText: string,
-  durationValue: number,
-  divisions: number,
-  dotted: boolean,
-): Duration {
+function durationFromMusicXml(typeText: string, value: number, divisions: number, dotted: boolean, triplet: boolean): Duration {
   const normalized = TYPE_DURATION_MAP[typeText?.toLowerCase() ?? ''];
   if (normalized) return normalized;
-
-  const beats = durationValue > 0 && divisions > 0 ? durationValue / divisions : 1;
-  const candidates: Array<{ duration: Duration; dotted: boolean; beats: number }> = REST_SPLIT_CANDIDATES
-    .filter((candidate) => candidate.dotted === dotted)
-    .map((candidate) => ({ ...candidate }));
-
-  const closest = candidates.reduce((best, candidate) => {
-    return Math.abs(candidate.beats - beats) < Math.abs(best.beats - beats) ? candidate : best;
-  }, candidates[0] ?? { duration: '4' as Duration, dotted: false, beats: 1 });
-
-  return closest.duration;
+  const beats = (value > 0 && divisions > 0 ? value / divisions : 1) * (triplet ? 1.5 : 1);
+  const candidates = REST_SPLIT_CANDIDATES.filter(candidate => candidate.dotted === dotted);
+  return candidates.reduce((best, candidate) =>
+    Math.abs(candidate.beats - beats) < Math.abs(best.beats - beats) ? candidate : best, candidates[0]).duration;
 }
 
 function alterToAccidental(alter: number, step: NoteName, keySignature: number): Accidental {
-  if (!Number.isFinite(alter)) return '';
   if (alter > 0) return '#';
   if (alter < 0) return 'b';
   return keySignatureAccidentalFor(step, keySignature) ? 'n' : '';
 }
 
-function parseVoiceNumber(value: string): 1 | 2 {
-  return value.trim() === '2' ? 2 : 1;
-}
-
-function readRepeatFlags(measureNode: Element): { repeatStart: boolean; repeatEnd: boolean } {
-  let repeatStart = false;
-  let repeatEnd = false;
-
-  for (const repeatNode of Array.from(measureNode.querySelectorAll(':scope > barline > repeat'))) {
-    const direction = repeatNode.getAttribute('direction');
-    if (direction === 'forward') repeatStart = true;
-    if (direction === 'backward') repeatEnd = true;
-  }
-
-  return { repeatStart, repeatEnd };
-}
-
 function findMeasureTempo(measureNode: Element): number | null {
-  const soundTempo = parseFloat(
-    measureNode.querySelector(':scope > direction > sound')?.getAttribute('tempo') || '',
-  );
-  if (Number.isFinite(soundTempo) && soundTempo > 0) {
-    return Math.max(20, Math.min(300, Math.round(soundTempo)));
-  }
-
+  const soundTempo = parseFloat(measureNode.querySelector(':scope > direction > sound, :scope > sound')?.getAttribute('tempo') || '');
+  if (Number.isFinite(soundTempo) && soundTempo > 0) return clamp(Math.round(soundTempo), 20, 300);
   const metronomeTempo = parseFloat(textContent(measureNode.querySelector(':scope > direction per-minute')));
-  if (Number.isFinite(metronomeTempo) && metronomeTempo > 0) {
-    return Math.max(20, Math.min(300, Math.round(metronomeTempo)));
-  }
-
+  if (Number.isFinite(metronomeTempo) && metronomeTempo > 0) return clamp(Math.round(metronomeTempo), 20, 300);
   return null;
 }
 
-function musicXmlSignToClef(signText: string, lineText: string): Clef {
-  const sign = signText.trim().toUpperCase();
-  if (sign === 'F') return 'bass';
-  if (sign === 'G') return 'treble';
-  return lineText.trim() === '4' ? 'bass' : 'treble';
+function musicXmlClef(sign: string, line: string, octaveChange: string): Clef {
+  const s = sign.trim().toUpperCase();
+  if (s === 'F') return 'bass';
+  if (s === 'G') return octaveChange.trim() === '-1' ? 'treble8' : 'treble';
+  return line.trim() === '4' ? 'bass' : 'treble';
 }
 
-function clampFifths(value: number): number {
-  return Math.max(-7, Math.min(7, Number.isFinite(value) ? value : 0));
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Number.isFinite(value) ? value : min));
 }
 
 function escapeXml(value: string): string {

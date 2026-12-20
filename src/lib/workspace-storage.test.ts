@@ -27,7 +27,7 @@ describe('workspace storage', () => {
 
     const workspace = loadWorkspace(storage);
 
-    expect(workspace.version).toBe(2);
+    expect(workspace.version).toBe(3);
     expect(workspace.sheets[0].title).toBe('Legacy');
     expect(workspace.sheets[0].staves[0].choirVoice).toBe('soprano');
     expect(storage.values.has(WORKSPACE_STORAGE_KEY)).toBe(true);
@@ -75,7 +75,7 @@ describe('workspace storage', () => {
     const sheet = createNewSheet('Saved');
     saveWorkspace([sheet], sheet.id, storage);
     const saved = JSON.parse(storage.values.get(WORKSPACE_STORAGE_KEY) ?? '{}');
-    expect(saved.version).toBe(2);
+    expect(saved.version).toBe(3);
     expect(saved.currentSheetId).toBe(sheet.id);
     expect(saved.sheets[0].title).toBe('Saved');
   });
@@ -92,5 +92,45 @@ describe('workspace storage', () => {
 
     expect(workspace.sheets[0].staves[0].voice2Clef).toBe('treble');
     expect(workspace.sheets[0].staves[0].voice2ChoirVoice).toBe('alto');
+  });
+
+  test('keeps ties, triplets and lyrics and drops them from rests', () => {
+    const sheet = createNewSheet('Rich');
+    sheet.staves[0].measures[0].notes = [
+      { id: 'a', noteName: 'C', accidental: '', octave: 4, duration: '8', dotted: false, isRest: false, tie: true, triplet: true, lyric: 'Glo-' },
+      { id: 'b', noteName: 'C', accidental: '', octave: 4, duration: '8', dotted: false, isRest: true, tie: true, lyric: 'x' },
+    ];
+    const notes = normalizeWorkspace({ sheets: [sheet] }).sheets[0].staves[0].measures[0].notes;
+    expect(notes[0]).toMatchObject({ tie: true, triplet: true, lyric: 'Glo-' });
+    expect(notes[1].tie).toBeUndefined();
+    expect(notes[1].lyric).toBeUndefined();
+  });
+
+  test('joins legacy linked rows that repeat the same layout into continuous staves', () => {
+    const row = (id: string, clef: 'treble' | 'bass', groupId: string, name: 'C' | 'D') => ({
+      id, clef, groupId,
+      measures: [{ id: `${id}m`, notes: [{ id: `${id}n`, noteName: name, accidental: '', octave: 4, duration: '1', dotted: false, isRest: false }] }],
+    });
+    const legacy = {
+      id: 's', title: 'Piano', timeSignature: [4, 4], keySignature: 0, tempo: 100,
+      staves: [row('a', 'treble', 'g1', 'C'), row('b', 'bass', 'g1', 'C'), row('c', 'treble', 'g2', 'D'), row('d', 'bass', 'g2', 'D')],
+    };
+    const staves = normalizeWorkspace({ sheets: [legacy] }).sheets[0].staves;
+    expect(staves).toHaveLength(2);
+    expect(staves[0].measures.map(m => m.notes[0].noteName)).toEqual(['C', 'D']);
+    expect(staves[1].clef).toBe('bass');
+    expect('groupId' in staves[0]).toBe(false);
+  });
+
+  test('turns unlinked legacy rows into simultaneous parts of equal length', () => {
+    const sheet = createNewSheet('Choir');
+    sheet.staves[0].measures.push({ id: 'extra', notes: [] });
+    const staves = normalizeWorkspace({ sheets: [sheet] }).sheets[0].staves;
+    expect(staves).toHaveLength(4);
+    expect(staves.map(staff => staff.measures.length)).toEqual([2, 2, 2, 2]);
+  });
+
+  test('new scores use the tenor 8vb clef', () => {
+    expect(createNewSheet('x').staves.map(staff => staff.clef)).toEqual(['treble', 'treble', 'treble8', 'bass']);
   });
 });

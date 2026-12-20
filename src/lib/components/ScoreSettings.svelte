@@ -1,0 +1,357 @@
+<script lang="ts">
+  import { app } from '$lib/state.svelte';
+  import {
+    CHOIR_VOICES, CHOIR_VOICE_LABELS, CLEF_LABELS, KEY_SIGNATURES, TIME_SIGNATURES, staffLabel,
+    type ChoirVoice, type Clef,
+  } from '$lib/music';
+  import { measureCount } from '$lib/editor';
+  import X from '@lucide/svelte/icons/x';
+  import ArrowUp from '@lucide/svelte/icons/arrow-up';
+  import ArrowDown from '@lucide/svelte/icons/arrow-down';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Merge from '@lucide/svelte/icons/merge';
+  import Split from '@lucide/svelte/icons/split';
+  import Plus from '@lucide/svelte/icons/plus';
+
+  const sheet = $derived(app.currentSheet);
+  const CLEFS: Clef[] = ['treble', 'treble8', 'bass'];
+  let dialogEl = $state<HTMLDialogElement | null>(null);
+
+  $effect(() => {
+    if (!dialogEl) return;
+    if (app.scoreSettingsOpen && !dialogEl.open) dialogEl.showModal();
+    if (!app.scoreSettingsOpen && dialogEl.open) dialogEl.close();
+  });
+
+  function close(): void {
+    app.scoreSettingsOpen = false;
+  }
+
+  function hasVoice2(staffIndex: number): boolean {
+    return sheet.staves[staffIndex]?.measures.some(measure => measure.notes.some(note => note.voice === 2)) ?? false;
+  }
+
+  function voiceValue(value: string): ChoirVoice | null {
+    return (CHOIR_VOICES as string[]).includes(value) ? value as ChoirVoice : null;
+  }
+
+  function tsKey(ts: [number, number]): string {
+    return `${ts[0]}/${ts[1]}`;
+  }
+</script>
+
+<dialog
+  bind:this={dialogEl}
+  class="sheet-dialog"
+  onclose={close}
+  onclick={(event) => { if (event.target === dialogEl) close(); }}
+  aria-labelledby="score-settings-title"
+>
+  <div class="panel">
+    <header>
+      <h2 id="score-settings-title">Score settings</h2>
+      <button class="close" onclick={close} aria-label="Close"><X size={18} /></button>
+    </header>
+
+    <div class="body">
+      <section>
+        <label class="field full">
+          <span>Title</span>
+          <input
+            value={sheet.title}
+            onchange={(event) => app.renameSheet(sheet.id, (event.currentTarget as HTMLInputElement).value.trim() || 'Untitled')}
+          />
+        </label>
+        <div class="grid">
+          <label class="field">
+            <span>Time</span>
+            <select
+              value={tsKey(sheet.timeSignature)}
+              onchange={(event) => {
+                const [a, b] = (event.currentTarget as HTMLSelectElement).value.split('/').map(Number);
+                app.setTimeSignature([a, b]);
+              }}
+            >
+              {#each TIME_SIGNATURES as ts (tsKey(ts))}
+                <option value={tsKey(ts)}>{tsKey(ts)}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="field">
+            <span>Key</span>
+            <select value={sheet.keySignature} onchange={(event) => app.setKeySignature(Number((event.currentTarget as HTMLSelectElement).value))}>
+              {#each KEY_SIGNATURES as key (key.value)}
+                <option value={key.value}>{key.label}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="field">
+            <span>Tempo ♩</span>
+            <input type="number" min="20" max="300" inputmode="numeric" value={sheet.tempo} onchange={(event) => app.setTempo(Number((event.currentTarget as HTMLInputElement).value))} />
+          </label>
+        </div>
+        <div class="row-actions">
+          <span class="muted">Transpose all</span>
+          <button class="btn btn-small" onclick={() => app.transposeScore(-1)}>−1</button>
+          <button class="btn btn-small" onclick={() => app.transposeScore(1)}>+1</button>
+          <button class="btn btn-small" onclick={() => app.transposeScore(-12)}>−8va</button>
+          <button class="btn btn-small" onclick={() => app.transposeScore(12)}>+8va</button>
+          <span class="muted push">{measureCount(sheet)} measures</span>
+        </div>
+      </section>
+
+      <section>
+        <h3>Staves</h3>
+        <p class="muted small">Every staff is a part sung at the same time. Merge two parts onto one staff (e.g. S+A) as voice 1 / voice 2.</p>
+        <ul class="staves">
+          {#each sheet.staves as staff, index (staff.id)}
+            <li>
+              <div class="staff-head">
+                <span class="staff-num">{index + 1}</span>
+                <input
+                  class="name"
+                  value={staff.name ?? ''}
+                  placeholder={staffLabel({ choirVoice: staff.choirVoice }, index)}
+                  onchange={(event) => app.updateStaff(staff.id, { name: (event.currentTarget as HTMLInputElement).value })}
+                  aria-label={`Name of staff ${index + 1}`}
+                />
+                <button class="icon" disabled={index === 0} onclick={() => app.moveStaff(staff.id, -1)} aria-label="Move up"><ArrowUp size={15} /></button>
+                <button class="icon" disabled={index === sheet.staves.length - 1} onclick={() => app.moveStaff(staff.id, 1)} aria-label="Move down"><ArrowDown size={15} /></button>
+                <button class="icon danger" disabled={sheet.staves.length <= 1} onclick={() => { if (confirm(`Remove ${staffLabel(staff, index)} and its notes?`)) app.removeStaff(staff.id); }} aria-label="Remove staff"><Trash2 size={15} /></button>
+              </div>
+              <div class="staff-fields">
+                <label class="field">
+                  <span>{hasVoice2(index) || staff.voice2ChoirVoice ? 'Voice 1 part' : 'Part'}</span>
+                  <select value={staff.choirVoice ?? ''} onchange={(event) => app.updateStaff(staff.id, { choirVoice: voiceValue((event.currentTarget as HTMLSelectElement).value) })}>
+                    <option value="">—</option>
+                    {#each CHOIR_VOICES as voice (voice)}<option value={voice}>{CHOIR_VOICE_LABELS[voice]}</option>{/each}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Clef</span>
+                  <select value={staff.clef} onchange={(event) => app.updateStaff(staff.id, { clef: (event.currentTarget as HTMLSelectElement).value as Clef })}>
+                    {#each CLEFS as clef (clef)}<option value={clef}>{CLEF_LABELS[clef]}</option>{/each}
+                  </select>
+                </label>
+                {#if hasVoice2(index) || staff.voice2ChoirVoice}
+                  <label class="field">
+                    <span>Voice 2 part</span>
+                    <select value={staff.voice2ChoirVoice ?? ''} onchange={(event) => app.updateStaff(staff.id, { voice2ChoirVoice: voiceValue((event.currentTarget as HTMLSelectElement).value) })}>
+                      <option value="">—</option>
+                      {#each CHOIR_VOICES as voice (voice)}<option value={voice}>{CHOIR_VOICE_LABELS[voice]}</option>{/each}
+                    </select>
+                  </label>
+                {/if}
+              </div>
+              <div class="row-actions">
+                {#if hasVoice2(index) || staff.voice2ChoirVoice}
+                  <button class="btn btn-small" onclick={() => app.splitVoices(staff.id)}><Split size={14} /> Split voices into two staves</button>
+                {:else if index < sheet.staves.length - 1}
+                  <button class="btn btn-small" onclick={() => app.mergeWithNextAsVoices(staff.id)}><Merge size={14} /> Merge with {staffLabel(sheet.staves[index + 1], index + 1)} as voices</button>
+                {/if}
+              </div>
+            </li>
+          {/each}
+        </ul>
+        <button class="btn" onclick={() => app.addStaff()}><Plus size={15} /> Add staff</button>
+      </section>
+
+      <section>
+        <h3>View</h3>
+        <label class="field full">
+          <span>Score size {Math.round(app.scoreZoom * 100)}%</span>
+          <input type="range" min="0.6" max="1.4" step="0.05" value={app.scoreZoom} oninput={(event) => app.setScoreZoom(Number((event.currentTarget as HTMLInputElement).value))} />
+        </label>
+      </section>
+    </div>
+  </div>
+</dialog>
+
+<style>
+  .sheet-dialog {
+    width: min(560px, 100vw);
+    max-width: 100vw;
+    max-height: min(88dvh, 900px);
+    margin: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 16px;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 24px 60px rgb(0 0 0 / 0.25);
+  }
+
+  .sheet-dialog::backdrop {
+    background: rgb(10 14 17 / 0.4);
+  }
+
+  @media (max-width: 640px) {
+    .sheet-dialog {
+      width: 100vw;
+      max-height: 90dvh;
+      margin: auto 0 0;
+      border-radius: 16px 16px 0 0;
+    }
+  }
+
+  .panel {
+    display: flex;
+    flex-direction: column;
+    max-height: inherit;
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 16px 10px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+  }
+
+  h3 {
+    margin: 0 0 4px;
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  .close,
+  .icon {
+    display: grid;
+    width: 34px;
+    height: 34px;
+    place-items: center;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .icon:disabled {
+    opacity: 0.3;
+  }
+
+  .icon.danger:hover:not(:disabled) {
+    color: #b91c1c;
+  }
+
+  .body {
+    display: grid;
+    gap: 18px;
+    padding: 14px 16px calc(18px + env(safe-area-inset-bottom));
+    overflow-y: auto;
+  }
+
+  section {
+    display: grid;
+    gap: 10px;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .field {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .field span {
+    color: var(--ink-3);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .field input:not([type='range']),
+  .field select,
+  .name {
+    width: 100%;
+    height: 38px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: white;
+    color: var(--ink);
+    font-size: 14px;
+  }
+
+  .field input[type='range'] {
+    accent-color: var(--accent);
+  }
+
+  .row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .muted {
+    color: var(--ink-3);
+    font-size: 12px;
+  }
+
+  .small {
+    margin: 0;
+  }
+
+  .push {
+    margin-left: auto;
+  }
+
+  .staves {
+    display: grid;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .staves li {
+    display: grid;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--bg);
+  }
+
+  .staff-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .staff-num {
+    display: grid;
+    width: 24px;
+    height: 24px;
+    flex: none;
+    place-items: center;
+    border-radius: 999px;
+    background: var(--ink);
+    color: white;
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .name {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .staff-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 8px;
+  }
+</style>

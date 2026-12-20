@@ -1,25 +1,43 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
+  import { flushSync, onDestroy, tick, untrack } from 'svelte';
   import { app } from '$lib/state.svelte';
   import {
     CHOIR_VOICES,
     CHOIR_VOICE_LABELS,
+    CLEF_LABELS,
+    choirVoiceClef,
     genId,
     noteToMidiInKey,
     type Accidental,
     type ChoirVoice,
+    type Clef,
     type Duration,
   } from '$lib/music';
   import { ensureAudioReady, playMidi } from '$lib/audio';
-  import { importSourceFile } from '$lib/source-import';
+  import { importSourceFile, rotatePageBlob } from '$lib/source-import';
   import {
-    clamp01,
+    MAX_STAFF_STEP,
+    MIDDLE_LINE_STEP,
+    MIN_STAFF_STEP,
     createTraceProject,
+    ledgerSteps,
     markPitch,
+    markPoint,
+    moveRow,
     normalizeTraceRow,
+    pickRowAtPoint,
+    resizeRowWithHandle,
+    rowFromDrag,
+    rowHandlePoints,
+    rowLineY,
     rowMarksToMeasures,
+    rowStepY,
     snapPointToRow,
+    sortedTraceRows,
+    syncRowMarks,
     traceProjectToStaffUpdates,
+    type PagePoint,
+    type RowHandle,
     type TraceMark,
     type TraceProject,
     type TraceRow,
@@ -27,85 +45,158 @@
   import {
     loadTraceAsset,
     loadTraceProject,
+    replaceTraceAsset,
     replaceTraceProject,
     saveTraceProject,
   } from '$lib/trace-storage';
   import OsmdStaffRenderer from '$lib/components/OsmdStaffRenderer.svelte';
+  import Camera from '@lucide/svelte/icons/camera';
+  import Check from '@lucide/svelte/icons/check';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronLeft from '@lucide/svelte/icons/chevron-left';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import ChevronUp from '@lucide/svelte/icons/chevron-up';
+  import EllipsisVertical from '@lucide/svelte/icons/ellipsis-vertical';
   import FileUp from '@lucide/svelte/icons/file-up';
-  import MousePointer2 from '@lucide/svelte/icons/mouse-pointer-2';
+  import Hand from '@lucide/svelte/icons/hand';
+  import List from '@lucide/svelte/icons/list';
+  import Maximize2 from '@lucide/svelte/icons/maximize-2';
   import Music2 from '@lucide/svelte/icons/music-2';
-  import Play from '@lucide/svelte/icons/play';
   import Redo2 from '@lucide/svelte/icons/redo-2';
+  import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+  import RotateCw from '@lucide/svelte/icons/rotate-cw';
   import Rows3 from '@lucide/svelte/icons/rows-3';
   import Save from '@lucide/svelte/icons/save';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Undo2 from '@lucide/svelte/icons/undo-2';
+  import Volume2 from '@lucide/svelte/icons/volume-2';
   import X from '@lucide/svelte/icons/x';
   import ZoomIn from '@lucide/svelte/icons/zoom-in';
   import ZoomOut from '@lucide/svelte/icons/zoom-out';
 
-  type Tool = 'select' | 'row' | 'note';
-  type ResizeHandle = 'nw' | 'ne' | 'sw' | 'se';
-  type DragState =
-    | { kind: 'draw-row'; pointerId: number; startX: number; startY: number }
-    | { kind: 'move-row'; pointerId: number; rowId: string; startX: number; startY: number; original: TraceRow; before: TraceProject }
-    | { kind: 'resize-row'; pointerId: number; rowId: string; startX: number; startY: number; original: TraceRow; handle: ResizeHandle; before: TraceProject }
-    | { kind: 'move-mark'; pointerId: number; markId: string; before: TraceProject };
+  type Tool = 'hand' | 'row' | 'note';
+  type Gesture =
+    | { kind: 'pan'; pointerId: number; startX: number; startY: number; scrollLeft: number; scrollTop: number; moved: boolean; tapRowId: string | null }
+    | { kind: 'draw-row'; pointerId: number; start: PagePoint; current: PagePoint }
+    | { kind: 'move-row'; pointerId: number; rowId: string; start: PagePoint; original: TraceRow; before: TraceProject; moved: boolean }
+    | { kind: 'resize-row'; pointerId: number; rowId: string; handle: RowHandle; original: TraceRow; before: TraceProject }
+    | { kind: 'move-mark'; pointerId: number; markId: string; startX: number; startY: number; before: TraceProject; moved: boolean }
+    | { kind: 'place-note'; pointerId: number; rowId: string }
+    | { kind: 'pinch'; startDistance: number; startZoom: number; anchor: PagePoint }
+    | { kind: 'blocked' };
+  type Ghost = {
+    rowId: string;
+    x: number;
+    y: number;
+    staffStep: number;
+    /** Pointer position in stage pixels, used to float the pitch label above the finger. */
+    labelX: number;
+    labelY: number;
+    touch: boolean;
+  };
 
-  const DURATIONS: Array<{ value: Duration; short: string }> = [
-    { value: '1', short: '1' },
-    { value: '2', short: '2' },
-    { value: '4', short: '4' },
-    { value: '8', short: '8' },
-    { value: '16', short: '16' },
+  const DURATIONS: Array<{ value: Duration; label: string; key: string }> = [
+    { value: '1', label: 'Whole note', key: '7' },
+    { value: '2', label: 'Half note', key: '6' },
+    { value: '4', label: 'Quarter note', key: '5' },
+    { value: '8', label: 'Eighth note', key: '4' },
+    { value: '16', label: 'Sixteenth note', key: '3' },
   ];
-  const ACCIDENTALS: Array<{ value: Accidental; label: string }> = [
-    { value: '', label: 'Key' },
-    { value: '#', label: '♯' },
-    { value: 'b', label: '♭' },
-    { value: 'n', label: '♮' },
+  const ACCIDENTALS: Array<{ value: Accidental; label: string; title: string }> = [
+    { value: '', label: 'Key', title: 'Follow the key signature' },
+    { value: '#', label: '♯', title: 'Sharp' },
+    { value: 'b', label: '♭', title: 'Flat' },
+    { value: 'n', label: '♮', title: 'Natural' },
   ];
+  const VOICE_COLORS: Record<ChoirVoice, string> = {
+    soprano: '#2563eb',
+    alto: '#9333ea',
+    tenor: '#d97706',
+    bass: '#059669',
+  };
+  const ZOOM_MIN = 0.04;
+  const ZOOM_MAX = 6;
+  /** Phones in portrait, and phones in landscape (short + touch). */
+  const PHONE_QUERY = '(max-width: 899.98px), (max-height: 520px) and (pointer: coarse)';
+  const COARSE_QUERY = '(pointer: coarse)';
 
+  // --- persistent project state -------------------------------------------------
   let project = $state<TraceProject | null>(null);
   let pageUrls = $state<Record<string, string>>({});
   let pageIndex = $state(0);
-  let tool = $state<Tool>('select');
-  let zoom = $state(0.65);
+  let undoHistory = $state<TraceProject[]>([]);
+  let redoHistory = $state<TraceProject[]>([]);
+
+  // --- editing state --------------------------------------------------------------
+  let tool = $state<Tool>('hand');
   let selectedRowId = $state<string | null>(null);
   let selectedMarkId = $state<string | null>(null);
+  let lastPlacedId = $state<string | null>(null);
   let selectedVoice = $state<ChoirVoice>('soprano');
-  let selectedTargetStaffId = $state('');
   let selectedDuration = $state<Duration>('4');
   let selectedAccidental = $state<Accidental>('');
   let dotMode = $state(false);
   let restMode = $state(false);
   let chordMode = $state(false);
+
+  // --- view state -----------------------------------------------------------------
+  let zoom = $state(0.5);
+  let fitZoom = $state(0.5);
+  let fitMode = $state(true);
+  let isPhone = $state(typeof window !== 'undefined' && !!window.matchMedia?.(PHONE_QUERY).matches);
+  let coarse = $state(typeof window !== 'undefined' && !!window.matchMedia?.(COARSE_QUERY).matches);
+  let sheetOpen = $state(false);
+  let menuOpen = $state(false);
+  let gesture = $state.raw<Gesture | null>(null);
+  let ghost = $state.raw<Ghost | null>(null);
+  let hoverCursor = $state('');
+  let canvasEl = $state<HTMLDivElement | null>(null);
+  let stageEl = $state<HTMLDivElement | null>(null);
+
+  // --- status ---------------------------------------------------------------------
   let loading = $state(false);
   let importing = $state(false);
+  let rotating = $state(false);
   let saveStatus = $state<'idle' | 'saving' | 'saved' | 'error'>('idle');
   let message = $state('');
   let errorMessage = $state('');
-  let draftRow = $state<{ x: number; y: number; width: number; height: number } | null>(null);
-  let drag = $state<DragState | null>(null);
-  let overlaySvg = $state<SVGSVGElement | null>(null);
-  let undoHistory = $state<TraceProject[]>([]);
-  let redoHistory = $state<TraceProject[]>([]);
+  let messageTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // --- non-reactive bookkeeping ---------------------------------------------------
+  const pointers = new Map<number, { x: number; y: number }>();
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let saveQueue: Promise<void> = Promise.resolve();
   let dirtyRevision = 0;
   let savedRevision = 0;
   let loadGeneration = 0;
 
+  // --- derived --------------------------------------------------------------------
   const currentPage = $derived(project?.pages[pageIndex] ?? null);
   const currentPageUrl = $derived(currentPage ? pageUrls[currentPage.id] ?? '' : '');
   const pageRows = $derived(project?.rows.filter(row => row.pageId === currentPage?.id) ?? []);
-  const selectedRow = $derived(project?.rows.find(row => row.id === selectedRowId) ?? null);
+  const rowsById = $derived(new Map((project?.rows ?? []).map(row => [row.id, row])));
+  const pageMarks = $derived(project?.marks.filter(mark => rowsById.get(mark.rowId)?.pageId === currentPage?.id) ?? []);
+  const orderedRows = $derived(project ? sortedTraceRows(project) : []);
+  const rowNames = $derived.by(() => {
+    const counts: Partial<Record<ChoirVoice, number>> = {};
+    const names = new Map<string, string>();
+    for (const row of orderedRows) {
+      counts[row.choirVoice] = (counts[row.choirVoice] ?? 0) + 1;
+      names.set(row.id, `${CHOIR_VOICE_LABELS[row.choirVoice]} ${counts[row.choirVoice]}`);
+    }
+    return names;
+  });
+  const markCounts = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const mark of project?.marks ?? []) counts.set(mark.rowId, (counts.get(mark.rowId) ?? 0) + 1);
+    return counts;
+  });
+  const selectedRow = $derived(selectedRowId ? rowsById.get(selectedRowId) ?? null : null);
   const selectedMark = $derived(project?.marks.find(mark => mark.id === selectedMarkId) ?? null);
-  const selectedRowMarks = $derived(project && selectedRow
-    ? project.marks.filter(mark => mark.rowId === selectedRow.id)
-    : []);
+  /** The note the pitch / delete / listen actions apply to: the selection, else the last placed note. */
+  const activeMark = $derived(selectedMark ?? project?.marks.find(mark => mark.id === lastPlacedId) ?? null);
+  const activeMarkRow = $derived(activeMark ? rowsById.get(activeMark.rowId) ?? null : null);
+  const pageHasRows = $derived(pageRows.length > 0);
   const targetStaff = $derived(selectedRow
     ? app.currentSheet.staves.find(staff => staff.id === selectedRow.targetStaffId) ?? null
     : null);
@@ -120,14 +211,108 @@
     ...app.currentSheet,
     staves: previewStaff ? [previewStaff] : [],
   });
+  const zoomPercent = $derived(Math.round((zoom / Math.max(fitZoom, 1e-6)) * 100));
+  const stageWidth = $derived(currentPage ? currentPage.width * zoom : 0);
+  const stageHeight = $derived(currentPage ? currentPage.height * zoom : 0);
+  /** Convert CSS pixels to page (SVG user) units at the current zoom. */
+  const unit = $derived(1 / Math.max(zoom, 1e-6));
+  const draftRow = $derived(gesture?.kind === 'draw-row' && currentPage
+    ? rowFromDrag(gesture.start, gesture.current, {
+        id: 'draft',
+        pageId: currentPage.id,
+        choirVoice: selectedVoice,
+        clef: 'treble',
+        targetStaffId: '',
+      })
+    : null);
+  const ghostText = $derived.by(() => {
+    if (!ghost) return '';
+    const row = rowsById.get(ghost.rowId);
+    if (!row) return '';
+    const active = gesture;
+    if (active?.kind === 'move-mark') {
+      const moving = project?.marks.find(mark => mark.id === active.markId);
+      return moving ? markLabel(row, moving) : '';
+    }
+    return restMode ? 'Rest' : pitchLabel(row, ghost.staffStep, selectedAccidental);
+  });
+  const hint = $derived(
+    tool === 'row'
+      ? 'Drag from the top staff line’s left end to the bottom line’s right end'
+      : tool === 'note'
+        ? (coarse ? 'Touch a staff, slide to the pitch, lift to place' : 'Click a staff to place a note · drag notes to fix them')
+        : (coarse ? 'Drag to pan · pinch to zoom · tap a row or note' : 'Drag to pan · Ctrl+wheel to zoom · drag rows, handles and notes'),
+  );
 
+  // --- helpers --------------------------------------------------------------------
   function cloneProject(value: TraceProject): TraceProject {
-    // Svelte wraps `$state` objects in proxies, which cannot be passed directly
-    // to structuredClone. Trace projects contain JSON-safe data only, so this
-    // also gives history and persistence a clean, non-reactive snapshot.
+    // `$state` proxies cannot go through structuredClone; the data is JSON-safe.
     return JSON.parse(JSON.stringify(value)) as TraceProject;
   }
 
+  function clamp(value: number, min: number, max: number): number {
+    return Math.max(min, Math.min(max, value));
+  }
+
+  function showMessage(text: string): void {
+    message = text;
+    if (messageTimer) clearTimeout(messageTimer);
+    messageTimer = setTimeout(() => { message = ''; }, 3600);
+  }
+
+  function voiceColor(voice: ChoirVoice): string {
+    return VOICE_COLORS[voice];
+  }
+
+  function staffForVoice(voice: ChoirVoice) {
+    const staves = app.currentSheet.staves;
+    return staves.find(staff => staff.choirVoice === voice)
+      ?? staves.find(staff => staff.voice2ChoirVoice === voice)
+      ?? staves[0]
+      ?? null;
+  }
+
+  function clefForVoice(voice: ChoirVoice): Clef {
+    const staves = app.currentSheet.staves;
+    const staff = staves.find(candidate => candidate.choirVoice === voice);
+    if (staff) return staff.clef;
+    const lower = staves.find(candidate => candidate.voice2ChoirVoice === voice);
+    if (lower) return lower.voice2Clef ?? lower.clef;
+    return choirVoiceClef(voice);
+  }
+
+  /** Rows for the lower part of a merged staff (e.g. alto on an S+A staff) go to voice 2. */
+  function voiceForRow(row: TraceRow): 1 | 2 {
+    const staff = app.currentSheet.staves.find(candidate => candidate.id === row.targetStaffId);
+    return staff?.voice2ChoirVoice === row.choirVoice && staff.choirVoice !== row.choirVoice ? 2 : 1;
+  }
+
+  function staffName(staffId: string): string {
+    const index = app.currentSheet.staves.findIndex(staff => staff.id === staffId);
+    const staff = app.currentSheet.staves[index];
+    if (!staff) return 'Missing staff';
+    return staff.name?.trim() || (staff.choirVoice ? CHOIR_VOICE_LABELS[staff.choirVoice] : `Staff ${index + 1}`);
+  }
+
+  function accidentalLabel(accidental: Accidental): string {
+    return accidental === '#' ? '♯' : accidental === 'b' ? '♭' : accidental === 'n' ? '♮' : '';
+  }
+
+  function pitchLabel(row: TraceRow, staffStep: number, accidental: Accidental = ''): string {
+    const pitch = markPitch(row, { staffStep } as TraceMark);
+    return `${pitch.noteName}${accidentalLabel(accidental)}${pitch.octave}`;
+  }
+
+  function markLabel(row: TraceRow, mark: TraceMark): string {
+    if (mark.isRest) return 'Rest';
+    return pitchLabel(row, mark.staffStep, mark.accidental);
+  }
+
+  function durationName(duration: Duration): string {
+    return DURATIONS.find(item => item.value === duration)?.label ?? duration;
+  }
+
+  // --- loading / persistence ------------------------------------------------------
   function clearPageUrls(): void {
     for (const url of Object.values(pageUrls)) URL.revokeObjectURL(url);
     pageUrls = {};
@@ -153,13 +338,23 @@
     }
   }
 
+  function resetSelection(): void {
+    selectedRowId = null;
+    selectedMarkId = null;
+    lastPlacedId = null;
+    gesture = null;
+    ghost = null;
+    pointers.clear();
+  }
+
   async function hydrate(sheetId: string): Promise<void> {
     const generation = ++loadGeneration;
     loading = true;
     errorMessage = '';
     message = '';
-    selectedRowId = null;
-    selectedMarkId = null;
+    sheetOpen = false;
+    menuOpen = false;
+    resetSelection();
     try {
       const stored = await loadTraceProject(sheetId);
       if (generation !== loadGeneration) return;
@@ -167,11 +362,13 @@
       pageIndex = 0;
       undoHistory = [];
       redoHistory = [];
+      fitMode = true;
       if (stored) {
         await createPageUrls(stored, generation);
-        const firstRow = stored.rows[0];
+        const firstRow = sortedTraceRows(stored).find(row => row.pageId === stored.pages[0]?.id);
         if (firstRow) selectRow(firstRow);
-        message = 'Reference restored from this browser';
+        tool = 'hand';
+        showMessage('Reference restored from this browser');
       } else {
         untrack(clearPageUrls);
       }
@@ -188,52 +385,7 @@
   $effect(() => {
     const open = app.traceOpen;
     const sheetId = app.currentSheetId;
-    if (open) void hydrate(sheetId);
-  });
-
-  $effect(() => {
-    if (!app.traceOpen) return;
-    function onKeydown(event: KeyboardEvent): void {
-      const element = event.target as HTMLElement;
-      if (element.tagName === 'INPUT' || element.tagName === 'SELECT' || element.tagName === 'TEXTAREA') return;
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
-        event.preventDefault();
-        event.shiftKey ? redo() : undo();
-        return;
-      }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') {
-        event.preventDefault();
-        redo();
-        return;
-      }
-      if (event.key === 'Delete' || event.key === 'Backspace') {
-        if (selectedMarkId) {
-          event.preventDefault();
-          deleteSelectedMark();
-        } else if (selectedRowId) {
-          event.preventDefault();
-          deleteSelectedRow();
-        }
-        return;
-      }
-      if (selectedMark && selectedRow && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-        event.preventDefault();
-        shiftSelectedPitch(event.key === 'ArrowUp' ? 1 : -1);
-        return;
-      }
-      if (event.key === 'Escape') {
-        if (tool !== 'select') tool = 'select';
-        else void closeWorkspace();
-      }
-    }
-    document.addEventListener('keydown', onKeydown, { capture: true });
-    return () => document.removeEventListener('keydown', onKeydown, { capture: true });
-  });
-
-  onDestroy(() => {
-    loadGeneration += 1;
-    clearPageUrls();
-    if (saveTimer) void flushSave();
+    if (open) untrack(() => { void hydrate(sheetId); });
   });
 
   function scheduleSave(): void {
@@ -270,10 +422,21 @@
   }
 
   async function closeWorkspace(): Promise<void> {
+    cancelGesture();
     await flushSave();
+    sheetOpen = false;
+    menuOpen = false;
     app.closeTraceImage();
   }
 
+  onDestroy(() => {
+    loadGeneration += 1;
+    clearPageUrls();
+    if (messageTimer) clearTimeout(messageTimer);
+    if (saveTimer) void flushSave();
+  });
+
+  // --- history --------------------------------------------------------------------
   function setProjectWithoutHistory(next: TraceProject): void {
     project = { ...next, updatedAt: Date.now() };
   }
@@ -282,295 +445,139 @@
     if (!project) return;
     const before = cloneProject(project);
     const next = change(cloneProject(project));
-    undoHistory = [...undoHistory, before].slice(-80);
+    undoHistory = [...undoHistory, before].slice(-100);
     redoHistory = [];
     setProjectWithoutHistory(next);
     scheduleSave();
   }
 
   function finishDragHistory(before: TraceProject): void {
-    if (!project || JSON.stringify(before) === JSON.stringify(project)) return;
-    undoHistory = [...undoHistory, before].slice(-80);
+    if (!project || JSON.stringify(before.rows) + JSON.stringify(before.marks) === JSON.stringify(project.rows) + JSON.stringify(project.marks)) return;
+    undoHistory = [...undoHistory, before].slice(-100);
     redoHistory = [];
     scheduleSave();
   }
 
-  function undo(): void {
+  function dropStaleSelection(): void {
     if (!project) return;
-    const previous = undoHistory[undoHistory.length - 1];
-    if (!previous) return;
-    redoHistory = [...redoHistory, cloneProject(project)].slice(-80);
-    undoHistory = undoHistory.slice(0, -1);
-    project = cloneProject(previous);
     if (selectedRowId && !project.rows.some(row => row.id === selectedRowId)) selectedRowId = null;
     if (selectedMarkId && !project.marks.some(mark => mark.id === selectedMarkId)) selectedMarkId = null;
+    if (lastPlacedId && !project.marks.some(mark => mark.id === lastPlacedId)) lastPlacedId = null;
+  }
+
+  function undo(): void {
+    if (!project) return;
+    cancelGesture();
+    const previous = undoHistory[undoHistory.length - 1];
+    if (!previous) return;
+    redoHistory = [...redoHistory, cloneProject(project)].slice(-100);
+    undoHistory = undoHistory.slice(0, -1);
+    project = cloneProject(previous);
+    dropStaleSelection();
     scheduleSave();
   }
 
   function redo(): void {
     if (!project) return;
+    cancelGesture();
     const next = redoHistory[redoHistory.length - 1];
     if (!next) return;
-    undoHistory = [...undoHistory, cloneProject(project)].slice(-80);
+    undoHistory = [...undoHistory, cloneProject(project)].slice(-100);
     redoHistory = redoHistory.slice(0, -1);
     project = cloneProject(next);
+    dropStaleSelection();
     scheduleSave();
   }
 
-  function roleColor(voice: ChoirVoice): string {
-    return {
-      soprano: '#2563eb',
-      alto: '#7c3aed',
-      tenor: '#d97706',
-      bass: '#059669',
-    }[voice];
-  }
-
-  function voiceStaff(voice: ChoirVoice): string {
-    return app.currentSheet.staves.find(staff => staff.choirVoice === voice)?.id
-      ?? app.currentSheet.staves[0]?.id
-      ?? '';
-  }
-
-  function chooseVoice(voice: ChoirVoice): void {
-    selectedVoice = voice;
-    selectedTargetStaffId = voiceStaff(voice);
-  }
-
+  // --- selection ------------------------------------------------------------------
   function selectRow(row: TraceRow): void {
     selectedRowId = row.id;
-    selectedMarkId = null;
+    if (selectedMark && selectedMark.rowId !== row.id) selectedMarkId = null;
     selectedVoice = row.choirVoice;
-    selectedTargetStaffId = row.targetStaffId;
   }
 
-  function pagePoint(event: PointerEvent): { x: number; y: number } | null {
-    if (!overlaySvg) return null;
-    const rect = overlaySvg.getBoundingClientRect();
-    if (!rect.width || !rect.height) return null;
-    return {
-      x: clamp01((event.clientX - rect.left) / rect.width),
-      y: clamp01((event.clientY - rect.top) / rect.height),
-    };
-  }
+  /** Note-input settings to restore once an inspected note is deselected. */
+  let inputDefaults: { duration: Duration; accidental: Accidental; dot: boolean; rest: boolean; chord: boolean } | null = null;
 
-  function capturePointer(pointerId: number): void {
-    if (overlaySvg && !overlaySvg.hasPointerCapture(pointerId)) overlaySvg.setPointerCapture(pointerId);
-  }
-
-  function releasePointer(pointerId: number): void {
-    if (overlaySvg?.hasPointerCapture(pointerId)) overlaySvg.releasePointerCapture(pointerId);
-  }
-
-  function rowAtPoint(x: number, y: number): TraceRow | null {
-    return [...pageRows].reverse().find(row =>
-      x >= row.x && x <= row.x + row.width && y >= row.y && y <= row.y + row.height
-    ) ?? null;
-  }
-
-  function handleStagePointerDown(event: PointerEvent): void {
-    if (!project || !currentPage) return;
-    const point = pagePoint(event);
-    if (!point) return;
-
-    if (tool === 'row') {
-      event.preventDefault();
-      capturePointer(event.pointerId);
-      draftRow = { x: point.x, y: point.y, width: 0, height: 0 };
-      drag = { kind: 'draw-row', pointerId: event.pointerId, startX: point.x, startY: point.y };
-      return;
+  function selectMark(mark: TraceMark): void {
+    if (!selectedMarkId || !inputDefaults) {
+      inputDefaults = { duration: selectedDuration, accidental: selectedAccidental, dot: dotMode, rest: restMode, chord: chordMode };
     }
-
-    if (tool === 'note') {
-      const row = selectedRow?.pageId === currentPage.id ? selectedRow : rowAtPoint(point.x, point.y);
-      if (!row) {
-        message = 'Select a row before placing notes';
-        return;
-      }
-      if (selectedRowId !== row.id) selectRow(row);
-      addMark(row, point.x, point.y);
-      return;
-    }
-
-    selectedMarkId = null;
-    selectedRowId = null;
-  }
-
-  function handleStagePointerMove(event: PointerEvent): void {
-    const active = drag;
-    if (!active || active.pointerId !== event.pointerId || !project) return;
-    const point = pagePoint(event);
-    if (!point) return;
-    event.preventDefault();
-
-    if (active.kind === 'draw-row') {
-      draftRow = {
-        x: Math.min(active.startX, point.x),
-        y: Math.min(active.startY, point.y),
-        width: Math.abs(point.x - active.startX),
-        height: Math.abs(point.y - active.startY),
-      };
-      return;
-    }
-
-    if (active.kind === 'move-row') {
-      const dx = point.x - active.startX;
-      const dy = point.y - active.startY;
-      const moved = normalizeTraceRow({
-        ...active.original,
-        x: Math.max(0, Math.min(1 - active.original.width, active.original.x + dx)),
-        y: Math.max(0, Math.min(1 - active.original.height, active.original.y + dy)),
-      });
-      setProjectWithoutHistory({
-        ...project,
-        rows: project.rows.map(row => row.id === moved.id ? moved : row),
-      });
-      return;
-    }
-
-    if (active.kind === 'resize-row') {
-      const left = active.original.x;
-      const top = active.original.y;
-      const right = left + active.original.width;
-      const bottom = top + active.original.height;
-      const nextLeft = active.handle.includes('w') ? point.x : left;
-      const nextRight = active.handle.includes('e') ? point.x : right;
-      const nextTop = active.handle.includes('n') ? point.y : top;
-      const nextBottom = active.handle.includes('s') ? point.y : bottom;
-      const resized = normalizeTraceRow({
-        ...active.original,
-        x: Math.min(nextLeft, nextRight - 0.02),
-        y: Math.min(nextTop, nextBottom - 0.03),
-        width: Math.max(0.02, Math.abs(nextRight - nextLeft)),
-        height: Math.max(0.03, Math.abs(nextBottom - nextTop)),
-      });
-      setProjectWithoutHistory({
-        ...project,
-        rows: project.rows.map(row => row.id === resized.id ? resized : row),
-      });
-      return;
-    }
-
-    const mark = project.marks.find(candidate => candidate.id === active.markId);
-    const row = mark ? project.rows.find(candidate => candidate.id === mark.rowId) : null;
-    if (!mark || !row) return;
-    const snapped = snapPointToRow(row, point.x, point.y);
-    setProjectWithoutHistory({
-      ...project,
-      marks: project.marks.map(candidate => candidate.id === mark.id ? {
-        ...candidate,
-        x: snapped.x,
-        y: candidate.isRest ? row.y + row.height * 0.5 : snapped.y,
-        staffStep: snapped.staffStep,
-      } : candidate),
-    });
-  }
-
-  function handleStagePointerUp(event: PointerEvent): void {
-    const active = drag;
-    if (!active || active.pointerId !== event.pointerId) return;
-    releasePointer(event.pointerId);
-
-    if (active.kind === 'draw-row') {
-      const rectangle = draftRow;
-      draftRow = null;
-      drag = null;
-      if (!project || !currentPage || !rectangle || rectangle.width < 0.04 || rectangle.height < 0.035) {
-        message = 'Draw a wider rectangle around the five staff lines';
-        return;
-      }
-      const targetStaffId = selectedTargetStaffId || voiceStaff(selectedVoice);
-      if (!targetStaffId) {
-        errorMessage = 'Add a destination staff before drawing a source row';
-        return;
-      }
-      const row: TraceRow = normalizeTraceRow({
-        id: genId(),
-        pageId: currentPage.id,
-        ...rectangle,
-        choirVoice: selectedVoice,
-        clef: selectedVoice === 'bass' ? 'bass' : 'treble',
-        targetStaffId,
-      });
-      commitProject(value => ({ ...value, rows: [...value.rows, row] }));
-      selectRow(row);
-      tool = 'note';
-      message = `${CHOIR_VOICE_LABELS[row.choirVoice]} row added. Click notes from left to right.`;
-      return;
-    }
-
-    drag = null;
-    finishDragHistory(active.before);
-  }
-
-  function beginRowMove(event: PointerEvent, row: TraceRow): void {
-    // In note mode the row is the click target, but the stage owns note
-    // creation. Let the event bubble so handleStagePointerDown can add it.
-    if (tool === 'note') return;
-    event.stopPropagation();
-    if (tool !== 'select' || !project) {
-      selectRow(row);
-      return;
-    }
-    const point = pagePoint(event);
-    if (!point) return;
-    selectRow(row);
-    capturePointer(event.pointerId);
-    drag = {
-      kind: 'move-row',
-      pointerId: event.pointerId,
-      rowId: row.id,
-      startX: point.x,
-      startY: point.y,
-      original: cloneProject(project).rows.find(candidate => candidate.id === row.id)!,
-      before: cloneProject(project),
-    };
-  }
-
-  function beginRowResize(event: PointerEvent, row: TraceRow, handle: ResizeHandle): void {
-    if (tool !== 'select') return;
-    event.stopPropagation();
-    if (!project) return;
-    selectRow(row);
-    const point = pagePoint(event);
-    if (!point) return;
-    tool = 'select';
-    capturePointer(event.pointerId);
-    drag = {
-      kind: 'resize-row',
-      pointerId: event.pointerId,
-      rowId: row.id,
-      startX: point.x,
-      startY: point.y,
-      original: cloneProject(project).rows.find(candidate => candidate.id === row.id)!,
-      handle,
-      before: cloneProject(project),
-    };
-  }
-
-  function beginMarkMove(event: PointerEvent, mark: TraceMark): void {
-    event.stopPropagation();
-    if (!project) return;
     selectedMarkId = mark.id;
     selectedRowId = mark.rowId;
+    const row = rowsById.get(mark.rowId);
+    if (row) selectedVoice = row.choirVoice;
     selectedDuration = mark.duration;
     selectedAccidental = mark.accidental;
     dotMode = mark.dotted;
     restMode = mark.isRest;
-    chordMode = !!mark.chord;
-    if (tool === 'row') return;
-    capturePointer(event.pointerId);
-    drag = { kind: 'move-mark', pointerId: event.pointerId, markId: mark.id, before: cloneProject(project) };
+    chordMode = mark.chord;
   }
 
-  function addMark(row: TraceRow, x: number, y: number): void {
-    const snapped = snapPointToRow(row, x, y);
+  function clearMarkSelection(): void {
+    selectedMarkId = null;
+    if (inputDefaults) {
+      selectedDuration = inputDefaults.duration;
+      selectedAccidental = inputDefaults.accidental;
+      dotMode = inputDefaults.dot;
+      restMode = inputDefaults.rest;
+      chordMode = inputDefaults.chord;
+      inputDefaults = null;
+    }
+  }
+
+  function setTool(next: Tool): void {
+    cancelGesture();
+    tool = next;
+    menuOpen = false;
+    if (next === 'row' || next === 'note') clearMarkSelection();
+    if (next === 'note' && !selectedRow && pageRows.length === 0) showMessage('Draw a staff row first, then place notes on it');
+  }
+
+  function chooseVoice(voice: ChoirVoice): void {
+    selectedVoice = voice;
+    if (tool !== 'row') setTool('row');
+  }
+
+  function goToPage(nextIndex: number): void {
+    const activeProject = project;
+    if (!activeProject) return;
+    cancelGesture();
+    pageIndex = clamp(nextIndex, 0, activeProject.pages.length - 1);
+    const pageId = activeProject.pages[pageIndex]?.id;
+    selectedRowId = sortedTraceRows(activeProject).find(row => row.pageId === pageId)?.id ?? null;
+    selectedMarkId = null;
+    if (canvasEl) canvasEl.scrollTop = 0;
+  }
+
+  function focusRow(row: TraceRow): void {
+    if (!project) return;
+    const index = project.pages.findIndex(page => page.id === row.pageId);
+    if (index !== pageIndex && index >= 0) goToPage(index);
+    selectRow(row);
+    void tick().then(() => scrollRowIntoView(row));
+  }
+
+  function scrollRowIntoView(row: TraceRow): void {
+    if (!canvasEl || !stageEl) return;
+    const stageRect = stageEl.getBoundingClientRect();
+    const viewRect = canvasEl.getBoundingClientRect();
+    const rowTop = stageRect.top + (row.y - row.height) * stageRect.height;
+    const rowBottom = stageRect.top + (row.y + row.height * 2) * stageRect.height;
+    if (rowTop < viewRect.top || rowBottom > viewRect.bottom) {
+      canvasEl.scrollTop += rowTop - viewRect.top - 24;
+    }
+  }
+
+  // --- note editing ---------------------------------------------------------------
+  function addMark(row: TraceRow, x: number, staffStep: number): void {
+    const step = restMode ? MIDDLE_LINE_STEP : staffStep;
     const mark: TraceMark = {
       id: genId(),
       rowId: row.id,
-      x: snapped.x,
-      y: restMode ? row.y + row.height * 0.5 : snapped.y,
-      staffStep: snapped.staffStep,
+      x,
+      y: rowStepY(row, x, step),
+      staffStep: step,
       duration: selectedDuration,
       dotted: dotMode,
       isRest: restMode,
@@ -578,8 +585,7 @@
       chord: chordMode && !restMode,
     };
     commitProject(value => ({ ...value, marks: [...value.marks, mark] }));
-    selectedMarkId = mark.id;
-    message = restMode ? 'Rest added' : `${markLabel(row, mark)} added`;
+    lastPlacedId = mark.id;
     if (!restMode) void audition(row, mark);
   }
 
@@ -590,69 +596,87 @@
     playMidi(noteToMidiInKey(pitch.noteName, mark.accidental, pitch.octave, app.currentSheet.keySignature), 0.5);
   }
 
-  function accidentalLabel(accidental: Accidental): string {
-    return accidental === '#' ? '♯' : accidental === 'b' ? '♭' : accidental === 'n' ? '♮' : '';
-  }
-
-  function markLabel(row: TraceRow, mark: TraceMark): string {
-    if (mark.isRest) return 'Rest';
-    const pitch = markPitch(row, mark);
-    return `${pitch.noteName}${accidentalLabel(mark.accidental)}${pitch.octave}`;
-  }
-
-  function updateSelectedMark(patch: Partial<TraceMark>): void {
-    if (!selectedMarkId) return;
+  function updateMark(markId: string, patch: Partial<TraceMark>): void {
     commitProject(value => ({
       ...value,
-      marks: value.marks.map(mark => mark.id === selectedMarkId ? { ...mark, ...patch } : mark),
+      marks: value.marks.map(mark => {
+        if (mark.id !== markId) return mark;
+        const next = { ...mark, ...patch };
+        const row = value.rows.find(candidate => candidate.id === next.rowId);
+        return row ? { ...next, y: markPoint(row, next).y } : next;
+      }),
     }));
   }
 
   function chooseDuration(duration: Duration): void {
     selectedDuration = duration;
-    if (selectedMark) updateSelectedMark({ duration });
+    if (selectedMark) updateMark(selectedMark.id, { duration });
   }
 
   function chooseAccidental(accidental: Accidental): void {
     selectedAccidental = accidental;
-    if (selectedMark && !selectedMark.isRest) updateSelectedMark({ accidental });
+    if (selectedMark && !selectedMark.isRest) updateMark(selectedMark.id, { accidental });
   }
 
   function toggleDot(): void {
     dotMode = !dotMode;
-    if (selectedMark) updateSelectedMark({ dotted: dotMode });
+    if (selectedMark) updateMark(selectedMark.id, { dotted: dotMode });
   }
 
   function toggleRest(): void {
     restMode = !restMode;
-    if (selectedMark) updateSelectedMark({ isRest: restMode, chord: false, accidental: restMode ? '' : selectedAccidental });
+    if (selectedMark) {
+      updateMark(selectedMark.id, {
+        isRest: restMode,
+        chord: false,
+        accidental: restMode ? '' : selectedAccidental,
+        staffStep: restMode ? MIDDLE_LINE_STEP : selectedMark.staffStep,
+      });
+    }
   }
 
   function toggleChord(): void {
     chordMode = !chordMode;
-    if (selectedMark && !selectedMark.isRest) updateSelectedMark({ chord: chordMode });
+    if (selectedMark && !selectedMark.isRest) updateMark(selectedMark.id, { chord: chordMode });
   }
 
-  function shiftSelectedPitch(amount: number): void {
-    if (!project || !selectedMark || !selectedRow || selectedMark.isRest) return;
-    const staffStep = Math.max(-8, Math.min(16, selectedMark.staffStep + amount));
-    const snapped = snapPointToRow(
-      selectedRow,
-      selectedMark.x,
-      selectedRow.y + selectedRow.height * 0.8 - staffStep * selectedRow.height * 0.075,
-    );
-    updateSelectedMark({ staffStep, y: snapped.y });
-    const next = { ...selectedMark, staffStep, y: snapped.y };
-    void audition(selectedRow, next);
+  function shiftActivePitch(amount: number): void {
+    const mark = activeMark;
+    const row = activeMarkRow;
+    if (!mark || !row || mark.isRest) return;
+    const staffStep = clamp(mark.staffStep + amount, MIN_STAFF_STEP, MAX_STAFF_STEP);
+    if (staffStep === mark.staffStep) return;
+    updateMark(mark.id, { staffStep });
+    void audition(row, { ...mark, staffStep });
   }
 
-  function deleteSelectedMark(): void {
-    if (!selectedMarkId) return;
-    commitProject(value => ({ ...value, marks: value.marks.filter(mark => mark.id !== selectedMarkId) }));
-    selectedMarkId = null;
-    message = 'Note removed';
+  function deleteActiveMark(): void {
+    const mark = activeMark;
+    if (!mark) return;
+    commitProject(value => ({ ...value, marks: value.marks.filter(candidate => candidate.id !== mark.id) }));
+    if (selectedMarkId === mark.id) clearMarkSelection();
+    if (lastPlacedId === mark.id) lastPlacedId = null;
+    showMessage('Note removed');
   }
 
+  function listenActive(): void {
+    if (activeMark && activeMarkRow) void audition(activeMarkRow, activeMark);
+  }
+
+  function stepSelection(direction: 1 | -1): void {
+    const reference = activeMark;
+    const rowId = reference?.rowId ?? selectedRowId;
+    if (!project || !rowId) return;
+    const marks = project.marks.filter(mark => mark.rowId === rowId).sort((a, b) => a.x - b.x || b.staffStep - a.staffStep);
+    if (!marks.length) return;
+    const index = reference ? marks.findIndex(mark => mark.id === reference.id) : -1;
+    const next = marks[clamp(index === -1 ? (direction > 0 ? 0 : marks.length - 1) : index + direction, 0, marks.length - 1)];
+    selectMark(next);
+    const row = rowsById.get(next.rowId);
+    if (row) void audition(row, next);
+  }
+
+  // --- row editing ----------------------------------------------------------------
   function deleteSelectedRow(): void {
     if (!selectedRowId) return;
     const rowId = selectedRowId;
@@ -663,25 +687,60 @@
     }));
     selectedRowId = null;
     selectedMarkId = null;
-    message = 'Source row removed';
+    showMessage('Staff row removed');
   }
 
   function updateSelectedRow(patch: Partial<TraceRow>): void {
     if (!selectedRowId) return;
-    commitProject(value => ({
-      ...value,
-      rows: value.rows.map(row => row.id === selectedRowId ? normalizeTraceRow({ ...row, ...patch }) : row),
-    }));
+    const rowId = selectedRowId;
+    commitProject(value => {
+      const rows = value.rows.map(row => row.id === rowId ? normalizeTraceRow({ ...row, ...patch }) : row);
+      const row = rows.find(candidate => candidate.id === rowId);
+      return { ...value, rows, marks: row ? syncRowMarks(row, value.marks) : value.marks };
+    });
   }
 
+  function changeRowVoice(choirVoice: ChoirVoice): void {
+    selectedVoice = choirVoice;
+    updateSelectedRow({
+      choirVoice,
+      clef: clefForVoice(choirVoice),
+      targetStaffId: staffForVoice(choirVoice)?.id ?? selectedRow?.targetStaffId ?? '',
+    });
+  }
+
+  function finishDrawRow(start: PagePoint, end: PagePoint): void {
+    if (!project || !currentPage) return;
+    const targetStaffId = staffForVoice(selectedVoice)?.id ?? '';
+    if (!targetStaffId) {
+      errorMessage = 'Add a staff to the score before tracing rows';
+      return;
+    }
+    const row = rowFromDrag(start, end, {
+      id: genId(),
+      pageId: currentPage.id,
+      choirVoice: selectedVoice,
+      clef: clefForVoice(selectedVoice),
+      targetStaffId,
+    });
+    commitProject(value => ({ ...value, rows: [...value.rows, row] }));
+    selectedRowId = row.id;
+    selectedMarkId = null;
+    tool = 'note';
+    showMessage(`${CHOIR_VOICE_LABELS[row.choirVoice]} row added. Fine-tune it with the hand tool, or start placing notes.`);
+  }
+
+  // --- import / rotate / apply ----------------------------------------------------
   async function handleImport(event: Event): Promise<void> {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
+    menuOpen = false;
     if (!file || importing) return;
     importing = true;
     errorMessage = '';
-    message = file.type === 'application/pdf' ? 'Rendering PDF pages locally…' : 'Preparing image…';
+    showMessage(file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf') ? 'Rendering PDF pages…' : 'Preparing image…');
     try {
+      cancelGesture();
       await flushSave();
       const imported = await importSourceFile(file);
       const pages = imported.pages.map(({ blob: _blob, ...page }) => page);
@@ -691,17 +750,17 @@
       pageUrls = Object.fromEntries(imported.pages.map(page => [page.id, URL.createObjectURL(page.blob)]));
       project = next;
       pageIndex = 0;
-      selectedRowId = null;
-      selectedMarkId = null;
+      resetSelection();
       selectedVoice = 'soprano';
-      selectedTargetStaffId = voiceStaff('soprano');
       undoHistory = [];
       redoHistory = [];
       dirtyRevision = 0;
       savedRevision = 0;
       tool = 'row';
       saveStatus = 'saved';
-      message = `${imported.pages.length} page${imported.pages.length === 1 ? '' : 's'} ready. Draw the first staff row.`;
+      fitMode = true;
+      void tick().then(fitWidth);
+      showMessage(`${imported.pages.length} page${imported.pages.length === 1 ? '' : 's'} ready. Pick a voice and draw the first staff row.`);
     } catch (error) {
       errorMessage = error instanceof Error ? error.message : 'Could not import this source';
       message = '';
@@ -711,462 +770,1476 @@
     }
   }
 
+  async function rotateCurrentPage(direction: 1 | -1): Promise<void> {
+    menuOpen = false;
+    if (!project || !currentPage || rotating) return;
+    if (pageHasRows) {
+      showMessage('Remove this page’s rows before rotating it');
+      return;
+    }
+    rotating = true;
+    errorMessage = '';
+    try {
+      cancelGesture();
+      await flushSave();
+      const page = currentPage;
+      const blob = await loadTraceAsset(page.assetId);
+      if (!blob) throw new Error('The page image is missing');
+      const rotated = await rotatePageBlob(blob, direction);
+      const assetId = `trace-${genId()}`;
+      const next = cloneProject(project);
+      next.pages = next.pages.map(candidate => candidate.id === page.id
+        ? { ...candidate, assetId, width: rotated.width, height: rotated.height }
+        : candidate);
+      await replaceTraceAsset(next, page.assetId, { id: assetId, blob: rotated.blob });
+      const previousUrl = pageUrls[page.id];
+      pageUrls = { ...pageUrls, [page.id]: URL.createObjectURL(rotated.blob) };
+      if (previousUrl) URL.revokeObjectURL(previousUrl);
+      project = next;
+      // History snapshots still point at the old image.
+      undoHistory = [];
+      redoHistory = [];
+      fitMode = true;
+      void tick().then(fitWidth);
+      showMessage('Page rotated');
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : 'Could not rotate the page';
+    } finally {
+      rotating = false;
+    }
+  }
+
   async function applyToSheet(): Promise<void> {
     if (!project) return;
     const validStaffIds = new Set(app.currentSheet.staves.map(staff => staff.id));
-    const updates = traceProjectToStaffUpdates(project, app.currentSheet.timeSignature)
+    const updates = traceProjectToStaffUpdates(project, app.currentSheet.timeSignature, voiceForRow)
       .filter(update => validStaffIds.has(update.staffId));
     if (!updates.length) {
-      errorMessage = 'Place at least one note in a row assigned to this score';
+      errorMessage = 'Place at least one note in a row assigned to a staff of this score';
       return;
     }
     const count = app.replaceStaffMeasuresBatch(updates);
     await flushSave();
     errorMessage = '';
-    message = `${count} choir row${count === 1 ? '' : 's'} applied to the score. Use Undo in the editor to restore the previous notes.`;
+    showMessage(`${count} staff${count === 1 ? '' : 's'} updated in the score. Undo in the editor restores the previous notes.`);
   }
 
-  function goToPage(nextIndex: number): void {
-    const activeProject = project;
-    if (!activeProject) return;
-    pageIndex = Math.max(0, Math.min(activeProject.pages.length - 1, nextIndex));
-    selectedRowId = activeProject.rows.find(row => row.pageId === activeProject.pages[pageIndex]?.id)?.id ?? null;
-    selectedMarkId = null;
+  // --- zoom -----------------------------------------------------------------------
+  function canvasPadding(): number {
+    return isPhone ? 10 : 28;
   }
+
+  function computeFitZoom(): number | null {
+    if (!canvasEl || !currentPage) return null;
+    const available = canvasEl.clientWidth - canvasPadding() * 2;
+    if (available <= 0) return null;
+    return clamp(available / currentPage.width, ZOOM_MIN, ZOOM_MAX);
+  }
+
+  function fitWidth(): void {
+    const next = computeFitZoom();
+    if (next === null) return;
+    fitZoom = next;
+    zoom = next;
+    fitMode = true;
+  }
+
+  /** Zoom so that `anchor` (normalized page point) ends up under the client point. */
+  function setZoomAt(nextZoom: number, anchor: PagePoint, clientX: number, clientY: number): void {
+    if (!canvasEl || !stageEl) return;
+    fitMode = false;
+    zoom = clamp(nextZoom, ZOOM_MIN, ZOOM_MAX);
+    flushSync();
+    const rect = stageEl.getBoundingClientRect();
+    canvasEl.scrollLeft += rect.left + anchor.x * rect.width - clientX;
+    canvasEl.scrollTop += rect.top + anchor.y * rect.height - clientY;
+  }
+
+  function zoomBy(factor: number): void {
+    if (!canvasEl) return;
+    const view = canvasEl.getBoundingClientRect();
+    const cx = view.left + view.width / 2;
+    const cy = view.top + view.height / 2;
+    setZoomAt(zoom * factor, toPage(cx, cy), cx, cy);
+  }
+
+  function onWheel(event: WheelEvent): void {
+    if (!(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+    setZoomAt(zoom * Math.exp(-delta * 0.0022), toPage(event.clientX, event.clientY), event.clientX, event.clientY);
+  }
+
+  $effect(() => {
+    const element = canvasEl;
+    if (!element) return;
+    element.addEventListener('wheel', onWheel, { passive: false });
+    const observer = new ResizeObserver(() => {
+      const next = computeFitZoom();
+      if (next === null) return;
+      fitZoom = next;
+      if (untrack(() => fitMode)) zoom = next;
+    });
+    observer.observe(element);
+    return () => {
+      element.removeEventListener('wheel', onWheel);
+      observer.disconnect();
+    };
+  });
+
+  // Re-fit when the page (or layout) changes while in fit mode.
+  $effect(() => {
+    void currentPage?.id;
+    void currentPage?.width;
+    void canvasEl;
+    void isPhone;
+    untrack(() => {
+      const next = computeFitZoom();
+      if (next === null) return;
+      fitZoom = next;
+      if (fitMode) zoom = next;
+    });
+  });
+
+  $effect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const phone = window.matchMedia(PHONE_QUERY);
+    const pointer = window.matchMedia(COARSE_QUERY);
+    const update = () => {
+      isPhone = phone.matches;
+      coarse = pointer.matches;
+      if (!isPhone) sheetOpen = false;
+    };
+    update();
+    phone.addEventListener('change', update);
+    pointer.addEventListener('change', update);
+    return () => {
+      phone.removeEventListener('change', update);
+      pointer.removeEventListener('change', update);
+    };
+  });
+
+  // --- canvas geometry ------------------------------------------------------------
+  function toPage(clientX: number, clientY: number): PagePoint {
+    if (!stageEl) return { x: 0, y: 0 };
+    const rect = stageEl.getBoundingClientRect();
+    return {
+      x: (clientX - rect.left) / Math.max(rect.width, 1),
+      y: (clientY - rect.top) / Math.max(rect.height, 1),
+    };
+  }
+
+  function clampPoint(point: PagePoint): PagePoint {
+    return { x: clamp(point.x, 0, 1), y: clamp(point.y, 0, 1) };
+  }
+
+  function insidePage(point: PagePoint): boolean {
+    return point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1;
+  }
+
+  /** Screen-pixel offset between two normalized page points. */
+  function screenDelta(a: PagePoint, b: PagePoint): { dx: number; dy: number } {
+    return { dx: (a.x - b.x) * stageWidth, dy: (a.y - b.y) * stageHeight };
+  }
+
+  function isTouchLike(event: PointerEvent): boolean {
+    return event.pointerType === 'touch' || event.pointerType === 'pen';
+  }
+
+  function halfStepPx(row: TraceRow): number {
+    return (row.height * stageHeight) / 8;
+  }
+
+  function handleAt(point: PagePoint, radius: number): { row: TraceRow; handle: RowHandle } | null {
+    const row = selectedRow;
+    if (!row || row.pageId !== currentPage?.id) return null;
+    let best: { row: TraceRow; handle: RowHandle } | null = null;
+    let bestDistance = radius;
+    for (const [handle, position] of Object.entries(rowHandlePoints(row)) as Array<[RowHandle, PagePoint]>) {
+      const { dx, dy } = screenDelta(point, position);
+      const distance = Math.hypot(dx, dy);
+      if (distance <= bestDistance) {
+        best = { row, handle };
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * The mark under a point. `radiusY` may depend on the row so that, while
+   * placing notes, a tap a step above an existing note still creates a new one.
+   */
+  function markAt(point: PagePoint, radiusX: number, radiusY: number | ((row: TraceRow) => number)): TraceMark | null {
+    let best: TraceMark | null = null;
+    let bestScore = Infinity;
+    for (const mark of pageMarks) {
+      const row = rowsById.get(mark.rowId);
+      if (!row) continue;
+      const { dx, dy } = screenDelta(point, markPoint(row, mark));
+      const ry = typeof radiusY === 'number' ? radiusY : radiusY(row);
+      if (Math.abs(dx) > radiusX || Math.abs(dy) > ry) continue;
+      const score = (dx / radiusX) ** 2 + (dy / ry) ** 2;
+      if (score < bestScore) {
+        best = mark;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  function makeGhost(row: TraceRow, point: PagePoint, event: PointerEvent): Ghost {
+    const snapped = snapPointToRow(row, point.x, point.y);
+    const staffStep = restMode ? MIDDLE_LINE_STEP : snapped.staffStep;
+    const rect = stageEl?.getBoundingClientRect();
+    return {
+      rowId: row.id,
+      x: snapped.x,
+      y: rowStepY(row, snapped.x, staffStep),
+      staffStep,
+      labelX: rect ? event.clientX - rect.left : snapped.x * stageWidth,
+      labelY: rect ? event.clientY - rect.top : snapped.y * stageHeight,
+      touch: isTouchLike(event),
+    };
+  }
+
+  // --- pointer gestures -----------------------------------------------------------
+  function capture(pointerId: number): void {
+    try {
+      canvasEl?.setPointerCapture(pointerId);
+    } catch {
+      // The pointer may already be gone.
+    }
+  }
+
+  function release(pointerId: number): void {
+    try {
+      if (canvasEl?.hasPointerCapture(pointerId)) canvasEl.releasePointerCapture(pointerId);
+    } catch {
+      // ignore
+    }
+  }
+
+  /** Abort the one-finger action in progress and undo its live preview. */
+  function cancelGesture(): void {
+    const active = gesture;
+    if (active && 'before' in active && project) {
+      project = cloneProject(active.before);
+    }
+    gesture = null;
+    ghost = null;
+  }
+
+  function startPan(event: PointerEvent, tapRowId: string | null = null): void {
+    gesture = {
+      kind: 'pan',
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      scrollLeft: canvasEl?.scrollLeft ?? 0,
+      scrollTop: canvasEl?.scrollTop ?? 0,
+      moved: false,
+      tapRowId,
+    };
+  }
+
+  function startPinch(): void {
+    const [a, b] = [...pointers.values()];
+    if (!a || !b) return;
+    const cx = (a.x + b.x) / 2;
+    const cy = (a.y + b.y) / 2;
+    gesture = {
+      kind: 'pinch',
+      startDistance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+      startZoom: zoom,
+      anchor: toPage(cx, cy),
+    };
+  }
+
+  function onCanvasPointerDown(event: PointerEvent): void {
+    if (!project || !currentPage || !canvasEl) return;
+    if (event.pointerType === 'mouse' && event.button !== 0 && event.button !== 1) return;
+    // Let native scrollbars work.
+    if (event.target === canvasEl && (event.offsetX > canvasEl.clientWidth || event.offsetY > canvasEl.clientHeight)) return;
+    menuOpen = false;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    capture(event.pointerId);
+    event.preventDefault();
+
+    if (pointers.size >= 2) {
+      cancelGesture();
+      if (pointers.size === 2) startPinch();
+      else gesture = { kind: 'blocked' };
+      return;
+    }
+
+    if (event.button === 1) {
+      startPan(event);
+      return;
+    }
+
+    const point = toPage(event.clientX, event.clientY);
+    const touch = isTouchLike(event);
+    const radius = touch ? 22 : 11;
+
+    if (tool !== 'note') {
+      const hit = handleAt(point, radius);
+      if (hit) {
+        gesture = { kind: 'resize-row', pointerId: event.pointerId, rowId: hit.row.id, handle: hit.handle, original: { ...hit.row }, before: cloneProject(project) };
+        return;
+      }
+    }
+
+    if (tool !== 'row') {
+      const radiusY = tool === 'note'
+        ? (row: TraceRow) => Math.max(touch ? 9 : 6, halfStepPx(row) * 1.1)
+        : radius;
+      const mark = markAt(point, radius, radiusY);
+      if (mark) {
+        selectMark(mark);
+        gesture = { kind: 'move-mark', pointerId: event.pointerId, markId: mark.id, startX: event.clientX, startY: event.clientY, before: cloneProject(project), moved: false };
+        return;
+      }
+    }
+
+    if (tool === 'row') {
+      if (insidePage(point)) {
+        const start = clampPoint(point);
+        gesture = { kind: 'draw-row', pointerId: event.pointerId, start, current: start };
+      } else {
+        startPan(event);
+      }
+      return;
+    }
+
+    if (tool === 'note') {
+      const row = pickRowAtPoint(pageRows, point.x, point.y, 1);
+      if (row) {
+        if (selectedRowId !== row.id) selectRow(row);
+        clearMarkSelection();
+        gesture = { kind: 'place-note', pointerId: event.pointerId, rowId: row.id };
+        ghost = makeGhost(row, point, event);
+      } else {
+        startPan(event, null);
+      }
+      return;
+    }
+
+    // Hand tool.
+    const row = pickRowAtPoint(pageRows, point.x, point.y, 0.25);
+    // A mouse can grab any row; on touch a row must be selected first so
+    // one-finger panning stays possible over a page full of rows.
+    if (row && (!touch || row.id === selectedRowId)) {
+      selectRow(row);
+      clearMarkSelection();
+      gesture = { kind: 'move-row', pointerId: event.pointerId, rowId: row.id, start: point, original: { ...row }, before: cloneProject(project), moved: false };
+      return;
+    }
+    startPan(event, row?.id ?? null);
+  }
+
+  function onCanvasPointerMove(event: PointerEvent): void {
+    if (!project) return;
+    if (!pointers.has(event.pointerId)) {
+      updateHover(event);
+      return;
+    }
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const active = gesture;
+    if (!active || active.kind === 'blocked') return;
+
+    if (active.kind === 'pinch') {
+      if (pointers.size < 2) return;
+      const [a, b] = [...pointers.values()];
+      const distance = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+      setZoomAt(active.startZoom * (distance / active.startDistance), active.anchor, (a.x + b.x) / 2, (a.y + b.y) / 2);
+      return;
+    }
+    if (active.pointerId !== event.pointerId) return;
+    event.preventDefault();
+
+    if (active.kind === 'pan') {
+      const dx = event.clientX - active.startX;
+      const dy = event.clientY - active.startY;
+      if (!active.moved && Math.hypot(dx, dy) > 4) active.moved = true;
+      if (canvasEl) {
+        canvasEl.scrollLeft = active.scrollLeft - dx;
+        canvasEl.scrollTop = active.scrollTop - dy;
+      }
+      return;
+    }
+
+    const point = toPage(event.clientX, event.clientY);
+
+    if (active.kind === 'draw-row') {
+      gesture = { ...active, current: clampPoint(point) };
+      return;
+    }
+
+    if (active.kind === 'move-row') {
+      const dx = point.x - active.start.x;
+      const dy = point.y - active.start.y;
+      if (!active.moved) {
+        const { dx: sx, dy: sy } = screenDelta(point, active.start);
+        if (Math.hypot(sx, sy) < 4) return;
+        active.moved = true;
+      }
+      const moved = moveRow(active.original, dx, dy);
+      setProjectWithoutHistory({
+        ...project,
+        rows: project.rows.map(row => row.id === moved.id ? moved : row),
+        marks: syncRowMarks(moved, active.before.marks, moved.x - active.original.x),
+      });
+      return;
+    }
+
+    if (active.kind === 'resize-row') {
+      const resized = resizeRowWithHandle(active.original, active.handle, clampPoint(point));
+      setProjectWithoutHistory({
+        ...project,
+        rows: project.rows.map(row => row.id === resized.id ? resized : row),
+        marks: syncRowMarks(resized, active.before.marks),
+      });
+      return;
+    }
+
+    if (active.kind === 'move-mark') {
+      if (!active.moved) {
+        if (Math.hypot(event.clientX - active.startX, event.clientY - active.startY) < (isTouchLike(event) ? 8 : 4)) return;
+        active.moved = true;
+      }
+      const mark = project.marks.find(candidate => candidate.id === active.markId);
+      const row = mark ? rowsById.get(mark.rowId) : null;
+      if (!mark || !row) return;
+      const snapped = snapPointToRow(row, point.x, point.y);
+      const staffStep = mark.isRest ? MIDDLE_LINE_STEP : snapped.staffStep;
+      setProjectWithoutHistory({
+        ...project,
+        marks: project.marks.map(candidate => candidate.id === mark.id
+          ? { ...candidate, x: snapped.x, staffStep, y: rowStepY(row, snapped.x, staffStep) }
+          : candidate),
+      });
+      const next = makeGhost(row, point, event);
+      ghost = { ...next, staffStep, y: rowStepY(row, snapped.x, staffStep) };
+      return;
+    }
+
+    if (active.kind === 'place-note') {
+      const row = rowsById.get(active.rowId);
+      if (row) ghost = makeGhost(row, point, event);
+    }
+  }
+
+  function onCanvasPointerUp(event: PointerEvent): void {
+    const known = pointers.delete(event.pointerId);
+    release(event.pointerId);
+    if (!known) return;
+    const active = gesture;
+    if (!active) return;
+
+    if (active.kind === 'pinch' || active.kind === 'blocked') {
+      gesture = pointers.size ? { kind: 'blocked' } : null;
+      return;
+    }
+    if (active.pointerId !== event.pointerId) return;
+    gesture = null;
+
+    if (active.kind === 'pan') {
+      if (active.moved) return;
+      // A tap.
+      if (tool === 'hand') {
+        const row = active.tapRowId ? rowsById.get(active.tapRowId) : null;
+        if (row) selectRow(row);
+        else {
+          selectedRowId = null;
+          clearMarkSelection();
+        }
+      } else if (tool === 'note') {
+        showMessage(pageRows.length ? 'Tap on (or just above / below) a staff row to place a note' : 'Draw a staff row first');
+      }
+      return;
+    }
+
+    if (active.kind === 'draw-row') {
+      const { dx, dy } = screenDelta(active.current, active.start);
+      if (Math.abs(dx) < 24 || Math.abs(dy) < 6) {
+        // Too small to be a staff: treat as a tap that selects a row.
+        const row = pickRowAtPoint(pageRows, active.start.x, active.start.y, 0.5);
+        if (row) selectRow(row);
+        else showMessage('Drag from the top line’s left end to the bottom line’s right end');
+        return;
+      }
+      finishDrawRow(active.start, active.current);
+      return;
+    }
+
+    if (active.kind === 'move-row' || active.kind === 'resize-row') {
+      finishDragHistory(active.before);
+      return;
+    }
+
+    if (active.kind === 'move-mark') {
+      ghost = null;
+      const mark = project?.marks.find(candidate => candidate.id === active.markId);
+      const row = mark ? rowsById.get(mark.rowId) : null;
+      if (active.moved) finishDragHistory(active.before);
+      if (mark && row) void audition(row, mark);
+      return;
+    }
+
+    if (active.kind === 'place-note') {
+      const placed = ghost;
+      ghost = null;
+      const row = rowsById.get(active.rowId);
+      if (placed && row) addMark(row, placed.x, placed.staffStep);
+    }
+  }
+
+  function onCanvasPointerCancel(event: PointerEvent): void {
+    pointers.delete(event.pointerId);
+    release(event.pointerId);
+    const active = gesture;
+    if (!active) return;
+    if (active.kind === 'pinch' || active.kind === 'blocked') {
+      gesture = pointers.size ? { kind: 'blocked' } : null;
+      return;
+    }
+    if (active.pointerId === event.pointerId) cancelGesture();
+  }
+
+  function updateHover(event: PointerEvent): void {
+    if (event.pointerType !== 'mouse' || gesture || !project || !currentPage) return;
+    const point = toPage(event.clientX, event.clientY);
+    if (tool !== 'note' && handleAt(point, 11)) {
+      hoverCursor = 'crosshair';
+      return;
+    }
+    if (tool !== 'row' && markAt(point, 11, 11)) {
+      hoverCursor = 'grab';
+      ghost = null;
+      return;
+    }
+    if (tool === 'note') {
+      const row = pickRowAtPoint(pageRows, point.x, point.y, 1);
+      ghost = row ? makeGhost(row, point, event) : null;
+      hoverCursor = row ? 'none' : '';
+      return;
+    }
+    if (tool === 'hand') {
+      hoverCursor = pickRowAtPoint(pageRows, point.x, point.y, 0.25) ? 'move' : '';
+      return;
+    }
+    hoverCursor = '';
+  }
+
+  function onCanvasPointerLeave(event: PointerEvent): void {
+    if (event.pointerType === 'mouse' && !gesture) {
+      ghost = null;
+      hoverCursor = '';
+    }
+  }
+
+  // --- keyboard -------------------------------------------------------------------
+  $effect(() => {
+    if (!app.traceOpen) return;
+    function onKeydown(event: KeyboardEvent): void {
+      const element = event.target as HTMLElement | null;
+      const tag = element?.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || element?.isContentEditable) return;
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key;
+      let handled = true;
+
+      if (mod && key.toLowerCase() === 'z') {
+        if (event.shiftKey) redo();
+        else undo();
+      } else if (mod && key.toLowerCase() === 'y') {
+        redo();
+      } else if (mod || event.altKey) {
+        handled = false;
+      } else if (key === 'Escape') {
+        if (gesture) cancelGesture();
+        else if (menuOpen) menuOpen = false;
+        else if (sheetOpen) sheetOpen = false;
+        else if (selectedMarkId) clearMarkSelection();
+        else if (tool !== 'hand') tool = 'hand';
+        else void closeWorkspace();
+      } else if (!project) {
+        handled = false;
+      } else if (key === 'Delete' || key === 'Backspace') {
+        if (activeMark) deleteActiveMark();
+        else if (selectedRowId) deleteSelectedRow();
+      } else if (key === 'ArrowUp' || key === 'ArrowDown') {
+        shiftActivePitch((key === 'ArrowUp' ? 1 : -1) * (event.shiftKey ? 7 : 1));
+      } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
+        stepSelection(key === 'ArrowRight' ? 1 : -1);
+      } else if (key === 'h' || key === 'v') {
+        setTool('hand');
+      } else if (key === 'r') {
+        setTool('row');
+      } else if (key === 'n') {
+        setTool('note');
+      } else if (key === 'f') {
+        fitWidth();
+      } else if (key === '.') {
+        toggleDot();
+      } else if (key === '0') {
+        toggleRest();
+      } else if (key === 'c') {
+        toggleChord();
+      } else if (DURATIONS.some(item => item.key === key)) {
+        chooseDuration(DURATIONS.find(item => item.key === key)!.value);
+      } else if (key === 'p') {
+        listenActive();
+      } else {
+        handled = false;
+      }
+
+      if (handled) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }
+    document.addEventListener('keydown', onKeydown, { capture: true });
+    return () => document.removeEventListener('keydown', onKeydown, { capture: true });
+  });
 </script>
 
-{#if app.traceOpen}
-  <div class="trace-backdrop" role="presentation">
-    <div class="trace-workspace" role="dialog" aria-modal="true" aria-labelledby="trace-title">
-      <header class="trace-header">
-        <div class="trace-heading">
-          <div class="trace-logo"><Music2 size={17} strokeWidth={2} /></div>
-          <div>
-            <h2 id="trace-title">Manual reference tracing</h2>
-            <p>{project?.sourceName ?? 'Import a scan and trace it on your terms'}</p>
-          </div>
-        </div>
+<!-- ========================================================================== -->
+<!-- Snippets                                                                   -->
+<!-- ========================================================================== -->
 
-        {#if project}
-          <div class="page-control" aria-label="Source page">
-            <button class="icon-button" onclick={() => goToPage(pageIndex - 1)} disabled={pageIndex === 0} aria-label="Previous page"><ChevronLeft size={16} /></button>
-            <span>Page {pageIndex + 1} / {project.pages.length}</span>
-            <button class="icon-button" onclick={() => goToPage(pageIndex + 1)} disabled={pageIndex >= project.pages.length - 1} aria-label="Next page"><ChevronRight size={16} /></button>
-          </div>
-        {/if}
+{#snippet durationIcon(duration: Duration)}
+  <svg class="dur-icon" viewBox="0 0 20 26" aria-hidden="true">
+    <ellipse
+      cx="8" cy="20" rx="5.2" ry="3.7"
+      transform="rotate(-20 8 20)"
+      fill={duration === '1' || duration === '2' ? 'none' : 'currentColor'}
+      stroke="currentColor" stroke-width="1.8"
+    />
+    {#if duration !== '1'}<line x1="12.8" y1="19" x2="12.8" y2="3" stroke="currentColor" stroke-width="1.8" />{/if}
+    {#if duration === '8' || duration === '16'}<path d="M12.8 3 q5.5 3.5 3.8 9" fill="none" stroke="currentColor" stroke-width="1.8" />{/if}
+    {#if duration === '16'}<path d="M12.8 7.5 q5.5 3.5 3.8 9" fill="none" stroke="currentColor" stroke-width="1.8" />{/if}
+  </svg>
+{/snippet}
 
-        <div class="header-actions">
-          {#if project}
-            <span class:save-error={saveStatus === 'error'} class="save-state">
-              <Save size={13} /> {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save failed' : 'Saved locally'}
-            </span>
+{#snippet restIcon()}
+  <svg class="dur-icon" viewBox="0 0 20 26" aria-hidden="true">
+    <path d="M8 3 l5 6 l-4 4.5 l5 6 q-5 -2 -4.5 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+  </svg>
+{/snippet}
+
+{#snippet voiceChips(compact: boolean)}
+  <div class="voice-chips" class:compact role="group" aria-label="Voice for new rows">
+    {#each CHOIR_VOICES as voice}
+      <button
+        type="button"
+        class="chip voice-chip"
+        class:active={selectedVoice === voice}
+        style={`--voice-color:${voiceColor(voice)}`}
+        aria-pressed={selectedVoice === voice}
+        title={CHOIR_VOICE_LABELS[voice]}
+        onclick={() => chooseVoice(voice)}
+      >{compact ? CHOIR_VOICE_LABELS[voice][0] : CHOIR_VOICE_LABELS[voice]}</button>
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet durationChips()}
+  <div class="chip-group" role="group" aria-label="Duration">
+    {#each DURATIONS as duration}
+      <button
+        type="button"
+        class="chip icon-chip"
+        class:active={selectedDuration === duration.value}
+        aria-pressed={selectedDuration === duration.value}
+        aria-label={duration.label}
+        title={`${duration.label} (${duration.key})`}
+        onclick={() => chooseDuration(duration.value)}
+      >{@render durationIcon(duration.value)}</button>
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet modifierChips()}
+  <div class="chip-group" role="group" aria-label="Note modifiers">
+    <button type="button" class="chip" class:active={dotMode} aria-pressed={dotMode} title="Dotted (.)" onclick={toggleDot}>
+      <span class="dot-glyph" aria-hidden="true">♩.</span><span class="sr-only">Dotted</span>
+    </button>
+    <button type="button" class="chip icon-chip" class:active={restMode} aria-pressed={restMode} aria-label="Rest" title="Rest (0)" onclick={toggleRest}>{@render restIcon()}</button>
+    <button type="button" class="chip text-chip" class:active={chordMode} aria-pressed={chordMode} title="Add to the previous note as a chord (c)" onclick={toggleChord}>Chord</button>
+  </div>
+{/snippet}
+
+{#snippet accidentalChips()}
+  <div class="chip-group" role="group" aria-label="Accidental">
+    {#each ACCIDENTALS as accidental}
+      <button
+        type="button"
+        class="chip"
+        class:text-chip={accidental.value === ''}
+        class:active={selectedAccidental === accidental.value}
+        aria-pressed={selectedAccidental === accidental.value}
+        title={accidental.title}
+        onclick={() => chooseAccidental(accidental.value)}
+      >{accidental.label}</button>
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet markActions()}
+  <div class="chip-group" role="group" aria-label="Selected note">
+    <span class="mark-pill" class:last={!selectedMark}>
+      {#if activeMark && activeMarkRow}
+        <small>{selectedMark ? 'Selected' : 'Last'}</small>{markLabel(activeMarkRow, activeMark)}
+      {/if}
+    </span>
+    <button type="button" class="chip" aria-label="Pitch up" title="Pitch up (↑)" onclick={() => shiftActivePitch(1)} disabled={!activeMark || activeMark.isRest}><ChevronUp size={18} /></button>
+    <button type="button" class="chip" aria-label="Pitch down" title="Pitch down (↓)" onclick={() => shiftActivePitch(-1)} disabled={!activeMark || activeMark.isRest}><ChevronDown size={18} /></button>
+    <button type="button" class="chip" aria-label="Listen" title="Listen (p)" onclick={listenActive} disabled={!activeMark || activeMark.isRest}><Volume2 size={17} /></button>
+    <button type="button" class="chip danger-chip" aria-label="Delete note" title="Delete (Del)" onclick={deleteActiveMark} disabled={!activeMark}><Trash2 size={17} /></button>
+  </div>
+{/snippet}
+
+{#snippet toolButtons(showLabels: boolean)}
+  <div class="tool-switch" role="group" aria-label="Canvas tool">
+    <button type="button" class:active={tool === 'hand'} aria-pressed={tool === 'hand'} title="Hand: pan, select and adjust (H)" onclick={() => setTool('hand')}>
+      <Hand size={17} />{#if showLabels}<span>Hand</span>{/if}
+    </button>
+    <button type="button" class:active={tool === 'row'} aria-pressed={tool === 'row'} title="Draw a staff row (R)" onclick={() => setTool('row')}>
+      <Rows3 size={17} />{#if showLabels}<span>Row</span>{/if}
+    </button>
+    <button type="button" class:active={tool === 'note'} aria-pressed={tool === 'note'} title="Place notes (N)" onclick={() => setTool('note')}>
+      <Music2 size={17} />{#if showLabels}<span>Note</span>{/if}
+    </button>
+  </div>
+{/snippet}
+
+{#snippet rowList()}
+  {#if orderedRows.length}
+    <div class="row-list">
+      {#each orderedRows as row (row.id)}
+        {@const page = project?.pages.find(candidate => candidate.id === row.pageId)}
+        <button
+          type="button"
+          class:active={row.id === selectedRowId}
+          style={`--voice-color:${voiceColor(row.choirVoice)}`}
+          onclick={() => focusRow(row)}
+        >
+          <span class="voice-dot"></span>
+          <span class="row-name">{rowNames.get(row.id)}</span>
+          {#if (project?.pages.length ?? 0) > 1}<small>p.{page?.pageNumber}</small>{/if}
+          <small>{markCounts.get(row.id) ?? 0} ♪</small>
+        </button>
+      {/each}
+    </div>
+  {:else}
+    <p class="muted-text">No rows yet. Choose a voice, then drag over a staff: from the top line’s left end to the bottom line’s right end.</p>
+  {/if}
+{/snippet}
+
+{#snippet rowSettings()}
+  {#if selectedRow}
+    <div class="row-settings">
+      <label>Voice
+        <select value={selectedRow.choirVoice} onchange={(event) => changeRowVoice(event.currentTarget.value as ChoirVoice)}>
+          {#each CHOIR_VOICES as voice}
+            <option value={voice}>{CHOIR_VOICE_LABELS[voice]}</option>
+          {/each}
+        </select>
+      </label>
+      <label>Destination
+        <select value={selectedRow.targetStaffId} onchange={(event) => updateSelectedRow({ targetStaffId: event.currentTarget.value })}>
+          {#if !app.currentSheet.staves.some(staff => staff.id === selectedRow.targetStaffId)}
+            <option value={selectedRow.targetStaffId} disabled>Missing staff</option>
           {/if}
-          <label class="button button-secondary" class:disabled={importing}>
-            <FileUp size={15} />
-            {project ? 'Replace source' : 'Choose image or PDF'}
-            <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.pdf" onchange={handleImport} disabled={importing} />
-          </label>
-          <button class="icon-button close-button" onclick={closeWorkspace} aria-label="Close trace workspace"><X size={18} /></button>
-        </div>
-      </header>
+          {#each app.currentSheet.staves as staff (staff.id)}
+            <option value={staff.id}>{staffName(staff.id)}</option>
+          {/each}
+        </select>
+      </label>
+      <label>Clef in picture
+        <select value={selectedRow.clef} onchange={(event) => updateSelectedRow({ clef: event.currentTarget.value as Clef })}>
+          {#each Object.entries(CLEF_LABELS) as [clef, label]}
+            <option value={clef}>{label}</option>
+          {/each}
+        </select>
+      </label>
+      <button type="button" class="danger-link" onclick={deleteSelectedRow}><Trash2 size={14} /> Remove row</button>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet preview()}
+  {#if previewStaff && selectedRow}
+    <section class="preview-card">
+      <div class="preview-heading">
+        <strong>{rowNames.get(selectedRow.id)} preview</strong>
+        <span>{previewMeasures.length} measure{previewMeasures.length === 1 ? '' : 's'}</span>
+      </div>
+      <div class="preview-scroll">
+        {#key selectedRow.id}
+          <OsmdStaffRenderer staff={previewStaff} sheet={previewSheet} />
+        {/key}
+      </div>
+    </section>
+  {/if}
+{/snippet}
+
+{#snippet applyBlock()}
+  <div class="apply-block">
+    <button type="button" class="button button-primary full-button apply-button" onclick={applyToSheet} disabled={!project?.marks.length}>
+      <Check size={16} /> Apply to score
+    </button>
+    <p>Replaces the notes of each destination staff with the traced rows, in reading order. Undo in the editor brings the old notes back.</p>
+  </div>
+{/snippet}
+
+{#snippet fileInputs(primary: boolean)}
+  <label class="button" class:button-primary={primary} class:button-secondary={!primary} class:disabled={importing}>
+    <FileUp size={16} /> {importing ? 'Preparing…' : project ? 'Replace source' : 'Choose image or PDF'}
+    <input type="file" accept="image/*,application/pdf,.pdf" onchange={handleImport} disabled={importing} />
+  </label>
+  {#if coarse || isPhone}
+    <label class="button button-secondary" class:disabled={importing}>
+      <Camera size={16} /> Take photo
+      <input type="file" accept="image/*" capture="environment" onchange={handleImport} disabled={importing} />
+    </label>
+  {/if}
+{/snippet}
+
+{#snippet statusBanners()}
+  <div class="banners" aria-live="polite">
+    {#if errorMessage}
+      <div class="banner error-banner">
+        <span>{errorMessage}</span>
+        <button type="button" aria-label="Dismiss" onclick={() => { errorMessage = ''; }}><X size={14} /></button>
+      </div>
+    {/if}
+    {#if message}<div class="banner status-banner">{message}</div>{/if}
+  </div>
+{/snippet}
+
+{#snippet noteGlyph(cx: number, cy: number, ry: number, duration: Duration, dotted: boolean, isRest: boolean, accidental: Accidental)}
+  {#if isRest}
+    <rect class="glyph-fill" x={cx - ry * 1.1} y={cy - ry * 1.7} width={ry * 2.2} height={ry * 3.4} rx={ry * 0.5} />
+  {:else}
+    <ellipse
+      class="glyph-fill"
+      class:hollow={duration === '1' || duration === '2'}
+      cx={cx} cy={cy} rx={ry * 1.35} ry={ry}
+      transform={`rotate(-20 ${cx} ${cy})`}
+    />
+    {#if duration !== '1'}
+      <line class="glyph-stroke" x1={cx + ry * 1.22} x2={cx + ry * 1.22} y1={cy - ry * 0.3} y2={cy - ry * 7} />
+    {/if}
+    {#if duration === '8' || duration === '16'}
+      <path class="glyph-stroke" fill="none" d={`M${cx + ry * 1.22} ${cy - ry * 7} q${ry * 2.2} ${ry * 1.6} ${ry * 1.6} ${ry * 4}`} />
+    {/if}
+    {#if duration === '16'}
+      <path class="glyph-stroke" fill="none" d={`M${cx + ry * 1.22} ${cy - ry * 5.2} q${ry * 2.2} ${ry * 1.6} ${ry * 1.6} ${ry * 4}`} />
+    {/if}
+    {#if accidental}
+      <text class="glyph-text" x={cx - ry * 1.9} y={cy + ry * 0.9} font-size={ry * 2.8} text-anchor="end">{accidentalLabel(accidental)}</text>
+    {/if}
+  {/if}
+  {#if dotted}
+    <circle class="glyph-dot" cx={cx + ry * 2.3} cy={cy - ry * 0.3} r={Math.max(ry * 0.38, unit * 1.5)} />
+  {/if}
+{/snippet}
+
+<!-- ========================================================================== -->
+<!-- Markup                                                                     -->
+<!-- ========================================================================== -->
+
+{#if app.traceOpen}
+  <div class="trace-backdrop" class:phone={isPhone} class:coarse role="presentation">
+    <div class="trace-workspace" role="dialog" aria-modal="true" aria-labelledby="trace-title">
+      {#if isPhone}
+        <header class="phone-header">
+          <button type="button" class="icon-button" onclick={closeWorkspace} aria-label="Close tracing"><X size={20} /></button>
+          <div class="phone-title">
+            <h2 id="trace-title">{project?.sourceName ?? 'Trace from a picture'}</h2>
+            {#if project}
+              <span class:save-error={saveStatus === 'error'}>{saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save failed' : 'Saved on this device'}</span>
+            {/if}
+          </div>
+          {#if project && project.pages.length > 1}
+            <div class="page-control" aria-label="Source page">
+              <button type="button" class="icon-button" onclick={() => goToPage(pageIndex - 1)} disabled={pageIndex === 0} aria-label="Previous page"><ChevronLeft size={18} /></button>
+              <span>{pageIndex + 1}/{project.pages.length}</span>
+              <button type="button" class="icon-button" onclick={() => goToPage(pageIndex + 1)} disabled={pageIndex >= project.pages.length - 1} aria-label="Next page"><ChevronRight size={18} /></button>
+            </div>
+          {/if}
+          {#if project}
+            <div class="menu-anchor">
+              <button type="button" class="icon-button" aria-label="More actions" aria-expanded={menuOpen} onclick={() => { menuOpen = !menuOpen; }}><EllipsisVertical size={20} /></button>
+              {#if menuOpen}
+                <button type="button" class="menu-scrim" aria-label="Close menu" onclick={() => { menuOpen = false; }}></button>
+                <div class="trace-menu">
+                  <label class="menu-item">
+                    <FileUp size={17} /> Replace with image or PDF
+                    <input type="file" accept="image/*,application/pdf,.pdf" onchange={handleImport} disabled={importing} />
+                  </label>
+                  <label class="menu-item">
+                    <Camera size={17} /> Take a new photo
+                    <input type="file" accept="image/*" capture="environment" onchange={handleImport} disabled={importing} />
+                  </label>
+                  <button type="button" class="menu-item" onclick={() => rotateCurrentPage(-1)} disabled={pageHasRows || rotating}><RotateCcw size={17} /> Rotate page left</button>
+                  <button type="button" class="menu-item" onclick={() => rotateCurrentPage(1)} disabled={pageHasRows || rotating}><RotateCw size={17} /> Rotate page right</button>
+                  {#if pageHasRows}<p class="menu-note">Rotation is available while the page has no rows.</p>{/if}
+                  <button type="button" class="menu-item" onclick={() => { fitWidth(); menuOpen = false; }}><Maximize2 size={17} /> Fit page width</button>
+                </div>
+              {/if}
+            </div>
+          {/if}
+        </header>
+      {:else}
+        <header class="trace-header">
+          <div class="trace-heading">
+            <div class="trace-logo"><Music2 size={17} strokeWidth={2} /></div>
+            <div>
+              <h2 id="trace-title">Trace from a picture</h2>
+              <p>{project?.sourceName ?? 'Import a photo or PDF of the score and tap in your part'}</p>
+            </div>
+          </div>
+          {#if project && project.pages.length > 1}
+            <div class="page-control" aria-label="Source page">
+              <button type="button" class="icon-button" onclick={() => goToPage(pageIndex - 1)} disabled={pageIndex === 0} aria-label="Previous page"><ChevronLeft size={16} /></button>
+              <span>Page {pageIndex + 1} / {project.pages.length}</span>
+              <button type="button" class="icon-button" onclick={() => goToPage(pageIndex + 1)} disabled={pageIndex >= project.pages.length - 1} aria-label="Next page"><ChevronRight size={16} /></button>
+            </div>
+          {/if}
+          <div class="header-actions">
+            {#if project}
+              <span class:save-error={saveStatus === 'error'} class="save-state">
+                <Save size={13} /> {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save failed' : 'Saved locally'}
+              </span>
+            {/if}
+            <button type="button" class="icon-button close-button" onclick={closeWorkspace} aria-label="Close tracing"><X size={18} /></button>
+          </div>
+        </header>
+      {/if}
 
       {#if loading}
         <div class="workspace-empty"><span class="spinner"></span><p>Opening saved reference…</p></div>
       {:else if !project}
         <div class="workspace-empty">
           <div class="empty-icon"><FileUp size={26} /></div>
-          <h3>Add the score you want to copy</h3>
-          <p>Use a PNG, JPEG, WebP, or PDF. It stays in this browser and no note recognition runs.</p>
-          <label class="button button-primary button-large" class:disabled={importing}>
-            <FileUp size={17} /> {importing ? 'Preparing source…' : 'Choose image or PDF'}
-            <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.pdf" onchange={handleImport} disabled={importing} />
-          </label>
-          {#if errorMessage}<p class="error-banner">{errorMessage}</p>{/if}
+          <h3>Add the score you want to learn</h3>
+          <p>Use a photo or a PDF. Then mark each staff row, pick its voice, and tap the notes. Everything stays on this device.</p>
+          <div class="empty-actions">{@render fileInputs(true)}</div>
+          {#if errorMessage}<p class="banner error-banner">{errorMessage}</p>{/if}
         </div>
       {:else}
         <div class="trace-body">
-          <aside class="trace-sidebar">
-            <section class="step-card">
-              <div class="step-heading"><span>1</span><div><h3>Source</h3><p>{project.pages.length} local page{project.pages.length === 1 ? '' : 's'}</p></div></div>
-              <div class="zoom-row">
-                <button class="icon-button" onclick={() => { zoom = Math.max(0.3, zoom - 0.1); }} aria-label="Zoom out"><ZoomOut size={15} /></button>
-                <span>{Math.round(zoom * 100)}%</span>
-                <button class="icon-button" onclick={() => { zoom = Math.min(1.8, zoom + 0.1); }} aria-label="Zoom in"><ZoomIn size={15} /></button>
-              </div>
-            </section>
-
-            <section class="step-card">
-              <div class="step-heading"><span>2</span><div><h3>Place choir rows</h3><p>Draw around the five staff lines</p></div></div>
-              <div class="voice-grid">
-                {#each CHOIR_VOICES as voice}
-                  <button
-                    class:active={selectedVoice === voice}
-                    style={`--voice-color:${roleColor(voice)}`}
-                    onclick={() => chooseVoice(voice)}
-                  >{CHOIR_VOICE_LABELS[voice]}</button>
-                {/each}
-              </div>
-              <button class="button button-primary full-button" class:active={tool === 'row'} onclick={() => { tool = 'row'; selectedMarkId = null; }}>
-                <Rows3 size={15} /> Draw a row
-              </button>
-
-              {#if pageRows.length}
-                <div class="row-list">
-                  {#each pageRows as row, index}
-                    <button
-                      class:active={row.id === selectedRowId}
-                      onclick={() => { selectRow(row); tool = 'select'; }}
-                      style={`--voice-color:${roleColor(row.choirVoice)}`}
-                    >
-                      <span class="voice-dot"></span>
-                      <span>{CHOIR_VOICE_LABELS[row.choirVoice]} row {index + 1}</span>
-                      <small>{project.marks.filter(mark => mark.rowId === row.id).length} notes</small>
-                    </button>
-                  {/each}
+          {#if !isPhone}
+            <aside class="trace-sidebar">
+              <section class="step-card">
+                <div class="step-heading"><span>1</span><div><h3>Source</h3><p>{project.pages.length} page{project.pages.length === 1 ? '' : 's'} · {project.sourceType.toUpperCase()}</p></div></div>
+                <div class="button-row">
+                  {@render fileInputs(false)}
                 </div>
-              {/if}
-
-              {#if selectedRow}
-                <div class="row-settings">
-                  <label>Voice
-                    <select
-                      value={selectedRow.choirVoice}
-                      onchange={(event) => {
-                        const choirVoice = event.currentTarget.value as ChoirVoice;
-                        selectedVoice = choirVoice;
-                        const targetStaffId = voiceStaff(choirVoice);
-                        selectedTargetStaffId = targetStaffId;
-                        updateSelectedRow({
-                          choirVoice,
-                          clef: choirVoice === 'bass' ? 'bass' : 'treble',
-                          targetStaffId,
-                        });
-                      }}
-                    >
-                      {#each CHOIR_VOICES as voice}
-                        <option value={voice}>{CHOIR_VOICE_LABELS[voice]}</option>
-                      {/each}
-                    </select>
-                  </label>
-                  <label>Destination
-                    <select value={selectedRow.targetStaffId} onchange={(event) => updateSelectedRow({ targetStaffId: event.currentTarget.value })}>
-                      {#each app.currentSheet.staves as staff, index}
-                        <option value={staff.id}>{staff.choirVoice ? CHOIR_VOICE_LABELS[staff.choirVoice] : `Staff ${index + 1}`}</option>
-                      {/each}
-                    </select>
-                  </label>
-                  <label>Clef
-                    <select value={selectedRow.clef} onchange={(event) => updateSelectedRow({ clef: event.currentTarget.value as 'treble' | 'bass' })}>
-                      <option value="treble">Treble</option>
-                      <option value="bass">Bass</option>
-                    </select>
-                  </label>
-                  <button class="danger-link" onclick={deleteSelectedRow}><Trash2 size={13} /> Remove row</button>
+                <div class="button-row">
+                  <button type="button" class="button button-secondary" onclick={() => rotateCurrentPage(-1)} disabled={pageHasRows || rotating} title={pageHasRows ? 'Remove this page’s rows to rotate it' : 'Rotate page counter-clockwise'}><RotateCcw size={15} /> Left</button>
+                  <button type="button" class="button button-secondary" onclick={() => rotateCurrentPage(1)} disabled={pageHasRows || rotating} title={pageHasRows ? 'Remove this page’s rows to rotate it' : 'Rotate page clockwise'}><RotateCw size={15} /> Right</button>
                 </div>
-              {/if}
-            </section>
-
-            <section class="step-card" class:muted-step={!selectedRow}>
-              <div class="step-heading"><span>3</span><div><h3>Place notes</h3><p>{selectedRow ? `${CHOIR_VOICE_LABELS[selectedRow.choirVoice]} · ${selectedRowMarks.length} placed` : 'Select a row first'}</p></div></div>
-              <button class="button button-primary full-button" class:active={tool === 'note'} disabled={!selectedRow} onclick={() => { tool = 'note'; }}>
-                <Music2 size={15} /> Place notes
-              </button>
-              <div class="control-label">Duration</div>
-              <div class="segmented five">
-                {#each DURATIONS as duration}
-                  <button class:active={selectedDuration === duration.value} onclick={() => chooseDuration(duration.value)}>{duration.short}</button>
-                {/each}
-              </div>
-              <div class="control-label">Accidental</div>
-              <div class="segmented four">
-                {#each ACCIDENTALS as accidental}
-                  <button class:active={selectedAccidental === accidental.value} onclick={() => chooseAccidental(accidental.value)}>{accidental.label}</button>
-                {/each}
-              </div>
-              <div class="toggle-grid">
-                <button class:active={dotMode} onclick={toggleDot}>Dotted</button>
-                <button class:active={restMode} onclick={toggleRest}>Rest</button>
-                <button class:active={chordMode} onclick={toggleChord}>Chord</button>
-              </div>
-              {#if selectedMark && selectedRow}
-                <div class="selected-note-card">
-                  <strong>{markLabel(selectedRow, selectedMark)}</strong>
-                  <span>{selectedMark.duration}{selectedMark.dotted ? ' · dotted' : ''}{selectedMark.chord ? ' · chord' : ''}</span>
-                  <div><button onclick={() => shiftSelectedPitch(1)}>Pitch ↑</button><button onclick={() => shiftSelectedPitch(-1)}>Pitch ↓</button><button onclick={deleteSelectedMark}>Delete</button></div>
-                </div>
-              {/if}
-            </section>
-
-            {#if previewStaff && selectedRow}
-              <section class="preview-card">
-                <div class="preview-heading"><strong>Notation preview</strong><span>{previewMeasures.length} measure{previewMeasures.length === 1 ? '' : 's'}</span></div>
-                <div class="preview-scroll"><OsmdStaffRenderer staff={previewStaff} sheet={previewSheet} /></div>
               </section>
-            {/if}
 
-            <div class="sidebar-footer">
-              <button class="button button-primary full-button apply-button" onclick={applyToSheet} disabled={!project.marks.length}>
-                <Save size={15} /> Apply traced notes to score
-              </button>
-              <p>This replaces notes only in destination rows. The editor’s Undo restores them.</p>
-            </div>
-          </aside>
+              <section class="step-card">
+                <div class="step-heading"><span>2</span><div><h3>Staff rows</h3><p>Top line → bottom line, one per voice</p></div></div>
+                {@render voiceChips(false)}
+                <button type="button" class="button full-button" class:button-primary={tool !== 'row'} class:button-active={tool === 'row'} onclick={() => setTool('row')}>
+                  <Rows3 size={15} /> {tool === 'row' ? 'Drag over a staff…' : `Draw ${CHOIR_VOICE_LABELS[selectedVoice]} row`}
+                </button>
+                {@render rowList()}
+                {@render rowSettings()}
+              </section>
+
+              <section class="step-card" class:muted-step={!pageRows.length}>
+                <div class="step-heading"><span>3</span><div><h3>Notes</h3><p>{selectedRow ? `${rowNames.get(selectedRow.id)} · ${markCounts.get(selectedRow.id) ?? 0} placed` : 'Pick a row'}</p></div></div>
+                <button type="button" class="button full-button" class:button-primary={tool !== 'note'} class:button-active={tool === 'note'} disabled={!pageRows.length} onclick={() => setTool('note')}>
+                  <Music2 size={15} /> {tool === 'note' ? 'Click the notes, left to right' : 'Place notes'}
+                </button>
+                <div class="control-label">Duration</div>
+                {@render durationChips()}
+                <div class="control-label">Modifiers</div>
+                {@render modifierChips()}
+                <div class="control-label">Accidental</div>
+                {@render accidentalChips()}
+                {#if activeMark}
+                  <div class="control-label">{selectedMark ? 'Selected note' : 'Last placed note'}</div>
+                  {@render markActions()}
+                {/if}
+                <p class="shortcut-hint">Keys: 3–7 duration · . dot · 0 rest · ↑↓ pitch · ←→ previous/next · Del remove</p>
+              </section>
+
+              <section class="step-card">
+                <div class="step-heading"><span>4</span><div><h3>Preview</h3><p>{selectedRow ? 'How the selected row will read' : 'Select a row to preview it'}</p></div></div>
+                {@render preview()}
+              </section>
+
+              <div class="sidebar-footer">
+                <div class="step-heading"><span>5</span><div><h3>Apply</h3><p>{project.marks.length} note{project.marks.length === 1 ? '' : 's'} in {project.rows.length} row{project.rows.length === 1 ? '' : 's'}</p></div></div>
+                {@render applyBlock()}
+              </div>
+            </aside>
+          {/if}
 
           <main class="canvas-area">
-            <div class="canvas-toolbar">
-              <div class="tool-group" aria-label="Canvas tool">
-                <button class:active={tool === 'select'} onclick={() => { tool = 'select'; }}><MousePointer2 size={14} /> Select</button>
-                <button class:active={tool === 'row'} onclick={() => { tool = 'row'; }}><Rows3 size={14} /> Draw row</button>
-                <button class:active={tool === 'note'} disabled={!selectedRow} onclick={() => { tool = 'note'; }}><Music2 size={14} /> Place notes</button>
-              </div>
-              <div class="history-group">
-                <button class="icon-button" onclick={undo} disabled={!undoHistory.length} aria-label="Undo trace change"><Undo2 size={15} /></button>
-                <button class="icon-button" onclick={redo} disabled={!redoHistory.length} aria-label="Redo trace change"><Redo2 size={15} /></button>
-              </div>
-              <span class="canvas-hint">
-                {tool === 'row' ? 'Drag around one staff row' : tool === 'note' ? 'Click a pitch; drag a note to refine it' : 'Drag rows and their corner handles'}
-              </span>
-              {#if selectedMark && selectedRow}
-                <button class="audition-button" onclick={() => audition(selectedRow, selectedMark)} disabled={selectedMark.isRest}><Play size={13} /> Listen</button>
-              {/if}
-            </div>
-
-            {#if errorMessage}<div class="error-banner canvas-banner">{errorMessage}</div>{/if}
-            {#if message}<div class="status-banner canvas-banner">{message}</div>{/if}
-
-            <div class="canvas-scroll">
-              {#if currentPage && currentPageUrl}
-                <div class="page-stage" style={`width:${Math.max(640, currentPage.width * zoom)}px`}>
-                  <img src={currentPageUrl} alt={`Reference page ${currentPage.pageNumber}`} draggable="false" />
-                  <svg
-                    bind:this={overlaySvg}
-                    viewBox="0 0 1 1"
-                    preserveAspectRatio="none"
-                    role="application"
-                    aria-label="Manual staff row and note tracing canvas"
-                    class:row-tool={tool === 'row'}
-                    class:note-tool={tool === 'note'}
-                    onpointerdown={handleStagePointerDown}
-                    onpointermove={handleStagePointerMove}
-                    onpointerup={handleStagePointerUp}
-                    onpointercancel={handleStagePointerUp}
-                  >
-                    {#each pageRows as row}
-                      <g
-                        class="source-row"
-                        class:selected={row.id === selectedRowId}
-                        style={`--row-color:${roleColor(row.choirVoice)}`}
-                        role="button"
-                        tabindex="0"
-                        aria-label={`${CHOIR_VOICE_LABELS[row.choirVoice]} source row`}
-                        onpointerdown={(event) => beginRowMove(event, row)}
-                        onkeydown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectRow(row); } }}
-                      >
-                        <rect class="row-hit" x={row.x} y={row.y} width={row.width} height={row.height} />
-                        <rect class="row-outline" x={row.x} y={row.y} width={row.width} height={row.height} />
-                        {#each [0, 1, 2, 3, 4] as line}
-                          <line class="staff-guide" x1={row.x} x2={row.x + row.width} y1={row.y + row.height * (0.2 + line * 0.15)} y2={row.y + row.height * (0.2 + line * 0.15)} />
-                        {/each}
-                        <text class="row-label" x={row.x + 0.006} y={row.y + 0.017}>{CHOIR_VOICE_LABELS[row.choirVoice]}</text>
-                        {#if row.id === selectedRowId}
-                          {#each [
-                            { handle: 'nw' as const, x: row.x, y: row.y },
-                            { handle: 'ne' as const, x: row.x + row.width, y: row.y },
-                            { handle: 'sw' as const, x: row.x, y: row.y + row.height },
-                            { handle: 'se' as const, x: row.x + row.width, y: row.y + row.height },
-                          ] as corner}
-                            <circle
-                              class="resize-handle"
-                              cx={corner.x}
-                              cy={corner.y}
-                              r="0.007"
-                              role="button"
-                              tabindex="0"
-                              aria-label={`Resize ${CHOIR_VOICE_LABELS[row.choirVoice]} row`}
-                              onpointerdown={(event) => beginRowResize(event, row, corner.handle)}
-                              onkeydown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectRow(row); } }}
-                            />
-                          {/each}
-                        {/if}
-                      </g>
-                    {/each}
-
-                    {#if project}
-                      {#each project.marks.filter(mark => pageRows.some(row => row.id === mark.rowId)) as mark}
-                        {@const row = project.rows.find(candidate => candidate.id === mark.rowId)!}
-                        <g
-                          class="trace-note"
-                          class:selected={mark.id === selectedMarkId}
-                          role="button"
-                          tabindex="0"
-                          aria-label={markLabel(row, mark)}
-                          onpointerdown={(event) => beginMarkMove(event, mark)}
-                          onkeydown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectedMarkId = mark.id; selectedRowId = mark.rowId; } }}
-                        >
-                          {#if mark.isRest}
-                            <rect x={mark.x - 0.006} y={mark.y - 0.005} width="0.012" height="0.01" rx="0.002" />
-                          {:else}
-                            <ellipse cx={mark.x} cy={mark.y} rx="0.006" ry="0.0042" />
-                            <line x1={mark.x + 0.0055} x2={mark.x + 0.0055} y1={mark.y} y2={mark.y - 0.022} />
-                          {/if}
-                          <text x={mark.x + 0.009} y={mark.y - 0.007}>{markLabel(row, mark)}{mark.dotted ? '·' : ''}{mark.chord ? '+' : ''}</text>
-                        </g>
-                      {/each}
-                    {/if}
-
-                    {#if draftRow}
-                      <rect class="draft-row" x={draftRow.x} y={draftRow.y} width={draftRow.width} height={draftRow.height} />
-                    {/if}
-                  </svg>
+            {#if !isPhone}
+              <div class="canvas-toolbar">
+                {@render toolButtons(true)}
+                <div class="toolbar-group">
+                  <button type="button" class="icon-button" onclick={undo} disabled={!undoHistory.length} aria-label="Undo" title="Undo (Ctrl+Z)"><Undo2 size={16} /></button>
+                  <button type="button" class="icon-button" onclick={redo} disabled={!redoHistory.length} aria-label="Redo" title="Redo (Ctrl+Y)"><Redo2 size={16} /></button>
                 </div>
+                <div class="toolbar-group">
+                  <button type="button" class="icon-button" onclick={() => zoomBy(1 / 1.25)} aria-label="Zoom out"><ZoomOut size={16} /></button>
+                  <span class="zoom-label">{zoomPercent}%</span>
+                  <button type="button" class="icon-button" onclick={() => zoomBy(1.25)} aria-label="Zoom in"><ZoomIn size={16} /></button>
+                  <button type="button" class="button button-secondary fit-button" class:button-active={fitMode} onclick={fitWidth} title="Fit width (F)"><Maximize2 size={14} /> Fit</button>
+                </div>
+                <span class="canvas-hint">{hint}</span>
+              </div>
+            {/if}
+
+            <div class="canvas-wrap">
+              <div
+                class="canvas-scroll"
+                class:tool-hand={tool === 'hand'}
+                class:tool-row={tool === 'row'}
+                class:tool-note={tool === 'note'}
+                class:panning={gesture?.kind === 'pan' || gesture?.kind === 'pinch'}
+                style={hoverCursor ? `cursor:${hoverCursor}` : ''}
+                bind:this={canvasEl}
+                role="application"
+                aria-label="Tracing canvas"
+                onpointerdown={onCanvasPointerDown}
+                onpointermove={onCanvasPointerMove}
+                onpointerup={onCanvasPointerUp}
+                onpointercancel={onCanvasPointerCancel}
+                onpointerleave={onCanvasPointerLeave}
+                onlostpointercapture={onCanvasPointerCancel}
+                oncontextmenu={(event) => event.preventDefault()}
+              >
+                {#if currentPage}
+                  <div class="stage-pad" style={`padding:${isPhone ? 10 : 28}px`}>
+                    <div class="page-stage" bind:this={stageEl} style={`width:${stageWidth}px;height:${stageHeight}px`}>
+                      {#if currentPageUrl}
+                        <img src={currentPageUrl} alt={`Reference page ${currentPage.pageNumber}`} draggable="false" />
+                      {/if}
+                      <svg viewBox={`0 0 ${currentPage.width} ${currentPage.height}`} preserveAspectRatio="none" aria-hidden="true">
+                        {@render pageOverlay(currentPage.width, currentPage.height)}
+                      </svg>
+                      {#if ghost && ghostText}
+                        <div
+                          class="ghost-label"
+                          class:touch={ghost.touch}
+                          style={`left:${ghost.labelX}px;top:${ghost.labelY}px`}
+                        >{ghostText}</div>
+                      {/if}
+                    </div>
+                  </div>
+                {/if}
+              </div>
+              {@render statusBanners()}
+              {#if isPhone}
+                <button type="button" class="trace-fab fit-fab" class:active={fitMode} onclick={fitWidth} aria-label="Fit page width"><Maximize2 size={18} /></button>
               {/if}
             </div>
+
+            {#if isPhone}
+              <div class="trace-dock">
+                <div class="dock-context">
+                  {#if tool === 'row'}
+                    <div class="dock-line">
+                      {@render voiceChips(true)}
+                      <span class="dock-hint">Drag top-left → bottom-right of the staff</span>
+                    </div>
+                  {:else if tool === 'note' || selectedMark}
+                    <div class="dock-line scroll-x">
+                      {@render durationChips()}
+                      <span class="sep"></span>
+                      {@render modifierChips()}
+                    </div>
+                    <div class="dock-line scroll-x">
+                      {@render accidentalChips()}
+                      <span class="sep"></span>
+                      {#if activeMark}
+                        {@render markActions()}
+                      {:else}
+                        <span class="dock-hint">{pageRows.length ? 'Touch a staff, slide to the pitch, lift' : 'Draw a staff row first'}</span>
+                      {/if}
+                    </div>
+                  {:else}
+                    <div class="dock-line">
+                      {#if selectedRow}
+                        <span class="row-pill" style={`--voice-color:${voiceColor(selectedRow.choirVoice)}`}>
+                          <span class="voice-dot"></span>{rowNames.get(selectedRow.id)} · {markCounts.get(selectedRow.id) ?? 0} notes
+                        </span>
+                        <button type="button" class="button button-secondary" onclick={() => { sheetOpen = true; }}>Settings</button>
+                        <span class="dock-hint">Drag the row or its corners to line it up</span>
+                      {:else}
+                        <span class="dock-hint">{hint}</span>
+                      {/if}
+                    </div>
+                  {/if}
+                </div>
+                <div class="dock-main">
+                  {@render toolButtons(true)}
+                  <div class="dock-actions">
+                    <button type="button" class="icon-button" onclick={undo} disabled={!undoHistory.length} aria-label="Undo"><Undo2 size={19} /></button>
+                    <button type="button" class="icon-button" onclick={redo} disabled={!redoHistory.length} aria-label="Redo"><Redo2 size={19} /></button>
+                    <button type="button" class="icon-button sheet-button" onclick={() => { sheetOpen = true; }} aria-label="Rows, preview and apply">
+                      <List size={19} />
+                      {#if orderedRows.length}<span class="trace-count">{orderedRows.length}</span>{/if}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            {/if}
           </main>
         </div>
+
+        {#if isPhone}
+          <button type="button" class="sheet-scrim" class:open={sheetOpen} tabindex="-1" aria-label="Close panel" onclick={() => { sheetOpen = false; }}></button>
+          <section class="bottom-sheet" class:open={sheetOpen} aria-label="Rows, preview and apply" aria-hidden={!sheetOpen} inert={!sheetOpen}>
+            <div class="sheet-grip" aria-hidden="true"></div>
+            <div class="sheet-header">
+              <h3>Rows & preview</h3>
+              <button type="button" class="icon-button" onclick={() => { sheetOpen = false; }} aria-label="Close panel"><ChevronDown size={20} /></button>
+            </div>
+            <div class="sheet-body">
+              {@render rowList()}
+              {@render rowSettings()}
+              {@render preview()}
+            </div>
+            <div class="sheet-footer">{@render applyBlock()}</div>
+          </section>
+        {/if}
       {/if}
     </div>
   </div>
 {/if}
 
+{#snippet pageOverlay(W: number, H: number)}
+  {#each pageRows as row (row.id)}
+    {@const selected = row.id === selectedRowId}
+    {@const handles = rowHandlePoints(row)}
+    {@const x1 = row.x * W}
+    {@const x2 = (row.x + row.width) * W}
+    {@const topL = row.y * H}
+    {@const topR = (row.y + row.tilt) * H}
+    {@const h = row.height * H}
+    <g class="source-row" class:selected style={`--row-color:${voiceColor(row.choirVoice)}`}>
+      {#if selected && tool === 'note'}
+        <polygon class="row-reach" points={`${x1},${topL - h} ${x2},${topR - h} ${x2},${topR + 2 * h} ${x1},${topL + 2 * h}`} />
+      {/if}
+      <polygon class="row-body" points={`${x1},${topL} ${x2},${topR} ${x2},${topR + h} ${x1},${topL + h}`} />
+      {#each [0, 1, 2, 3, 4] as line}
+        <line class="staff-guide" x1={x1} x2={x2} y1={rowLineY(row, row.x, line) * H} y2={rowLineY(row, row.x + row.width, line) * H} />
+      {/each}
+      <text class="row-label" x={x1} y={topL - unit * 7} font-size={unit * (coarse ? 13 : 11)}>{rowNames.get(row.id)}</text>
+      {#if selected && tool !== 'note'}
+        {#each Object.entries(handles) as [name, position] (name)}
+          <circle
+            class="row-handle"
+            class:top={name === 'tl' || name === 'tr'}
+            cx={position.x * W}
+            cy={position.y * H}
+            r={unit * (coarse ? 10 : 6)}
+          />
+        {/each}
+      {/if}
+    </g>
+  {/each}
+
+  {#each pageMarks as mark (mark.id)}
+    {@const row = rowsById.get(mark.rowId)}
+    {#if row}
+      {@const point = markPoint(row, mark)}
+      {@const cx = point.x * W}
+      {@const cy = point.y * H}
+      {@const ry = Math.max((row.height * H) / 8 * 0.95, unit * (coarse ? 5.5 : 4))}
+      {@const isSelected = mark.id === selectedMarkId}
+      {@const showLabel = isSelected || ry * zoom >= 6}
+      <g
+        class="trace-note"
+        class:selected={isSelected}
+        class:last={mark.id === lastPlacedId && !isSelected}
+        class:chord={mark.chord}
+        class:rest={mark.isRest}
+      >
+        {#if isSelected}<circle class="note-halo" cx={cx} cy={cy} r={Math.max(ry * 2.6, unit * (coarse ? 20 : 12))} />{/if}
+        {#if !mark.isRest}
+          {#each ledgerSteps(mark.staffStep) as step}
+            <line class="ledger" x1={cx - ry * 2.3} x2={cx + ry * 2.3} y1={rowStepY(row, mark.x, step) * H} y2={rowStepY(row, mark.x, step) * H} />
+          {/each}
+        {/if}
+        {@render noteGlyph(cx, cy, ry, mark.duration, mark.dotted, mark.isRest, mark.accidental)}
+        {#if showLabel}
+          <text class="note-label" x={cx} y={cy + ry * 2.2 + unit * 10} font-size={unit * (coarse ? 12 : 10)} text-anchor="middle">{markLabel(row, mark)}{mark.chord ? ' +' : ''}</text>
+        {/if}
+      </g>
+    {/if}
+  {/each}
+
+  {#if ghost && gesture?.kind !== 'move-mark'}
+    {@const row = rowsById.get(ghost.rowId)}
+    {#if row}
+      {@const cx = ghost.x * W}
+      {@const cy = ghost.y * H}
+      {@const ry = Math.max((row.height * H) / 8 * 0.95, unit * (coarse ? 5.5 : 4))}
+      <g class="ghost-note">
+        <line class="ghost-guide" x1={row.x * W} x2={(row.x + row.width) * W} y1={rowStepY(row, row.x, ghost.staffStep) * H} y2={rowStepY(row, row.x + row.width, ghost.staffStep) * H} />
+        {#if !restMode}
+          {#each ledgerSteps(ghost.staffStep) as step}
+            <line class="ledger" x1={cx - ry * 2.3} x2={cx + ry * 2.3} y1={rowStepY(row, ghost.x, step) * H} y2={rowStepY(row, ghost.x, step) * H} />
+          {/each}
+        {/if}
+        {@render noteGlyph(cx, cy, ry, selectedDuration, dotMode, restMode, restMode ? '' : selectedAccidental)}
+      </g>
+    {/if}
+  {/if}
+
+  {#if draftRow}
+    {@const x1 = draftRow.x * W}
+    {@const x2 = (draftRow.x + draftRow.width) * W}
+    <g class="draft-row" style={`--row-color:${voiceColor(selectedVoice)}`}>
+      <rect class="draft-body" x={x1} y={draftRow.y * H} width={x2 - x1} height={draftRow.height * H} />
+      {#each [0, 1, 2, 3, 4] as line}
+        <line class="staff-guide" x1={x1} x2={x2} y1={rowLineY(draftRow, draftRow.x, line) * H} y2={rowLineY(draftRow, draftRow.x, line) * H} />
+      {/each}
+    </g>
+  {/if}
+{/snippet}
+
 <style>
+  /* ---------- shell ---------- */
   .trace-backdrop { position: fixed; inset: 0; z-index: 90; padding: 12px; background: rgb(15 23 42 / .58); backdrop-filter: blur(5px); }
-  .trace-workspace { display: grid; grid-template-rows: auto 1fr; width: 100%; height: 100%; overflow: hidden; border: 1px solid color-mix(in oklch, var(--line) 82%, white); border-radius: 14px; background: var(--surface); box-shadow: 0 30px 90px rgb(15 23 42 / .32); }
-  .trace-header { display: flex; min-height: 64px; align-items: center; gap: 18px; padding: 9px 12px 9px 16px; border-bottom: 1px solid var(--line); background: color-mix(in oklch, var(--surface) 94%, var(--bg)); }
-  .trace-heading { display: flex; min-width: 220px; align-items: center; gap: 10px; }
+  .trace-workspace { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr); width: 100%; height: 100%; overflow: hidden; border: 1px solid color-mix(in oklch, var(--line) 82%, white); border-radius: 14px; background: var(--surface); box-shadow: 0 30px 90px rgb(15 23 42 / .32); color: var(--ink); font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+  .trace-backdrop.phone { padding: 0; background: var(--surface); backdrop-filter: none; }
+  .phone .trace-workspace { border: 0; border-radius: 0; box-shadow: none; }
+
+  .trace-header { display: flex; min-height: 60px; align-items: center; gap: 18px; padding: 9px 12px 9px 16px; border-bottom: 1px solid var(--line); background: color-mix(in oklch, var(--surface) 94%, var(--bg)); }
+  .trace-heading { display: flex; min-width: 0; align-items: center; gap: 10px; }
   .trace-logo { display: grid; width: 34px; height: 34px; flex: none; place-items: center; border-radius: 9px; background: var(--accent); color: white; }
-  .trace-heading h2, .workspace-empty h3, .step-heading h3 { margin: 0; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
-  .trace-heading h2 { color: var(--ink); font-size: 15px; font-weight: 750; }
-  .trace-heading p { max-width: 360px; margin: 3px 0 0; overflow: hidden; color: var(--ink-3); font: 11px/1.2 "JetBrains Mono", ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
-  .page-control { display: flex; align-items: center; gap: 8px; margin: auto; color: var(--ink-2); font: 600 12px Inter, sans-serif; }
+  .trace-heading h2 { margin: 0; color: var(--ink); font-size: 15px; font-weight: 750; }
+  .trace-heading p { max-width: 380px; margin: 3px 0 0; overflow: hidden; color: var(--ink-3); font: 11px/1.2 "JetBrains Mono", ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
+  .page-control { display: flex; align-items: center; gap: 6px; margin: auto; color: var(--ink-2); font: 600 12px Inter, sans-serif; white-space: nowrap; }
   .header-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
   .save-state { display: flex; align-items: center; gap: 5px; color: var(--ink-3); font: 600 11px Inter, sans-serif; }
-  .save-state.save-error { color: #b91c1c; }
+  .save-error { color: #b91c1c !important; }
+
+  .phone-header { display: flex; min-width: 0; height: 52px; align-items: center; gap: 4px; padding: 0 4px; padding-top: env(safe-area-inset-top); border-bottom: 1px solid var(--line); background: var(--surface); box-sizing: content-box; }
+  .phone-title { display: grid; min-width: 0; flex: 1; gap: 1px; padding-left: 2px; }
+  .phone-title h2 { margin: 0; overflow: hidden; color: var(--ink); font-size: 14px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+  .phone-title span { overflow: hidden; color: var(--ink-3); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+  .phone .page-control { flex: none; gap: 0; margin: 0; font-size: 12px; }
+  .phone .page-control span { min-width: 30px; text-align: center; font-variant-numeric: tabular-nums; }
+  .menu-anchor { position: relative; flex: none; }
+  .menu-scrim { position: fixed; inset: 0; z-index: 4; border: 0; background: transparent; }
+  .trace-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 5; display: grid; width: min(280px, calc(100vw - 16px)); padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 16px 40px rgb(15 23 42 / .22); }
+  .menu-item { display: flex; min-height: 44px; align-items: center; gap: 10px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); cursor: pointer; font: 600 14px Inter, sans-serif; text-align: left; }
+  .menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--surface-2); }
+  .menu-note { margin: 0 10px 6px; color: var(--ink-3); font-size: 11px; line-height: 1.35; }
+
+  /* ---------- buttons ---------- */
   input[type="file"] { display: none; }
-  .button, .icon-button { display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); cursor: pointer; font: 650 12px Inter, ui-sans-serif, sans-serif; transition: 120ms ease; }
-  .button { min-height: 34px; gap: 7px; padding: 0 12px; border-radius: 8px; }
-  .icon-button { width: 32px; height: 32px; padding: 0; border-radius: 8px; }
-  .button:hover:not(:disabled), .icon-button:hover:not(:disabled) { border-color: color-mix(in oklch, var(--accent) 45%, var(--line)); background: color-mix(in oklch, var(--accent) 5%, var(--surface)); color: var(--accent); }
+  .button, .icon-button { display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); cursor: pointer; font: 650 12px Inter, ui-sans-serif, sans-serif; transition: background 120ms ease, color 120ms ease, border-color 120ms ease; -webkit-tap-highlight-color: transparent; }
+  .button { min-height: 34px; gap: 7px; padding: 0 12px; border-radius: 8px; white-space: nowrap; }
+  .icon-button { width: 34px; height: 34px; flex: none; padding: 0; border-radius: 8px; }
+  .phone .icon-button { width: 42px; height: 42px; border-color: transparent; background: transparent; }
+  .button:hover:not(:disabled), .icon-button:hover:not(:disabled) { border-color: color-mix(in oklch, var(--accent) 45%, var(--line)); color: var(--accent); }
   .button-primary { border-color: var(--accent); background: var(--accent); color: white; }
   .button-primary:hover:not(:disabled) { background: color-mix(in oklch, var(--accent) 86%, black); color: white; }
   .button-secondary { background: var(--surface-2); }
-  .button-large { min-height: 42px; padding-inline: 18px; font-size: 13px; }
+  .button-active { border-color: var(--accent); background: color-mix(in oklch, var(--accent) 10%, var(--surface)); color: var(--accent); }
   .full-button { width: 100%; }
-  .button.active { box-shadow: 0 0 0 2px color-mix(in oklch, var(--accent) 20%, transparent); }
-  button:disabled, .disabled { cursor: not-allowed; opacity: .45; }
+  button:disabled, .disabled { cursor: not-allowed; opacity: .42; }
   .close-button { border-color: transparent; background: transparent; }
-  .workspace-empty { display: grid; place-content: center; justify-items: center; padding: 30px; text-align: center; }
-  .workspace-empty h3 { margin-top: 16px; color: var(--ink); font-size: 20px; }
-  .workspace-empty > p { max-width: 480px; margin: 8px 0 20px; color: var(--ink-3); font: 13px/1.55 Inter, sans-serif; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+  /* ---------- empty / loading ---------- */
+  .workspace-empty { display: grid; place-content: center; justify-items: center; padding: 30px 20px; text-align: center; overflow-y: auto; }
+  .workspace-empty h3 { margin: 16px 0 0; color: var(--ink); font-size: 20px; }
+  .workspace-empty > p { max-width: 460px; margin: 8px 0 20px; color: var(--ink-3); font: 13px/1.55 Inter, sans-serif; }
+  .empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+  .empty-actions .button { min-height: 46px; padding-inline: 18px; font-size: 14px; }
   .empty-icon { display: grid; width: 58px; height: 58px; place-items: center; border: 1px solid color-mix(in oklch, var(--accent) 20%, var(--line)); border-radius: 16px; background: color-mix(in oklch, var(--accent) 8%, var(--surface)); color: var(--accent); }
   .spinner { width: 24px; height: 24px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .trace-body { display: grid; min-height: 0; grid-template-columns: 310px minmax(0, 1fr); }
-  .trace-sidebar { overflow-y: auto; border-right: 1px solid var(--line); background: color-mix(in oklch, var(--surface-2) 40%, var(--surface)); scrollbar-color: var(--line) transparent; }
+
+  /* ---------- body / sidebar ---------- */
+  .trace-body { display: grid; min-height: 0; grid-template-columns: 320px minmax(0, 1fr); }
+  .phone .trace-body { grid-template-columns: minmax(0, 1fr); }
+  .trace-sidebar { display: flex; min-height: 0; flex-direction: column; overflow-y: auto; border-right: 1px solid var(--line); background: color-mix(in oklch, var(--surface-2) 40%, var(--surface)); scrollbar-color: var(--line) transparent; }
   .step-card { padding: 14px; border-bottom: 1px solid var(--line); }
   .step-card.muted-step { opacity: .62; }
-  .step-heading { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; }
+  .step-heading { display: flex; align-items: center; gap: 9px; margin-bottom: 11px; }
   .step-heading > span { display: grid; width: 24px; height: 24px; flex: none; place-items: center; border-radius: 7px; background: color-mix(in oklch, var(--accent) 10%, var(--surface)); color: var(--accent); font: 750 11px Inter, sans-serif; }
-  .step-heading h3 { color: var(--ink); font-size: 12px; font-weight: 750; }
-  .step-heading p { margin: 2px 0 0; color: var(--ink-3); font: 10px/1.2 "JetBrains Mono", monospace; }
-  .zoom-row { display: flex; align-items: center; gap: 8px; }
-  .zoom-row span { min-width: 46px; color: var(--ink-3); font: 11px "JetBrains Mono", monospace; text-align: center; }
-  .voice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 9px; }
-  .voice-grid button, .row-list button { border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink-2); cursor: pointer; font: 650 11px Inter, sans-serif; }
-  .voice-grid button { min-height: 31px; }
-  .voice-grid button.active { border-color: var(--voice-color); box-shadow: inset 3px 0 var(--voice-color); color: var(--ink); }
+  .step-heading h3 { margin: 0; color: var(--ink); font-size: 12.5px; font-weight: 750; }
+  .step-heading p { margin: 2px 0 0; color: var(--ink-3); font: 10.5px/1.25 "JetBrains Mono", monospace; }
+  .button-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .button-row .button { flex: 1 1 auto; }
+  .control-label { margin: 12px 0 5px; color: var(--ink-3); font: 700 9.5px Inter, sans-serif; letter-spacing: .06em; text-transform: uppercase; }
+  .shortcut-hint { margin: 12px 0 0; color: var(--ink-3); font: 10px/1.45 "JetBrains Mono", monospace; }
+  .muted-text { margin: 10px 0 0; color: var(--ink-3); font-size: 12px; line-height: 1.45; }
+  .sidebar-footer { position: sticky; bottom: 0; margin-top: auto; padding: 14px; border-top: 1px solid var(--line); background: var(--surface); }
+
+  /* ---------- chips ---------- */
+  .voice-chips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-bottom: 9px; }
+  .voice-chips.compact { display: flex; flex: none; margin: 0; gap: 5px; }
+  .chip-group { display: flex; flex: none; flex-wrap: wrap; gap: 5px; }
+  .chip { display: inline-flex; min-width: 36px; min-height: 34px; align-items: center; justify-content: center; gap: 4px; padding: 0 7px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink-2); cursor: pointer; font: 650 13px Inter, sans-serif; -webkit-tap-highlight-color: transparent; }
+  .chip.text-chip { font-size: 11.5px; }
+  .chip:hover:not(:disabled) { border-color: color-mix(in oklch, var(--accent) 45%, var(--line)); }
+  .chip.active { border-color: var(--accent); background: var(--accent); color: white; }
+  .danger-chip { color: #b91c1c; }
+  .voice-chip { font-size: 11.5px; }
+  .voice-chip.active { border-color: var(--voice-color); background: var(--voice-color); color: white; }
+  .voice-chips.compact .voice-chip { width: 44px; font-size: 14px; font-weight: 750; }
+  .dur-icon { width: 17px; height: 22px; }
+  .dot-glyph { font-size: 16px; line-height: 1; }
+  .mark-pill { display: inline-flex; min-width: 48px; min-height: 34px; align-items: center; gap: 5px; padding: 0 8px; border-radius: 8px; background: color-mix(in oklch, #d97706 14%, var(--surface)); color: var(--ink); font: 750 13px "JetBrains Mono", monospace; }
+  .mark-pill.last { background: var(--surface-2); }
+  .mark-pill small { color: var(--ink-3); font: 600 9px Inter, sans-serif; text-transform: uppercase; }
+
+  /* ---------- row list / settings ---------- */
   .row-list { display: grid; gap: 5px; margin-top: 10px; }
-  .row-list button { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 7px; min-height: 32px; padding: 0 8px; text-align: left; }
-  .row-list button.active { border-color: var(--voice-color); background: color-mix(in oklch, var(--voice-color) 6%, var(--surface)); }
-  .row-list small { color: var(--ink-3); font: 9px "JetBrains Mono", monospace; }
-  .voice-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--voice-color); }
+  .row-list button { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 8px; min-height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink-2); cursor: pointer; font: 650 12px Inter, sans-serif; text-align: left; }
+  .row-list button.active { border-color: var(--voice-color); background: color-mix(in oklch, var(--voice-color) 8%, var(--surface)); color: var(--ink); }
+  .row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-list small { color: var(--ink-3); font: 10px "JetBrains Mono", monospace; }
+  .voice-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--voice-color); }
   .row-settings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
-  .row-settings label { display: grid; gap: 4px; color: var(--ink-3); font: 650 9px Inter, sans-serif; text-transform: uppercase; }
-  .row-settings select { width: 100%; height: 30px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink-2); font: 11px Inter, sans-serif; }
-  .danger-link { display: inline-flex; grid-column: 1 / -1; align-items: center; gap: 5px; width: max-content; padding: 4px 0; border: 0; background: transparent; color: #b91c1c; cursor: pointer; font: 600 10px Inter, sans-serif; }
-  .control-label { margin: 11px 0 5px; color: var(--ink-3); font: 700 9px Inter, sans-serif; letter-spacing: .06em; text-transform: uppercase; }
-  .segmented { display: grid; overflow: hidden; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); }
-  .segmented.five { grid-template-columns: repeat(5, 1fr); }
-  .segmented.four { grid-template-columns: repeat(4, 1fr); }
-  .segmented button { min-height: 29px; border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--ink-3); cursor: pointer; font: 650 10px Inter, sans-serif; }
-  .segmented button:last-child { border-right: 0; }
-  .segmented button.active, .toggle-grid button.active { background: var(--accent); color: white; }
-  .toggle-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-top: 8px; }
-  .toggle-grid button { min-height: 29px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink-3); cursor: pointer; font: 650 10px Inter, sans-serif; }
-  .selected-note-card { margin-top: 9px; padding: 9px; border: 1px solid color-mix(in oklch, var(--accent) 25%, var(--line)); border-radius: 8px; background: color-mix(in oklch, var(--accent) 5%, var(--surface)); }
-  .selected-note-card strong { display: block; color: var(--ink); font: 700 12px Inter, sans-serif; }
-  .selected-note-card > span { color: var(--ink-3); font: 10px "JetBrains Mono", monospace; }
-  .selected-note-card > div { display: flex; gap: 5px; margin-top: 7px; }
-  .selected-note-card button { padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--ink-2); cursor: pointer; font: 9px Inter, sans-serif; }
-  .preview-card { padding: 12px 14px; border-bottom: 1px solid var(--line); background: var(--surface); }
-  .preview-heading { display: flex; justify-content: space-between; margin-bottom: 6px; color: var(--ink-2); font: 10px Inter, sans-serif; }
+  .row-settings label { display: grid; min-width: 0; gap: 4px; color: var(--ink-3); font: 650 9.5px Inter, sans-serif; text-transform: uppercase; }
+  .row-settings select { width: 100%; min-width: 0; height: 32px; padding: 0 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink-2); font: 12px Inter, sans-serif; text-transform: none; }
+  .danger-link { display: inline-flex; grid-column: 1 / -1; align-items: center; gap: 6px; width: max-content; min-height: 32px; padding: 0; border: 0; background: transparent; color: #b91c1c; cursor: pointer; font: 600 12px Inter, sans-serif; }
+
+  /* ---------- preview / apply ---------- */
+  .preview-card { min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: white; }
+  .preview-heading { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: var(--ink-2); font: 11px Inter, sans-serif; }
   .preview-heading span { color: var(--ink-3); }
-  .preview-scroll { max-height: 112px; overflow: auto; pointer-events: none; }
-  .sidebar-footer { padding: 14px; }
-  .sidebar-footer p { margin: 7px 2px 0; color: var(--ink-3); font: 10px/1.4 Inter, sans-serif; }
-  .apply-button { min-height: 38px; }
-  .canvas-area { display: grid; min-width: 0; min-height: 0; grid-template-rows: auto auto 1fr; background: #dfe3e8; }
-  .canvas-toolbar { display: flex; min-height: 48px; align-items: center; gap: 9px; padding: 7px 10px; border-bottom: 1px solid var(--line); background: var(--surface); }
-  .tool-group { display: inline-flex; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; }
-  .tool-group button { display: flex; min-height: 31px; align-items: center; gap: 5px; padding: 0 10px; border: 0; border-right: 1px solid var(--line); background: var(--surface); color: var(--ink-3); cursor: pointer; font: 650 10px Inter, sans-serif; }
-  .tool-group button:last-child { border-right: 0; }
-  .tool-group button.active { background: var(--accent); color: white; }
-  .history-group { display: flex; gap: 4px; }
-  .canvas-hint { min-width: 0; overflow: hidden; color: var(--ink-3); font: 10px "JetBrains Mono", monospace; text-overflow: ellipsis; white-space: nowrap; }
-  .audition-button { display: flex; align-items: center; gap: 5px; margin-left: auto; padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink-2); cursor: pointer; font: 650 10px Inter, sans-serif; }
-  .canvas-scroll { min-height: 0; overflow: auto; padding: 30px; scrollbar-color: #a9afb7 transparent; }
-  .page-stage { position: relative; margin: 0 auto; background: white; box-shadow: 0 8px 30px rgb(30 41 59 / .18); user-select: none; }
-  .page-stage img { display: block; width: 100%; height: auto; pointer-events: none; user-select: none; }
-  .page-stage svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: default; }
-  .page-stage svg.row-tool { cursor: crosshair; }
-  .page-stage svg.note-tool { cursor: copy; }
-  .row-hit { fill: transparent; cursor: move; }
-  .row-outline { fill: color-mix(in srgb, var(--row-color) 8%, transparent); stroke: var(--row-color); stroke-width: 1.5px; vector-effect: non-scaling-stroke; pointer-events: none; }
-  .source-row.selected .row-outline { fill: color-mix(in srgb, var(--row-color) 13%, transparent); stroke-width: 2.5px; }
-  .staff-guide { stroke: var(--row-color); stroke-width: 1px; opacity: .72; vector-effect: non-scaling-stroke; pointer-events: none; }
-  /* The overlay uses a normalized 0..1 viewBox, so SVG text sizes must use
-     the same coordinate system. Screen-pixel font sizes are interpreted as
-     whole viewBox units and otherwise expand into page-sized glyphs. */
-  .row-label { fill: var(--row-color); font: 700 0.012px Inter, sans-serif; paint-order: stroke; stroke: white; stroke-width: 3px; vector-effect: non-scaling-stroke; pointer-events: none; }
-  .resize-handle { fill: white; stroke: var(--row-color); stroke-width: 2px; vector-effect: non-scaling-stroke; cursor: nwse-resize; }
-  .draft-row { fill: rgb(37 99 235 / .1); stroke: #2563eb; stroke-width: 2px; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
-  .trace-note { cursor: grab; }
-  .trace-note:active { cursor: grabbing; }
-  .trace-note ellipse, .trace-note rect { fill: #16a34a; stroke: white; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
-  .trace-note line { stroke: #15803d; stroke-width: 2px; vector-effect: non-scaling-stroke; }
-  .trace-note text { fill: #166534; font: 700 0.01px "JetBrains Mono", monospace; paint-order: stroke; stroke: white; stroke-width: 3px; vector-effect: non-scaling-stroke; pointer-events: none; }
-  .trace-note.selected ellipse, .trace-note.selected rect { fill: #f59e0b; stroke: #92400e; stroke-width: 2.5px; }
-  .trace-note.selected line { stroke: #92400e; }
-  .error-banner, .status-banner { padding: 9px 11px; border-radius: 8px; font: 600 11px/1.4 Inter, sans-serif; }
+  .preview-scroll { max-height: 180px; overflow: auto; pointer-events: none; }
+  .apply-block p { margin: 7px 2px 0; color: var(--ink-3); font: 10.5px/1.4 Inter, sans-serif; }
+  .apply-button { min-height: 40px; font-size: 13px; }
+
+  /* ---------- canvas ---------- */
+  .canvas-area { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: #d9dde3; }
+  .canvas-toolbar { display: flex; flex: none; min-width: 0; min-height: 50px; align-items: center; gap: 10px; padding: 7px 10px; border-bottom: 1px solid var(--line); background: var(--surface); }
+  .toolbar-group { display: flex; flex: none; align-items: center; gap: 4px; }
+  .zoom-label { min-width: 44px; color: var(--ink-3); font: 11px "JetBrains Mono", monospace; text-align: center; }
+  .fit-button { min-height: 34px; padding: 0 9px; }
+  .canvas-hint { min-width: 0; overflow: hidden; color: var(--ink-3); font: 10.5px "JetBrains Mono", monospace; text-overflow: ellipsis; white-space: nowrap; }
+
+  .tool-switch { display: inline-flex; flex: none; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+  .tool-switch button { display: flex; min-height: 34px; align-items: center; gap: 6px; padding: 0 11px; border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--ink-3); cursor: pointer; font: 650 11.5px Inter, sans-serif; -webkit-tap-highlight-color: transparent; }
+  .tool-switch button:last-child { border-right: 0; }
+  .tool-switch button.active { background: var(--accent); color: white; }
+
+  .canvas-wrap { position: relative; min-width: 0; min-height: 0; flex: 1 1 auto; }
+  .canvas-scroll { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; scrollbar-color: #a9afb7 transparent; }
+  .canvas-scroll.tool-hand { cursor: grab; }
+  .canvas-scroll.tool-row, .canvas-scroll.tool-note { cursor: crosshair; }
+  .canvas-scroll.panning { cursor: grabbing; }
+  .stage-pad { box-sizing: border-box; width: max-content; min-width: 100%; }
+  .page-stage { position: relative; margin: 0 auto; background: white; box-shadow: 0 8px 30px rgb(30 41 59 / .18); }
+  .page-stage img { display: block; width: 100%; height: 100%; pointer-events: none; user-select: none; -webkit-user-drag: none; }
+  .page-stage svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+
+  .banners { position: absolute; top: 8px; right: 8px; left: 8px; z-index: 3; display: grid; justify-items: center; gap: 6px; pointer-events: none; }
+  .banner { display: flex; max-width: min(560px, 100%); align-items: center; gap: 8px; padding: 8px 12px; border-radius: 10px; box-shadow: 0 6px 20px rgb(15 23 42 / .12); font: 600 12px/1.4 Inter, sans-serif; pointer-events: auto; }
+  .banner button { display: grid; width: 28px; height: 28px; flex: none; place-items: center; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
   .error-banner { border: 1px solid #fecaca; background: #fef2f2; color: #991b1b; }
   .status-banner { border: 1px solid #bfdbfe; background: #eff6ff; color: #1e40af; }
   .workspace-empty .error-banner { margin-top: 16px; }
-  .canvas-banner { margin: 8px 10px 0; }
 
-  @media (max-width: 900px) {
-    .trace-backdrop { padding: 0; }
-    .trace-workspace { border: 0; border-radius: 0; }
-    .trace-header { min-height: 56px; gap: 8px; padding-left: 10px; }
-    .trace-logo, .save-state { display: none; }
-    .trace-heading { min-width: 0; flex: 1; }
-    .trace-heading h2 { font-size: 13px; }
-    .trace-heading p { max-width: 36vw; }
-    .page-control { margin: 0; }
-    .header-actions { margin-left: 0; }
-    .header-actions .button { width: 34px; overflow: hidden; padding: 0; color: transparent; gap: 0; }
-    .header-actions .button :global(svg) { color: var(--ink-2); }
-    .trace-body { grid-template-columns: 252px minmax(0, 1fr); }
-    .canvas-toolbar { overflow-x: auto; }
-    .canvas-hint { display: none; }
+  .trace-fab { position: absolute; right: 12px; bottom: 12px; z-index: 2; display: grid; width: 44px; height: 44px; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--surface); color: var(--ink-2); box-shadow: 0 6px 18px rgb(15 23 42 / .18); cursor: pointer; }
+  .trace-fab.active { color: var(--accent); }
+
+  .ghost-label { position: absolute; z-index: 2; padding: 3px 9px; border-radius: 8px; background: rgb(15 23 42 / .86); color: white; font: 750 14px "JetBrains Mono", monospace; pointer-events: none; transform: translate(-50%, calc(-100% - 26px)); white-space: nowrap; }
+  .ghost-label.touch { padding: 6px 14px; border-radius: 12px; font-size: 22px; transform: translate(-50%, calc(-100% - 64px)); }
+
+  /* ---------- SVG overlay (user units = page pixels) ---------- */
+  .row-body { fill: color-mix(in srgb, var(--row-color) 7%, transparent); stroke: var(--row-color); stroke-width: 1px; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+  .source-row.selected .row-body { fill: color-mix(in srgb, var(--row-color) 11%, transparent); stroke-width: 1.5px; stroke-dasharray: none; }
+  .row-reach { fill: color-mix(in srgb, var(--row-color) 5%, transparent); stroke: none; }
+  .staff-guide { stroke: var(--row-color); stroke-width: 1.2px; opacity: .8; vector-effect: non-scaling-stroke; }
+  .row-label { fill: var(--row-color); font-family: Inter, sans-serif; font-weight: 750; paint-order: stroke; stroke: white; stroke-width: 3px; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+  .row-handle { fill: white; stroke: var(--row-color); stroke-width: 2.5px; vector-effect: non-scaling-stroke; }
+  .row-handle.top { fill: var(--row-color); stroke: white; }
+  .draft-body { fill: color-mix(in srgb, var(--row-color) 10%, transparent); stroke: var(--row-color); stroke-width: 1.5px; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
+
+  .trace-note { --note: #15803d; }
+  .trace-note.chord { --note: #0e7490; }
+  .trace-note.rest { --note: #475569; }
+  .trace-note.last { --note: #16a34a; }
+  .trace-note.selected { --note: #d97706; }
+  .trace-note .glyph-fill { fill: var(--note); stroke: white; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+  .trace-note .glyph-fill.hollow { fill: white; stroke: var(--note); stroke-width: 2px; }
+  .trace-note .glyph-stroke { stroke: var(--note); stroke-width: 1.8px; vector-effect: non-scaling-stroke; }
+  .trace-note .glyph-dot { fill: var(--note); }
+  .trace-note .glyph-text { fill: var(--note); font-family: Inter, sans-serif; font-weight: 700; }
+  .trace-note.last .glyph-fill:not(.hollow) { stroke: #052e16; stroke-width: 1.5px; }
+  .note-halo { fill: color-mix(in srgb, #f59e0b 16%, transparent); stroke: #f59e0b; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+  .ledger { stroke: currentColor; color: #334155; stroke-width: 1.4px; vector-effect: non-scaling-stroke; }
+  .note-label { fill: var(--note); font-family: "JetBrains Mono", monospace; font-weight: 700; paint-order: stroke; stroke: white; stroke-width: 3px; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+
+  .ghost-note { --note: #2563eb; opacity: .75; }
+  .ghost-note .glyph-fill { fill: var(--note); stroke: white; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+  .ghost-note .glyph-fill.hollow { fill: white; stroke: var(--note); stroke-width: 2px; }
+  .ghost-note .glyph-stroke { stroke: var(--note); stroke-width: 1.8px; vector-effect: non-scaling-stroke; }
+  .ghost-note .glyph-dot { fill: var(--note); }
+  .ghost-note .glyph-text { fill: var(--note); font-family: Inter, sans-serif; font-weight: 700; }
+  .ghost-guide { stroke: #2563eb; stroke-width: 1.5px; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
+
+  /* ---------- phone dock ---------- */
+  .trace-dock { display: grid; flex: none; min-width: 0; gap: 6px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--surface); box-shadow: 0 -6px 20px rgb(15 23 42 / .06); }
+  .dock-context { display: grid; min-width: 0; gap: 6px; }
+  .dock-line { display: flex; min-width: 0; min-height: 42px; align-items: center; gap: 6px; }
+  .dock-line.scroll-x { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .dock-line.scroll-x::-webkit-scrollbar { display: none; }
+  .dock-line .chip-group { flex-wrap: nowrap; }
+  .trace-dock .chip { min-width: 42px; min-height: 42px; border-radius: 10px; }
+  .trace-dock .chip.text-chip { padding: 0 10px; }
+  .trace-dock .mark-pill { min-height: 42px; }
+  .dock-hint { min-width: 0; overflow: hidden; color: var(--ink-3); font-size: 12px; line-height: 1.3; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; }
+  .sep { width: 1px; height: 26px; flex: none; background: var(--line); }
+  .row-pill { display: inline-flex; min-width: 0; align-items: center; gap: 7px; overflow: hidden; color: var(--ink); font: 650 13px Inter, sans-serif; text-overflow: ellipsis; white-space: nowrap; }
+  .dock-line .button { min-height: 42px; flex: none; }
+  .dock-main { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 6px; }
+  .trace-dock .tool-switch { border-radius: 12px; }
+  .trace-dock .tool-switch button { min-width: 52px; min-height: 46px; flex-direction: column; justify-content: center; gap: 2px; padding: 0 10px; font-size: 10.5px; }
+  .dock-actions { display: flex; flex: none; align-items: center; gap: 2px; }
+  .sheet-button { position: relative; }
+  .trace-count { position: absolute; top: 3px; right: 2px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--accent); color: white; font: 700 10px/17px Inter, sans-serif; text-align: center; }
+
+  /* ---------- bottom sheet ---------- */
+  .sheet-scrim { position: absolute; inset: 0; z-index: 20; border: 0; background: rgb(15 23 42 / .38); opacity: 0; pointer-events: none; transition: opacity 180ms ease; }
+  .sheet-scrim.open { opacity: 1; pointer-events: auto; }
+  .bottom-sheet { position: absolute; right: 0; bottom: 0; left: 0; z-index: 21; display: grid; max-height: 72vh; max-height: 72dvh; grid-template-rows: auto auto minmax(0, 1fr) auto; border-radius: 18px 18px 0 0; background: var(--surface); box-shadow: 0 -16px 40px rgb(15 23 42 / .25); transform: translateY(102%); transition: transform 220ms cubic-bezier(.2, .8, .2, 1); visibility: hidden; }
+  .bottom-sheet.open { transform: translateY(0); visibility: visible; }
+  .sheet-grip { width: 40px; height: 4px; margin: 8px auto 0; border-radius: 2px; background: var(--line); }
+  .sheet-header { display: flex; align-items: center; justify-content: space-between; padding: 2px 8px 2px 16px; }
+  .sheet-header h3 { margin: 0; font-size: 15px; font-weight: 750; }
+  .sheet-body { display: grid; min-height: 0; align-content: start; gap: 12px; overflow-y: auto; padding: 0 14px 12px; overscroll-behavior: contain; }
+  .sheet-body .row-list { margin-top: 0; }
+  .sheet-body .row-list button { min-height: 46px; font-size: 14px; }
+  .sheet-body .row-settings { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin-top: 0; }
+  .sheet-body .row-settings label { font-size: 10.5px; }
+  .sheet-body .row-settings select { height: 44px; font-size: 15px; }
+  .sheet-body .danger-link { min-height: 44px; font-size: 14px; }
+  .sheet-footer { padding: 10px 14px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+  .sheet-footer .apply-button { min-height: 48px; font-size: 15px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .bottom-sheet, .sheet-scrim { transition: none; }
   }
 
-  @media (max-width: 640px) {
-    .trace-header { flex-wrap: wrap; }
-    .trace-heading p { display: none; }
-    .trace-body { grid-template-columns: 1fr; grid-template-rows: minmax(230px, 44vh) minmax(0, 1fr); }
-    .trace-sidebar { display: block; overflow-y: auto; overflow-x: hidden; border-right: 0; border-bottom: 1px solid var(--line); }
-    .step-card { min-width: 0; border-right: 0; }
-    .preview-card, .sidebar-footer { min-width: 0; }
-    .canvas-scroll { padding: 14px; }
-    .tool-group button { padding-inline: 8px; }
+  @media (max-width: 1100px) and (min-width: 900px) {
+    .trace-body { grid-template-columns: 290px minmax(0, 1fr); }
+    .canvas-hint { display: none; }
   }
 </style>
