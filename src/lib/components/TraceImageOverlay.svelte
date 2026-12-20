@@ -46,6 +46,9 @@
   import { replaceStaffVoices } from '$lib/editor';
   import type { Sheet } from '$lib/music';
   import Play from '@lucide/svelte/icons/play';
+  import TypeIcon from '@lucide/svelte/icons/type';
+  import { AI_TRACING_GUIDE, ROW_TEXT_HELP } from '$lib/trace-text';
+
   import Square from '@lucide/svelte/icons/square';
   import Camera from '@lucide/svelte/icons/camera';
   import Check from '@lucide/svelte/icons/check';
@@ -309,6 +312,9 @@
 
   let coarse = $state(typeof window !== 'undefined' && !!window.matchMedia?.(COARSE_QUERY).matches);
   let sheetOpen = $state(false);
+  /** "Type notes": the selected row's notes as editable text. */
+  let textPanel = $state<{ rowId: string; text: string; error: string } | null>(null);
+  let textArea = $state<HTMLTextAreaElement | null>(null);
   let menuOpen = $state(false);
   let gesture = $state.raw<Gesture | null>(null);
   let ghost = $state.raw<Ghost | null>(null);
@@ -348,6 +354,8 @@
     for (const mark of project?.marks ?? []) if (!mark.barline) counts.set(mark.rowId, (counts.get(mark.rowId) ?? 0) + 1);
     return counts;
   });
+  /** Notes and rests traced so far (barlines are not notes). */
+  const noteCount = $derived([...markCounts.values()].reduce((sum, count) => sum + count, 0));
   const selectedRow = $derived(selectedRowId ? rowsById.get(selectedRowId) ?? null : null);
   const activeBend = $derived(selectedBend && selectedRow && selectedBend.rowId === selectedRow.id && selectedRow.bends?.[selectedBend.index] ? selectedBend.index : null);
   const selectedMark = $derived(project?.marks.find(mark => mark.id === selectedMarkId) ?? null);
@@ -568,6 +576,103 @@
     if (pageId) session.selectPage(pageId);
     if (canvasEl) canvasEl.scrollTop = 0;
   }
+
+  // --- typing a row as text ------------------------------------------------------
+  function openRowText(): void {
+    if (!selectedRow) return;
+    sheetOpen = false;
+    textPanel = { rowId: selectedRow.id, text: session.rowText(selectedRow.id), error: '' };
+    void tick().then(() => {
+      textArea?.focus();
+      textArea?.setSelectionRange(textArea.value.length, textArea.value.length);
+    });
+  }
+
+  function applyRowText(): void {
+    if (!textPanel) return;
+    const result = session.setRowText(textPanel.rowId, textPanel.text);
+    if (!result.ok) {
+      textPanel = { ...textPanel, error: result.error };
+      return;
+    }
+    const name = rowNames.get(textPanel.rowId) ?? 'the row';
+    textPanel = null;
+    showMessage(`${result.notes} note${result.notes === 1 ? '' : 's'} typed into ${name}`);
+  }
+
+  function onTextKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      textPanel = null;
+    } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      applyRowText();
+    }
+  }
+
+  async function copyAiGuide(): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(AI_TRACING_GUIDE);
+      showMessage('Instructions copied: paste them to your AI assistant');
+    } catch {
+      showMessage('Could not copy; select the text under "For AI assistants" instead');
+    }
+  }
+
+  // --- a small API for browser agents (window.hangvillaTracer) ---------------------
+  $effect(() => {
+    if (!app.traceOpen) return;
+    const pageOf = (pageNumber: number) => project?.pages.find(page => page.pageNumber === pageNumber) ?? null;
+    const findRow = (rowId: string) => project?.rows.find(row => row.id === rowId) ?? null;
+    const api = {
+      help: () => `${AI_TRACING_GUIDE}
+
+window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the left / top edge):
+  pages() → [{ pageNumber, width, height }]
+  rows() → [{ id, name, pageNumber, voice, clef, x, y, width, height, tilt, notes }]
+  addRow(pageNumber, topLeft {x,y} of the top staff line, bottomRight {x,y} of the bottom staff line, voice) → row id
+  setNotes(rowId, text) → { ok, notes } or { ok: false, error }
+  setClef(rowId, 'treble' | 'treble8' | 'bass')
+  selectRow(rowId), removeRow(rowId), undo()`,
+      pages: () => project?.pages.map(page => ({ pageNumber: page.pageNumber, width: page.width, height: page.height })) ?? [],
+      rows: () => orderedRows.map(row => ({
+        id: row.id,
+        name: rowNames.get(row.id) ?? '',
+        pageNumber: project?.pages.find(page => page.id === row.pageId)?.pageNumber ?? 1,
+        voice: row.choirVoice,
+        clef: row.clef,
+        x: row.x, y: row.y, width: row.width, height: row.height, tilt: row.tilt,
+        notes: session.rowText(row.id),
+      })),
+      addRow: (pageNumber: number, topLeft: PagePoint, bottomRight: PagePoint, voice?: ChoirVoice) => {
+        const page = pageOf(pageNumber);
+        if (!page) return null;
+        if (voice) session.setVoice(voice);
+        return session.addRow(page.id, topLeft, bottomRight)?.id ?? null;
+      },
+      setNotes: (rowId: string, text: string) => session.setRowText(rowId, text),
+      setClef: (rowId: string, clef: Clef) => {
+        if (!findRow(rowId)) return false;
+        session.selectRow(rowId);
+        session.updateSelectedRow({ clef });
+        return true;
+      },
+      selectRow: (rowId: string) => {
+        const row = findRow(rowId);
+        if (row) focusRow(row);
+        return !!row;
+      },
+      removeRow: (rowId: string) => {
+        if (!findRow(rowId)) return false;
+        session.selectRow(rowId);
+        return session.deleteSelectedRow();
+      },
+      undo: () => session.undo(),
+    };
+    const host = window as unknown as { hangvillaTracer?: typeof api };
+    host.hangvillaTracer = api;
+    return () => { if (host.hangvillaTracer === api) delete host.hangvillaTracer; };
+  });
 
   function focusRow(row: TraceRow): void {
     if (!project) return;
@@ -1295,6 +1400,8 @@
         toggleChord();
       } else if (key === 'b') {
         toggleBarlineMode();
+      } else if (key === 't' && selectedRow) {
+        openRowText();
       } else if (DURATIONS.some(item => item.key === key)) {
         chooseDuration(DURATIONS.find(item => item.key === key)!.value);
       } else if (key === 'p') {
@@ -1549,6 +1656,7 @@
         </select>
       </label>
       <div class="row-clef">{@render clefChips(false)}</div>
+      <button type="button" class="button button-secondary type-notes" onclick={openRowText} title="Type this row's notes as text (T)"><TypeIcon size={15} /> Type notes</button>
       <div class="row-bends">
         <span class="guide-label">Bends {selectedRow.bends?.length ? `(${selectedRow.bends.length})` : ''}</span>
         <button type="button" class="chip text-chip" onclick={() => addBendToSelectedRow()} title="Add a bend point (or double-click the row), then drag it onto the curved staff line">+ Bend point</button>
@@ -1580,10 +1688,10 @@
 
 {#snippet applyBlock()}
   <div class="apply-block">
-    <button type="button" class="button button-secondary full-button listen-button" onclick={() => togglePreview('all')} disabled={!project?.marks.length}>
+    <button type="button" class="button button-secondary full-button listen-button" onclick={() => togglePreview('all')} disabled={!noteCount}>
       {#if previewPlaying === 'all'}<Square size={15} fill="currentColor" /> Stop{:else}<Play size={15} fill="currentColor" /> Listen to everything traced{/if}
     </button>
-    <button type="button" class="button button-primary full-button apply-button" onclick={applyToSheet} disabled={!project?.marks.length}>
+    <button type="button" class="button button-primary full-button apply-button" onclick={applyToSheet} disabled={!noteCount}>
       <Check size={16} /> Apply to score
     </button>
     <p>Replaces the notes of each destination staff with the traced rows, in reading order. Undo in the editor brings the old notes back.</p>
@@ -1781,7 +1889,7 @@
               </section>
 
               <div class="sidebar-footer">
-                <div class="step-heading"><span>5</span><div><h3>Apply</h3><p>{project.marks.length} note{project.marks.length === 1 ? '' : 's'} in {project.rows.length} row{project.rows.length === 1 ? '' : 's'}</p></div></div>
+                <div class="step-heading"><span>5</span><div><h3>Apply</h3><p>{noteCount} note{noteCount === 1 ? '' : 's'} in {project.rows.length} row{project.rows.length === 1 ? '' : 's'}</p></div></div>
                 {@render applyBlock()}
               </div>
             </aside>
@@ -1893,11 +2001,12 @@
                           <span class="voice-dot"></span>{rowNames.get(selectedRow.id)} · {markCounts.get(selectedRow.id) ?? 0} notes
                         </span>
                         <button type="button" class="button button-secondary" onclick={() => { sheetOpen = true; }}>Settings</button>
+                        <button type="button" class="chip text-chip" onclick={openRowText} aria-label="Type notes"><TypeIcon size={14} /> Type</button>
                         <button type="button" class="chip text-chip" onclick={() => addBendToSelectedRow()} aria-label="Add a bend point">+ Bend</button>
                         {#if activeBend !== null}
                           <button type="button" class="chip text-chip" onclick={removeSelectedBend} aria-label="Remove the bend point">− Bend</button>
                         {:else}
-                          <span class="dock-hint">Double-tap row: add bend · tap ◆ to select</span>
+                          <span class="dock-hint">Double-tap row: bend</span>
                         {/if}
                       </div>
                       <div class="dock-line scroll-x">
@@ -1917,7 +2026,7 @@
                 <div class="dock-main">
                   {@render toolButtons(true)}
                   <div class="dock-actions">
-                    <button type="button" class="icon-button play-button" class:playing={previewPlaying === 'all'} onclick={() => togglePreview('all')} disabled={!project?.marks.length} aria-label={previewPlaying === 'all' ? 'Stop' : 'Listen to everything traced'}>
+                    <button type="button" class="icon-button play-button" class:playing={previewPlaying === 'all'} onclick={() => togglePreview('all')} disabled={!noteCount} aria-label={previewPlaying === 'all' ? 'Stop' : 'Listen to everything traced'}>
                       {#if previewPlaying === 'all'}<Square size={17} fill="currentColor" />{:else}<Play size={18} fill="currentColor" />{/if}
                     </button>
                     <button type="button" class="icon-button" onclick={undo} disabled={!traceState.canUndo} aria-label="Undo"><Undo2 size={19} /></button>
@@ -1950,10 +2059,42 @@
             <div class="sheet-footer">{@render applyBlock()}</div>
           </section>
         {/if}
+        {@render rowTextPanel()}
       {/if}
     </div>
   </div>
 {/if}
+
+{#snippet rowTextPanel()}
+  {#if textPanel}
+    <div class="row-text-panel" role="dialog" tabindex="-1" aria-label={`Type the notes of ${rowNames.get(textPanel.rowId) ?? 'the row'}`}>
+      <header>
+        <strong><TypeIcon size={15} /> Notes of {rowNames.get(textPanel.rowId) ?? 'the row'}</strong>
+        <button type="button" class="icon-button" onclick={() => { textPanel = null; }} aria-label="Close"><X size={18} /></button>
+      </header>
+      <textarea
+        bind:this={textArea}
+        bind:value={textPanel.text}
+        oninput={() => { if (textPanel?.error) textPanel.error = ''; }}
+        onkeydown={onTextKeydown}
+        aria-label="Notes of this row as text"
+        spellcheck="false"
+        autocapitalize="characters"
+        autocomplete="off"
+        rows="3"
+        placeholder="G4:q A4:e B4 | C5:h. r:q"
+      ></textarea>
+      {#if textPanel.error}<p class="text-error" role="alert">{textPanel.error}</p>{/if}
+      <p class="text-help">{ROW_TEXT_HELP}</p>
+      <div class="text-actions">
+        <button type="button" class="link-button" onclick={copyAiGuide} title="Copy step-by-step instructions for an AI assistant that uses your computer or browser">Copy instructions for an AI</button>
+        <span class="spacer"></span>
+        <button type="button" class="button button-secondary" onclick={() => { textPanel = null; }}>Cancel</button>
+        <button type="button" class="button button-primary" onclick={applyRowText} title="Replace the row's notes (Ctrl+Enter)"><Check size={15} /> Apply</button>
+      </div>
+    </div>
+  {/if}
+{/snippet}
 
 {#snippet pageOverlay(W: number, H: number)}
   {#each pageRows as row (row.id)}
@@ -2238,6 +2379,22 @@
   .banner button { display: grid; width: 28px; height: 28px; flex: none; place-items: center; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
   .error-banner { border: 1px solid #fecaca; background: #fef2f2; color: #991b1b; }
   .status-banner { border: 1px solid #bfdbfe; background: #eff6ff; color: #1e40af; }
+
+  .row-text-panel { position: absolute; z-index: 30; left: 50%; bottom: 16px; display: grid; gap: 8px; width: min(640px, calc(100% - 24px)); transform: translateX(-50%); padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 18px 48px rgb(15 23 42 / .28); }
+  .row-text-panel header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .row-text-panel header strong { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+  .row-text-panel textarea { width: 100%; min-height: 76px; resize: vertical; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2, #f8fafc); color: var(--ink); font: 600 16px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .row-text-panel textarea:focus { outline: 2px solid #2563eb; outline-offset: 1px; }
+  .row-text-panel .text-help { margin: 0; color: var(--ink-3, #64748b); font-size: 12px; line-height: 1.45; }
+  .row-text-panel .text-error { margin: 0; color: #b91c1c; font-size: 13px; font-weight: 600; }
+  .row-text-panel .text-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .row-text-panel .spacer { flex: 1; }
+  .row-text-panel .link-button { padding: 4px 0; border: 0; background: none; color: #2563eb; font-size: 13px; font-weight: 600; text-decoration: underline; cursor: pointer; }
+  @media (max-width: 520px) {
+    .row-text-panel { bottom: 8px; }
+    .row-text-panel .link-button { flex-basis: 100%; text-align: left; }
+  }
+  .type-notes { justify-self: start; display: inline-flex; align-items: center; gap: 6px; }
   .workspace-empty .error-banner { margin-top: 16px; }
 
   .trace-fab { position: absolute; right: 12px; bottom: 12px; z-index: 2; display: grid; width: 44px; height: 44px; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--surface); color: var(--ink-2); box-shadow: 0 6px 18px rgb(15 23 42 / .18); cursor: pointer; }

@@ -25,6 +25,8 @@ Domain terms used in the code and in design discussions.
 
 **Trace project** (`trace-project.ts`, `trace-session.ts`): the photographed pages, staff rows and note marks the user draws when copying music from a picture. Applying it replaces parts of the score.
 
+**Row text** (`trace-text.ts`): a traced row's notes written as plain text (`G4:q A4:e | C5:h r:q`), as printed on the page. Typing it replaces the row's marks; it is how an AI assistant traces without pixel-exact taps (also via `window.hangvillaTracer`).
+
 **Interchange** (`interchange.ts`): every way a score comes in (saved JSON, MusicXML, share links) ending in a normalised score.
 
 **Practice focus**: the part (or staff) a playback concentrates on; the others are muted, softened or left at full volume.

@@ -33,7 +33,7 @@ const MIN_ROW_HEIGHT = 0.004;
 const MAX_ROW_HEIGHT = 0.5;
 const MAX_TILT = 0.25;
 /** A chord mark tapped slightly left of its root (normalized page width) still joins it. */
-const CHORD_X_TOLERANCE = 0.015;
+export const CHORD_X_TOLERANCE = 0.015;
 
 export interface TracePage {
   id: string;

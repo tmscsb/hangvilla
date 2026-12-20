@@ -41,6 +41,7 @@ import {
   type TraceStaffUpdate,
   type TraceToNotesOptions,
 } from '$lib/trace-project';
+import { formatRowText, rowMarksFromText, type RowTextResult } from '$lib/trace-text';
 
 // ---------------------------------------------------------------------------
 // Ports
@@ -161,6 +162,10 @@ export interface TraceSession {
   /** A barline at page x on the row (measures split there). */
   addBarline(rowId: string, x: number): TraceMark | null;
   shiftActivePitch(amount: number): TraceMark | null;
+  /** The row's notes as text (see trace-text). */
+  rowText(rowId: string): string;
+  /** Replace the row's notes with notes typed as text: one undo step. Nothing changes on an error. */
+  setRowText(rowId: string, text: string): RowTextResult;
   deleteActiveMark(): boolean;
   stepSelection(direction: 1 | -1): TraceMark | null;
 
@@ -660,6 +665,23 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
     return mark;
   }
 
+  function rowText(rowId: string): string {
+    const row = findRow(rowId);
+    return row && state.project ? formatRowText(row, state.project.marks) : '';
+  }
+
+  function setRowText(rowId: string, text: string): RowTextResult {
+    const row = findRow(rowId);
+    if (!row || !state.project) return { ok: false, error: 'That row no longer exists' };
+    const result = rowMarksFromText(row, text, state.project.marks);
+    if (!result.ok) return result;
+    commit(
+      project => ({ ...project, marks: [...project.marks.filter(mark => mark.rowId !== row.id), ...result.marks] }),
+      { selectedRowId: row.id, selectedMarkId: null },
+    );
+    return result;
+  }
+
   function shiftActivePitch(amount: number): TraceMark | null {
     const mark = activeMark();
     if (!mark || mark.isRest || mark.barline) return null;
@@ -871,6 +893,8 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
     cancelGesture,
     staffUpdates,
     addBarline,
+    rowText,
+    setRowText,
     addBend,
     removeBend,
   };

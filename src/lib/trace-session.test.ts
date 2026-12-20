@@ -549,3 +549,30 @@ describe('staffUpdates', () => {
     expect(session.staffUpdates([4, 4], voiceOf, new Set(['staff-tb']))).toEqual([]);
   });
 });
+
+describe('typing a row as text', () => {
+  test('replaces only that row, as one undo step, and reads back the same text', async () => {
+    const { session } = await openSession();
+    const row = addRow(session);
+    const other = session.addRow('sheet-1-page-1', { x: 0.1, y: 0.5 }, { x: 0.9, y: 0.58 })!;
+    session.addMark(row.id, 0.3, 4);
+    session.addMark(other.id, 0.3, 4);
+
+    const result = session.setRowText(row.id, 'G4:q A4:e B4:e | C5:h');
+    expect(result).toMatchObject({ ok: true, notes: 4 });
+    expect(session.rowText(row.id)).toBe('G4:q A4:e B4:e | C5:h');
+    expect(session.rowText(other.id)).toBe('B4:q');
+
+    session.undo();
+    expect(session.rowText(row.id)).toBe('B4:q');
+  });
+
+  test('a mistake changes nothing', async () => {
+    const { session } = await openSession();
+    const row = addRow(session);
+    session.addMark(row.id, 0.3, 4);
+    expect(session.setRowText(row.id, 'C4 Q4')).toMatchObject({ ok: false });
+    expect(session.rowText(row.id)).toBe('B4:q');
+    expect(session.state.canRedo).toBe(false);
+  });
+});
