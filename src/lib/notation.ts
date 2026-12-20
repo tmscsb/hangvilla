@@ -1,0 +1,326 @@
+/**
+ * Notation decisions: how each part of each bar is written. Ties, triplet brackets, the
+ * accidentals that show, stem directions, beams, held-syllable slurs and their side,
+ * syllables, and the rests that fill a bar. Returns plain data; the MusicXML writer only
+ * prints it. Two voices on a staff follow the engraver's rule: upper voice stems and
+ * slurs up, lower voice down. One voice: stems by the notes' place on the staff, slurs
+ * on the notehead side.
+ */
+import { chordGroups, midiOf, tieTargets, voiceNotes } from './editor';
+import { lyricContinues, lyricsShown, lyricText, melismas, partNotes } from './lyrics';
+import {
+  countedBeatLength,
+  getMeasureCapacity,
+  keySignatureAccidentalFor,
+  measureCapacity,
+  noteDurationBeats,
+  noteLyrics,
+  type Accidental,
+  type Clef,
+  type Duration,
+  type Note,
+  type Sheet,
+  type Staff,
+} from './music';
+import { drawnClef, staffHasVoice2, type Voice } from './parts';
+
+export type Stem = 'up' | 'down';
+export type BeamKind = 'begin' | 'continue' | 'end' | 'forward hook' | 'backward hook';
+export type Syllabic = 'single' | 'begin' | 'middle' | 'end';
+
+/** One written note (a chord has one per pitch, lowest first). */
+export interface PlannedNote {
+  note: Note;
+  /** A chord member after the first pitch. */
+  chord: boolean;
+  /** Sounding alteration in semitones (key signature included). */
+  alter: number;
+  /** The accidental printed, if any. */
+  shownAccidental: Accidental | '';
+  tieStart: boolean;
+  tieStop: boolean;
+  tuplet: 'start' | 'stop' | 'both' | null;
+  stem?: Stem;
+  beams: Array<{ level: 1 | 2; kind: BeamKind }>;
+  slur?: { type: 'start' | 'stop'; placement: 'above' | 'below' };
+  lyrics: Array<{ verse: number; text: string; syllabic: Syllabic }>;
+}
+
+/** A rest that fills the rest of a bar. */
+export interface PaddingRest {
+  duration: Duration;
+  dotted: boolean;
+  /** The whole bar is empty (drawn as a centred bar rest). */
+  wholeBar: boolean;
+}
+
+export interface VoiceMeasurePlan {
+  /** Chord groups in order, each lowest pitch first (a rest is a group of one). */
+  groups: PlannedNote[][];
+  padding: PaddingRest[];
+}
+
+/** Score-wide decisions that cross bar lines: stems (for slur sides) and held-syllable slurs. */
+export interface ScorePlan {
+  stems: Map<string, Stem>;
+  slurs: Map<string, { type: 'start' | 'stop'; placement: 'above' | 'below' }>;
+}
+
+// ─────────────────────────────────────────────── score-wide
+
+export function planScore(sheet: Sheet): ScorePlan {
+  const stems = new Map<string, Stem>();
+  sheet.staves.forEach(staff => {
+    staff.measures.forEach((measure, measureIndex) => {
+      for (const voice of [1, 2] as Voice[]) {
+        const roots = chordGroups(voiceNotes(measure, voice));
+        for (const [id, stem] of voiceStems(sheet, staff, measureIndex, voice, roots)) stems.set(id, stem);
+      }
+    });
+  });
+  const slurs: ScorePlan['slurs'] = new Map();
+  for (const staff of sheet.staves) {
+    const shared = staffHasVoice2(staff);
+    for (const voice of [1, 2] as Voice[]) {
+      for (const run of melismas(partNotes(staff, voice))) {
+        const notes = [run.start, ...run.held];
+        const placement = shared ? (voice === 1 ? 'above' : 'below') : notes.every(note => stems.get(note.id) !== 'down') ? 'below' : 'above';
+        slurs.set(run.start.id, { type: 'start', placement });
+        slurs.set(run.held[run.held.length - 1].id, { type: 'stop', placement });
+      }
+    }
+  }
+  return { stems, slurs };
+}
+
+/**
+ * Stem directions of one voice in one bar, by chord root. Two voices on a staff: fixed.
+ * One voice: away from the note farthest from the middle line, the same for every note
+ * of a chord or a beamed group; on the middle line, down.
+ */
+function voiceStems(sheet: Sheet, staff: Staff, measureIndex: number, voice: Voice, groups: Note[][]): Map<string, Stem> {
+  const out = new Map<string, Stem>();
+  if (staffHasVoice2(staff)) {
+    for (const group of groups) out.set(group[0].id, voice === 1 ? 'up' : 'down');
+    return out;
+  }
+  const clef = drawnClef(staff);
+  const runs = beamRuns(sheet, measureIndex, groups.map(group => group[0]));
+  const runOf = new Map<string, Note[]>();
+  for (const run of runs) for (const root of run) runOf.set(root.id, run);
+  const groupOf = new Map(groups.map(group => [group[0].id, group]));
+  for (const group of groups) {
+    const root = group[0];
+    if (root.isRest) continue;
+    const members = (runOf.get(root.id) ?? [root]).flatMap(member => groupOf.get(member.id) ?? [member]);
+    const farthest = members.reduce((best, note) => Math.abs(staffStep(note, clef)) > Math.abs(best) ? staffStep(note, clef) : best, 0);
+    out.set(root.id, farthest < 0 ? 'up' : 'down');
+  }
+  return out;
+}
+
+const STEP_OF: Record<string, number> = { C: 0, D: 1, E: 2, F: 3, G: 4, A: 5, B: 6 };
+/** The middle line of each clef as a diatonic step (octave × 7 + step). */
+const MIDDLE_LINE: Record<Clef, number> = { treble: 4 * 7 + 6, treble8: 3 * 7 + 6, bass: 3 * 7 + 1 };
+
+/** Staff steps above (+) or below (−) the middle line. */
+export function staffStep(note: Pick<Note, 'noteName' | 'octave'>, clef: Clef): number {
+  return note.octave * 7 + STEP_OF[note.noteName] - MIDDLE_LINE[clef];
+}
+
+// ─────────────────────────────────────────────── beams
+
+/**
+ * Eighths and sixteenths are beamed by the counted beat (a dotted quarter in 6/8, 9/8,
+ * 12/8); in 3/8 the whole bar is one group, in other x/8 times a quarter.
+ */
+export function beamUnit(timeSignature: [number, number]): number {
+  const [count, unit] = timeSignature;
+  if (unit === 8) return count % 3 === 0 ? 1.5 : 1;
+  return countedBeatLength(timeSignature);
+}
+
+/** Groups of chord roots of one voice in a bar that share a beam. */
+function beamRuns(sheet: Sheet, measureIndex: number, roots: Note[]): Note[][] {
+  const unit = beamUnit(sheet.timeSignature);
+  // A pickup bar is the end of a full bar: its beats sit on the full bar's grid.
+  const gridOffset = getMeasureCapacity(sheet.timeSignature) - measureCapacity(sheet, measureIndex);
+  const runs: Note[][] = [];
+  let run: Note[] = [];
+  let runBeat = -1;
+  let at = 0;
+  for (const root of roots) {
+    const beamable = !root.isRest && (root.duration === '8' || root.duration === '16');
+    const beat = Math.floor((at + gridOffset + 1e-6) / unit);
+    if (beamable && beat === runBeat) {
+      run.push(root);
+    } else {
+      if (run.length > 1) runs.push(run);
+      run = beamable ? [root] : [];
+      runBeat = beamable ? beat : -1;
+    }
+    at += noteDurationBeats(root);
+  }
+  if (run.length > 1) runs.push(run);
+  return runs;
+}
+
+/** The beams of each chord root of one voice in a bar. */
+export function beamsOf(sheet: Sheet, measureIndex: number, roots: Note[]): Map<string, PlannedNote['beams']> {
+  const out = new Map<string, PlannedNote['beams']>();
+  for (const notes of beamRuns(sheet, measureIndex, roots)) {
+    notes.forEach((note, index) => {
+      const first = index === 0;
+      const last = index === notes.length - 1;
+      const beams: PlannedNote['beams'] = [{ level: 1, kind: first ? 'begin' : last ? 'end' : 'continue' }];
+      if (note.duration === '16') {
+        const before = notes[index - 1]?.duration === '16';
+        const after = notes[index + 1]?.duration === '16';
+        beams.push({ level: 2, kind: before && after ? 'continue' : after ? 'begin' : before ? 'end' : first ? 'forward hook' : 'backward hook' });
+      }
+      out.set(note.id, beams);
+    });
+  }
+  return out;
+}
+
+// ─────────────────────────────────────────────── one voice in one bar
+
+export const REST_SPLIT: Array<{ duration: Duration; dotted: boolean; beats: number }> = [
+  { duration: '1', dotted: true, beats: 6 },
+  { duration: '1', dotted: false, beats: 4 },
+  { duration: '2', dotted: true, beats: 3 },
+  { duration: '2', dotted: false, beats: 2 },
+  { duration: '4', dotted: true, beats: 1.5 },
+  { duration: '4', dotted: false, beats: 1 },
+  { duration: '8', dotted: true, beats: 0.75 },
+  { duration: '8', dotted: false, beats: 0.5 },
+  { duration: '16', dotted: true, beats: 0.375 },
+  { duration: '16', dotted: false, beats: 0.25 },
+];
+
+function splitRest(beats: number): Array<{ duration: Duration; dotted: boolean }> {
+  const parts: Array<{ duration: Duration; dotted: boolean }> = [];
+  let remaining = Math.round(beats * 1e6) / 1e6;
+  while (remaining > 1e-4) {
+    const next = REST_SPLIT.find(candidate => candidate.beats <= remaining + 1e-4);
+    if (!next) break;
+    parts.push({ duration: next.duration, dotted: next.dotted });
+    remaining = Math.max(0, remaining - next.beats);
+  }
+  return parts;
+}
+
+function alterOf(accidental: Accidental): number {
+  return accidental === '#' ? 1 : accidental === 'b' ? -1 : 0;
+}
+
+/** The note's sounding alteration: its own accidental, else the key signature's. */
+export function effectiveAlter(note: Note, keySignature: number): number {
+  if (note.accidental === 'n') return 0;
+  if (note.accidental === '') return alterOf(keySignatureAccidentalFor(note.noteName, keySignature));
+  return alterOf(note.accidental);
+}
+
+function syllabicOf(previous: string | undefined, current: string): Syllabic {
+  const continues = lyricContinues(current);
+  const fromPrevious = lyricContinues(previous);
+  return continues ? (fromPrevious ? 'middle' : 'begin') : (fromPrevious ? 'end' : 'single');
+}
+
+/** How one voice of one staff is written in one bar. */
+export function planVoiceMeasure(sheet: Sheet, staff: Staff, measureIndex: number, voice: Voice, score: ScorePlan): VoiceMeasurePlan {
+  const measure = staff.measures[measureIndex];
+  const groups = chordGroups(voiceNotes(measure, voice));
+  const showLyrics = lyricsShown(sheet, sheet.staves.indexOf(staff), voice);
+  const accidentalState = new Map<string, number>();
+
+  // Notes tied into from the previous group (possibly the previous bar).
+  const tiedInto = new Set<string>();
+  const previousMeasure = measureIndex > 0 ? staff.measures[measureIndex - 1] : undefined;
+  const lastPrevious = chordGroups(voiceNotes(previousMeasure, voice)).at(-1) ?? [];
+  for (const note of [...lastPrevious, ...groups.flat()]) {
+    if (note.tie) for (const target of tieTargets(sheet, note.id)) tiedInto.add(target.id);
+  }
+
+  // The last sung note before this bar: a word split over the bar line ("gasz- | tal") goes on.
+  let previousLyrics: Array<string | undefined> = [];
+  for (let index = measureIndex - 1; index >= 0; index--) {
+    const sung = chordGroups(voiceNotes(staff.measures[index], voice)).map(group => group[0]).filter(root => root && !root.isRest).at(-1);
+    if (sung) {
+      previousLyrics = noteLyrics(sung);
+      break;
+    }
+  }
+
+  const beams = beamsOf(sheet, measureIndex, groups.map(group => group[0]));
+  const tuplets = { open: false, beats: 0 };
+  let used = 0;
+  const planned: PlannedNote[][] = groups.map((group, groupIndex) => {
+    const root = group[0];
+    const beats = noteDurationBeats(root);
+    let tuplet: PlannedNote['tuplet'] = null;
+    if (root.triplet) {
+      const starting = !tuplets.open;
+      tuplets.open = true;
+      tuplets.beats += beats;
+      const nextIsTriplet = !!groups[groupIndex + 1]?.[0]?.triplet;
+      const complete = Math.abs(tuplets.beats * 2 - Math.round(tuplets.beats * 2)) < 1e-4;
+      if (complete || !nextIsTriplet) {
+        tuplet = starting ? 'both' : 'stop';
+        tuplets.open = false;
+        tuplets.beats = 0;
+      } else if (starting) {
+        tuplet = 'start';
+      }
+    } else {
+      tuplets.open = false;
+      tuplets.beats = 0;
+    }
+    used += beats;
+
+    const sorted = root.isRest ? [root] : [...group].sort((a, b) => midiOf(a, sheet.keySignature) - midiOf(b, sheet.keySignature));
+    const lyrics = !root.isRest && showLyrics
+      ? noteLyrics(root).flatMap((lyric, index) => lyric && lyricText(lyric)
+        ? [{ verse: index + 1, text: lyricText(lyric), syllabic: syllabicOf(previousLyrics[index], lyric) }]
+        : [])
+      : [];
+    if (!root.isRest) previousLyrics = noteLyrics(root);
+
+    return sorted.map((note, index) => {
+      let alter = 0;
+      let shownAccidental: Accidental | '' = '';
+      const tieStop = tiedInto.has(note.id);
+      if (!note.isRest) {
+        alter = effectiveAlter(note, sheet.keySignature);
+        // Show an accidental only when it differs from what the bar already implies.
+        const key = `${note.noteName}${note.octave}`;
+        const implied = accidentalState.get(key) ?? alterOf(keySignatureAccidentalFor(note.noteName, sheet.keySignature));
+        if (alter !== implied && !tieStop) shownAccidental = alter === 1 ? '#' : alter === -1 ? 'b' : 'n';
+        accidentalState.set(key, alter);
+      }
+      const first = index === 0;
+      return {
+        note,
+        chord: !first,
+        alter,
+        shownAccidental,
+        tieStart: !!note.tie && tieTargets(sheet, note.id).length > 0,
+        tieStop,
+        tuplet: first ? tuplet : null,
+        stem: note.isRest || note.duration === '1' ? undefined : score.stems.get(root.id),
+        beams: first ? beams.get(root.id) ?? [] : [],
+        slur: first ? score.slurs.get(root.id) : undefined,
+        lyrics: first ? lyrics : [],
+      };
+    });
+  });
+
+  const capacity = measureCapacity(sheet, measureIndex);
+  const remaining = Math.max(0, capacity - used);
+  const padding = splitRest(remaining).map(rest => ({
+    ...rest,
+    wholeBar: groups.length === 0 && voice === 1 && Math.abs(remaining - capacity) < 1e-6,
+  }));
+  return { groups: planned, padding };
+}

@@ -1,3 +1,4 @@
+import { clampTempo } from './score';
 import { staffLabel, type Sheet } from './music';
 import { contentMeasureCount } from './editor';
 import { sheetToMusicXml, type PartNameStyle } from './musicxml';
@@ -111,7 +112,8 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-function downloadBlob(blob: Blob, filename: string): void {
+/** Save a file through the browser's download. */
+export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -122,7 +124,8 @@ function downloadBlob(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function sanitizeFilename(s: string): string {
+/** A title as a file name: no path characters, dashes for spaces, lower case. */
+export function sanitizeFilename(s: string): string {
   return s.replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '-').toLowerCase() || 'sheet';
 }
 
@@ -180,7 +183,7 @@ export function buildMidiBytes(sheet: Sheet, title: string): Uint8Array {
     last = tick;
   };
   write(tempoTrack, 0, metaText(0x03, title));
-  write(tempoTrack, 0, [0xff, 0x51, 0x03, ...u24(Math.round(60_000_000 / clamp(sheet.tempo, 20, 300)))]);
+  write(tempoTrack, 0, [0xff, 0x51, 0x03, ...u24(Math.round(60_000_000 / clampTempo(sheet.tempo)))]);
   write(tempoTrack, 0, [0xff, 0x58, 0x04, sheet.timeSignature[0], Math.round(Math.log2(sheet.timeSignature[1])), 24, 8]);
   write(tempoTrack, 0, [0xff, 0x59, 0x02, sheet.keySignature < 0 ? 0x100 + sheet.keySignature : sheet.keySignature, 0x00]);
   write(tempoTrack, 0, [0xff, 0x2f, 0x00]);

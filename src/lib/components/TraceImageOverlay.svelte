@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { readChoice, readNumber, writePref } from '$lib/prefs';
+  import { clampKey } from '$lib/score';
   import { flushSync, onDestroy, tick, untrack } from 'svelte';
   import { app } from '$lib/state.svelte';
   import {
@@ -288,7 +290,7 @@
   }
 
   function stepKey(direction: -1 | 1): void {
-    const next = Math.max(-7, Math.min(7, app.currentSheet.keySignature + direction));
+    const next = clampKey(app.currentSheet.keySignature + direction);
     if (next !== app.currentSheet.keySignature) app.setKeySignature(next);
   }
 
@@ -298,7 +300,6 @@
   }
 
   // Dashed ledger-line guides drawn above and below every staff row (0–3 each side).
-  const GUIDE_KEY = 'hangvilla-trace-guides';
   let guideLines = $state(readGuideLines());
   const guideLineIndices = $derived([
     ...Array.from({ length: guideLines }, (_, i) => -1 - i),
@@ -306,19 +307,15 @@
   ]);
 
   function readGuideLines(): number {
-    if (typeof localStorage === 'undefined') return 2;
-    const stored = Number(localStorage.getItem(GUIDE_KEY) ?? 2);
-    return Number.isInteger(stored) && stored >= 0 && stored <= 3 ? stored : 2;
+    return readNumber('traceGuides', 0, 3, 2, true);
   }
 
   function setGuideLines(count: number): void {
     guideLines = count;
-    try { localStorage.setItem(GUIDE_KEY, String(count)); } catch { /* optional */ }
+    writePref('traceGuides', count);
   }
 
   // Page view: the picture as stored, or an enhanced display-only copy for blurry / pencil pages.
-  const VIEW_KEY = 'hangvilla-trace-view';
-  const DARKNESS_KEY = 'hangvilla-trace-darkness';
   const PAGE_VIEWS: Array<{ view: PageView; label: string; title: string }> = [
     { view: 'original', label: 'Original', title: 'The picture as it is' },
     { view: 'clean', label: 'Clean', title: 'Even out shadows, sharpen and raise contrast' },
@@ -341,26 +338,22 @@
   });
 
   function readPageView(): PageView {
-    if (typeof localStorage === 'undefined') return 'original';
-    const stored = localStorage.getItem(VIEW_KEY);
-    return stored === 'clean' || stored === 'bw' ? stored : 'original';
+    return readChoice<PageView>('traceView', ['original', 'clean', 'bw'], 'original');
   }
 
   function readDarkness(): number {
-    if (typeof localStorage === 'undefined') return DEFAULT_DARKNESS;
-    const stored = Number(localStorage.getItem(DARKNESS_KEY));
-    return localStorage.getItem(DARKNESS_KEY) !== null && Number.isFinite(stored) && stored >= 0 && stored <= 1 ? stored : DEFAULT_DARKNESS;
+    return readNumber('traceDarkness', 0, 1, DEFAULT_DARKNESS);
   }
 
   function setPageView(view: PageView): void {
     pageView = view;
     enhanceError = '';
-    try { localStorage.setItem(VIEW_KEY, view); } catch { /* optional */ }
+    writePref('traceView', view);
   }
 
   function setDarkness(value: number): void {
     darkness = Math.round(Math.min(1, Math.max(0, value)) * 20) / 20;
-    try { localStorage.setItem(DARKNESS_KEY, String(darkness)); } catch { /* optional */ }
+    writePref('traceDarkness', darkness);
   }
 
   let coarse = $state(typeof window !== 'undefined' && !!window.matchMedia?.(COARSE_QUERY).matches);
@@ -518,13 +511,13 @@
   }
 
   // ── Auto-detect: a first draft of the page's rows and notes, read from the picture.
-  let detectLayout = $state<DetectLayout>(localStorage.getItem('hangvilla-detect-layout') === 'one-per-staff' ? 'one-per-staff' : 'satb-2');
+  let detectLayout = $state<DetectLayout>(readChoice<DetectLayout>('detectLayout', ['one-per-staff', 'satb-2'], 'satb-2'));
   let detecting = $state(false);
   let detectMessage = $state('');
 
   function chooseDetectLayout(layout: DetectLayout): void {
     detectLayout = layout;
-    localStorage.setItem('hangvilla-detect-layout', layout);
+    writePref('detectLayout', layout);
   }
 
   async function runAutoDetect(options: { confirmReplace?: boolean } = {}): Promise<{ rows: number; checkBars: string[] } | null> {

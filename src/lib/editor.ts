@@ -17,17 +17,20 @@ import {
   noteDurationBeats,
   noteToMidiInKey,
   normalizeChordFlags,
-  noteLyrics,
   packIntoMeasures,
   type Accidental,
   type Measure,
   type Note,
   type NoteName,
   type Sheet,
+  type ChoirVoice,
+  type Clef,
   type Staff,
   withVerseLyric,
 } from '$lib/music';
 import { homeClef, noteVoice, staffHasVoice2, type Voice } from '$lib/parts';
+import { everyPartSingsTheSameWords } from '$lib/lyrics';
+import { cleanName } from '$lib/score';
 
 export { noteVoice, type Voice };
 
@@ -528,15 +531,6 @@ export function tieLandsOn(note: Note, nextGroup: Note[], keySignature: number):
   return nextGroup.filter(candidate => !candidate.isRest && midiOf(candidate, keySignature) === midi);
 }
 
-/** Lyric display text without the hyphen marker. */
-export function lyricText(lyric: string | undefined): string {
-  return (lyric ?? '').replace(/-+$/, '').trim();
-}
-
-export function lyricContinues(lyric: string | undefined): boolean {
-  return /-$/.test(lyric ?? '');
-}
-
 /** Apply a lyric of `verse` (1-based) to a chord group root (empty string clears it). */
 export function setLyric(sheet: Sheet, noteId: string, lyric: string, verse = 1): Sheet {
   const location = locateNote(sheet, noteId);
@@ -722,19 +716,6 @@ function onsets(groups: Note[][]): Array<{ onset: number; group: Note[] }> {
   });
 }
 
-/** The words of one staff voice: per verse, its syllables in order. */
-function voiceWords(staff: Staff): string[] {
-  const verses: string[][] = [];
-  for (const measure of staff.measures) {
-    for (const note of voiceNotes(measure, 1)) {
-      if (note.chord || note.isRest) continue;
-      noteLyrics(note).forEach((lyric, verse) => {
-        if (lyric && lyricText(lyric)) (verses[verse] ??= []).push(lyric);
-      });
-    }
-  }
-  return verses.map(syllables => syllables.join(' '));
-}
 
 /**
  * Choir on two staves: Soprano + Alto on the top staff (treble clef), Tenor + Bass on
@@ -749,8 +730,7 @@ export function choirOnTwoStaves(sheet: Sheet): Sheet | null {
   let merged = mergeStavesAsVoices(sheet, soprano.id, alto.id);
   merged = mergeStavesAsVoices(merged, tenor.id, bass.id);
   if (merged.staves.length !== 2) return null;
-  const words = sheet.staves.map(staff => voiceWords(staff).join('\n'));
-  const sameWords = words[0] !== '' && words.every(text => text === words[0]);
+  const sameWords = everyPartSingsTheSameWords(sheet.staves);
   return {
     ...merged,
     ...(sameWords ? { sharedLyrics: 'between' as const } : {}),
@@ -758,5 +738,106 @@ export function choirOnTwoStaves(sheet: Sheet): Sheet | null {
       { ...merged.staves[0], clef: 'treble' },
       { ...merged.staves[1], clef: 'bass' },
     ],
+  };
+}
+
+// ─────────────────────────────────────────────── score-wide edits
+
+/** The score without a pickup bar. */
+export function withoutPickup(sheet: Sheet): Sheet {
+  const { pickup: _pickup, ...rest } = sheet;
+  return rest;
+}
+
+/** A copy of a score with fresh ids throughout, titled "… (copy)". */
+export function copySheet(source: Sheet): Sheet {
+  const copy: Sheet = JSON.parse(JSON.stringify(source));
+  copy.id = genId();
+  copy.title = `${source.title} (copy)`;
+  for (const staff of copy.staves) {
+    staff.id = genId();
+    for (const measure of staff.measures) {
+      measure.id = genId();
+      for (const note of measure.notes) note.id = genId();
+    }
+  }
+  return copy;
+}
+
+/** A new time signature: the pickup goes, and every part is reflowed into the new bars. */
+export function changeTimeSignature(sheet: Sheet, timeSignature: [number, number]): Sheet {
+  return {
+    ...withoutPickup(sheet),
+    timeSignature,
+    staves: sheet.staves.map(staff => ({ ...staff, measures: reflowMeasuresForTimeSignature(staff.measures, timeSignature) })),
+  };
+}
+
+/**
+ * Make the first bar a pickup (upbeat) of `beats` quarter beats, or a full bar again
+ * with 0. Notes that no longer fit the pickup move on into bar 1.
+ */
+export function changePickup(sheet: Sheet, beats: number): Sheet {
+  const next: Sheet = beats > 0 ? { ...sheet, pickup: beats } : withoutPickup(sheet);
+  const capacityAt = (index: number) => measureCapacity(next, index);
+  return equalizeMeasureCounts({
+    ...next,
+    staves: next.staves.map(staff => {
+      let measures = staff.measures;
+      for (const voice of [1, 2] as const) measures = pushReflow(measures, 0, voice, capacityAt) ?? measures;
+      return { ...staff, measures };
+    }),
+  });
+}
+
+/** Insert a staff after `afterIndex` (−1 or out of range: at the end). */
+export function insertStaff(sheet: Sheet, staff: Staff, afterIndex: number): Sheet {
+  const staves = [...sheet.staves];
+  staves.splice(afterIndex >= 0 && afterIndex < staves.length ? afterIndex + 1 : staves.length, 0, staff);
+  return { ...sheet, staves };
+}
+
+/** Swap a staff with its neighbour above (−1) or below (+1). */
+export function moveStaff(sheet: Sheet, staffId: string, direction: -1 | 1): Sheet {
+  const index = sheet.staves.findIndex(staff => staff.id === staffId);
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= sheet.staves.length) return sheet;
+  const staves = [...sheet.staves];
+  [staves[index], staves[target]] = [staves[target], staves[index]];
+  return { ...sheet, staves };
+}
+
+export interface StaffPatch {
+  choirVoice?: ChoirVoice | null;
+  clef?: Clef;
+  name?: string;
+  voice2ChoirVoice?: ChoirVoice | null;
+  voice2Clef?: Clef;
+}
+
+/** Change a staff's roles, clefs or name; null or '' removes a role or the name. */
+export function patchStaff(sheet: Sheet, staffId: string, patch: StaffPatch): Sheet {
+  return {
+    ...sheet,
+    staves: sheet.staves.map(staff => {
+      if (staff.id !== staffId) return staff;
+      const next = { ...staff };
+      if (patch.choirVoice !== undefined) {
+        if (patch.choirVoice) next.choirVoice = patch.choirVoice;
+        else delete next.choirVoice;
+      }
+      if (patch.voice2ChoirVoice !== undefined) {
+        if (patch.voice2ChoirVoice) next.voice2ChoirVoice = patch.voice2ChoirVoice;
+        else delete next.voice2ChoirVoice;
+      }
+      if (patch.clef) next.clef = patch.clef;
+      if (patch.voice2Clef) next.voice2Clef = patch.voice2Clef;
+      if (patch.name !== undefined) {
+        const name = cleanName(patch.name);
+        if (name) next.name = name;
+        else delete next.name;
+      }
+      return next;
+    }),
   };
 }

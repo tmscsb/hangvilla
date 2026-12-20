@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { readNumber, writePref } from '$lib/prefs';
   import { untrack } from 'svelte';
   import { app } from '$lib/state.svelte';
-  import { PRINT_SCALE_DEFAULT, PRINT_SCALE_MAX, PRINT_SCALE_MIN, clearPrintPages, exportSheet, printSheet, renderPrintPages, svgObjectUrl, type ExportFormat, type PaperSize } from '$lib/export';
+  import { PRINT_SCALE_DEFAULT, PRINT_SCALE_MAX, PRINT_SCALE_MIN, clearPrintPages, downloadBlob, exportSheet, sanitizeFilename, printSheet, renderPrintPages, svgObjectUrl, type ExportFormat, type PaperSize } from '$lib/export';
   import { renderPiano } from '$lib/audio';
   import Printer from '@lucide/svelte/icons/printer';
   import Minus from '@lucide/svelte/icons/minus';
@@ -36,13 +37,12 @@
   let previewing = $state(false);
 
   function readScale(): number {
-    const value = Number(typeof localStorage !== 'undefined' ? localStorage.getItem('hangvilla-print-size') : NaN);
-    return Number.isFinite(value) && value >= PRINT_SCALE_MIN && value <= PRINT_SCALE_MAX ? value : PRINT_SCALE_DEFAULT;
+    return readNumber('printSize', PRINT_SCALE_MIN, PRINT_SCALE_MAX, PRINT_SCALE_DEFAULT);
   }
 
   function setScale(value: number) {
     scale = Math.max(PRINT_SCALE_MIN, Math.min(PRINT_SCALE_MAX, Math.round(value * 20) / 20));
-    try { localStorage.setItem('hangvilla-print-size', String(scale)); } catch { /* private mode */ }
+    writePref('printSize', scale);
   }
 
   // Live preview of the printed pages: redrawn (shortly after the last change) when the size, paper or title change.
@@ -117,11 +117,10 @@
     error = null;
     audioFiles = [];
     try {
-      const baseName = (title.trim() || sheet.title).replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '-').toLowerCase() || 'sheet';
       audioFiles = await exportAudio(sheet, {
         mixes: chosenMixes,
         others,
-        baseName,
+        baseName: sanitizeFilename(title.trim() || sheet.title),
         render: (events, seconds) => renderPiano(events, seconds),
         onProgress: text => { progress = text; },
       });
@@ -151,14 +150,7 @@
   }
 
   function downloadAudio(file: AudioFile) {
-    const url = URL.createObjectURL(file.blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = file.name;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadBlob(file.blob, file.name);
   }
 
   function sizeText(bytes: number): string {

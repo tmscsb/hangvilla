@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { readChoice, writePref } from '$lib/prefs';
   import { app } from '$lib/state.svelte';
   import { locateNote, midiOf } from '$lib/editor';
   import { referenceMidi } from '$lib/entry';
@@ -25,14 +26,14 @@
 
   let { phone }: Props = $props();
 
-  const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('hangvilla-entry') : null;
-  let mode = $state<Mode | null>(stored === 'letters' || stored === 'piano' || stored === 'hidden' ? stored : null);
+  const stored = readChoice('entry', ['letters', 'piano', 'hidden', ''] as const, '');
+  let mode = $state<Mode | null>(stored || null);
 
   const effectiveMode = $derived<Mode>(mode ?? (phone ? 'letters' : 'piano'));
 
   function setMode(next: Mode): void {
     mode = next;
-    try { localStorage.setItem('hangvilla-entry', next); } catch { /* optional */ }
+    writePref('entry', next);
   }
 
   const LETTERS: NoteName[] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];

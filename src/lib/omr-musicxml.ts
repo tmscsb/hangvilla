@@ -7,7 +7,7 @@
  * (parts, measures, notes, chords, two voices with backup/forward, rests, dots,
  * new-system marks). It runs anywhere (no DOM), so the command line can use it.
  */
-import { getMeasureCapacity, type ChoirVoice } from './music';
+import { CHOIR_VOICES, getMeasureCapacity, type ChoirVoice } from './music';
 import type { BarBox } from './page-read';
 import { VOICE_LETTERS, type BarProblem, type PageText, type PageTextVoiceLine } from './score-text';
 
@@ -189,7 +189,7 @@ export function readOmrMusicXml(xml: string, options: { layout?: 'satb-2' | 'one
       { voice: 'tenor', part: 1, which: 'upper' },
       { voice: 'bass', part: 1, which: 'lower' },
     ]
-    : (['soprano', 'alto', 'tenor', 'bass'] as ChoirVoice[]).slice(0, parts.length).map((voice, part) => ({ voice, part, which: 'only' as const }));
+    : CHOIR_VOICES.slice(0, parts.length).map((voice, part) => ({ voice, part, which: 'only' as const }));
 
   const first = parts[0] ?? [];
   const systems: number[][] = [];

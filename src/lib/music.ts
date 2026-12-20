@@ -65,12 +65,6 @@ export interface Sheet {
 
 export type SharedLyrics = 'between' | 'between-and-below';
 
-/** Whether a staff voice prints its lyrics (see Sheet.sharedLyrics). */
-export function lyricsShown(sheet: Pick<Sheet, 'sharedLyrics' | 'staves'>, staffIndex: number, voice: 1 | 2): boolean {
-  if (!sheet.sharedLyrics) return true;
-  if (voice !== 1) return false;
-  return staffIndex === 0 || (sheet.sharedLyrics === 'between-and-below' && staffIndex === sheet.staves.length - 1);
-}
 
 export const BEAT_EPS = 1e-6;
 
@@ -322,7 +316,7 @@ export function createEmptyStaff(clef: Clef = 'treble', choirVoice?: ChoirVoice)
 }
 
 export function createNewSheet(title = 'Untitled'): Sheet {
-  // A new choir score: Soprano, Alto, Tenor (treble 8vb) and Bass, played together.
+  // A new choir score: Soprano, Alto, Tenor and Bass, each on its own staff in its usual clef (choirVoiceClef).
   return {
     id: genId(),
     title,

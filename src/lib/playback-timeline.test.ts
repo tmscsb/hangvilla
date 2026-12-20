@@ -1,6 +1,7 @@
+import { pageTextToSheet, parsePageText } from './score-text';
 import { describe, expect, test } from 'bun:test';
 import { createNewSheet, type Note } from './music';
-import { buildPlaybackTimeline, measurePlayOrder } from './playback-timeline';
+import { buildPlaybackTimeline, createRoundScheduler, measurePlayOrder, type PlaybackTimeline } from './playback-timeline';
 
 function n(id: string, duration: Note['duration'], extra: Partial<Note> = {}): Note {
   return { id, noteName: 'C', accidental: '', octave: 4, duration, dotted: false, isRest: false, ...extra };
@@ -39,5 +40,49 @@ describe('playback timeline', () => {
     sheet.staves[0].measures[0].notes = [n('a', '1')];
     sheet.staves[0].measures[1].notes = [n('b', '1')];
     expect(buildPlaybackTimeline(sheet, { startMeasure: 1 }).notes.map(note => [note.noteId, note.beat])).toEqual([['b', 0]]);
+  });
+});
+
+describe('round scheduler', () => {
+  function timeline() {
+    // Two quarter notes in a 2/4 bar: beats 0 and 1, two beats a round.
+    return {
+      notes: [
+        { id: 'a', staffId: 's', voice: 1 as const, midi: 60, beat: 0, beats: 1 },
+        { id: 'b', staffId: 's', voice: 1 as const, midi: 62, beat: 1, beats: 1 },
+      ],
+      frames: [], beats: [{ beat: 0, accent: true }, { beat: 1, accent: false }], totalBeats: 2, barOffset: 0,
+    } as unknown as PlaybackTimeline;
+  }
+
+  test('a repeat starts exactly where the round ends, even when booked ahead', () => {
+    const rounds = createRoundScheduler(timeline(), [2, 4], 0.5, 10, true); // a round is 1 s
+    expect(rounds.book(10.2, false).sounds.map(sound => sound.at)).toEqual([10]);
+    // Booking 1 s ahead from 10.4 reaches into round 2: its first note at 11, the second at 11.5.
+    expect(rounds.book(11.4, false).sounds.map(sound => sound.at)).toEqual([10.5, 11]);
+    expect(rounds.book(12.1, false).sounds.map(sound => sound.at)).toEqual([11.5, 12]);
+    expect(rounds.position(11.6).round).toBe(1);
+    expect(rounds.position(11.6).beat).toBeCloseTo(1.2);
+    expect(rounds.finished(100)).toBe(false);
+  });
+
+  test('without repeat it books one round and then finishes', () => {
+    const rounds = createRoundScheduler(timeline(), [2, 4], 0.5, 0, false);
+    expect(rounds.book(5, true)).toEqual({
+      sounds: [expect.objectContaining({ midi: 60, at: 0 }), expect.objectContaining({ midi: 62, at: 0.5 })],
+      clicks: [{ at: 0, accent: true }, { at: 0.5, accent: false }],
+    });
+    expect(rounds.book(9, true).sounds).toEqual([]);
+    expect(rounds.finished(0.9)).toBe(false);
+    expect(rounds.finished(1)).toBe(true);
+  });
+
+  test('a score with a pickup repeats from the pickup, one round the length of the score', () => {
+    const parsed = parsePageText(['title: Pickup', 'time: 3/4', 'pickup: 1', '', 'system 1', 'S: G4:q | C5:q D5:e E5:e F5:q | G5:h.'].join('\n'));
+    if (!parsed.ok) throw new Error(parsed.error);
+    const line = buildPlaybackTimeline(pageTextToSheet(parsed.page));
+    const rounds = createRoundScheduler(line, [3, 4], 0.5, 0, true); // 7 beats = 3.5 s a round
+    const onsets = rounds.book(7.2, false).sounds.map(sound => sound.at);
+    expect(onsets).toEqual([0, 0.5, 1, 1.25, 1.5, 2, 3.5, 4, 4.5, 4.75, 5, 5.5, 7]);
   });
 });

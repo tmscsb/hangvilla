@@ -15,7 +15,7 @@
  * checked and corrected in the tracer.
  */
 import { flattenLighting } from './page-enhance';
-import type { ChoirVoice, Clef, Duration } from './music';
+import { CHOIR_VOICES, type ChoirVoice, type Clef, type Duration } from './music';
 
 export interface DetectedStaff {
   /** Left and right ends of the lines (pixels). */
@@ -568,7 +568,7 @@ export interface DetectedRowPlan {
   marks: Array<{ x: number; staffStep: number; duration: Duration; dotted: boolean; barline?: boolean }>;
 }
 
-const SATB: ChoirVoice[] = ['soprano', 'alto', 'tenor', 'bass'];
+const SATB = CHOIR_VOICES;
 
 /**
  * Tracer rows from a detection. For 'satb-2' the staffs pair up into systems; on each

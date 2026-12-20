@@ -1,0 +1,207 @@
+/**
+ * The Score module: what a valid score is. Its limits (tempo, key, names, lyrics,
+ * verses) and `normalizeSheet`, which turns anything read from outside (saved
+ * workspaces, files, share links, clipboard) into a valid score. Every place that reads
+ * or edits a score uses these, so a rule or a new field has one home.
+ */
+import {
+  createEmptyMeasure,
+  createEmptyStaff,
+  createNewSheet,
+  genId,
+  inferredChoirVoice,
+  choirVoiceClef,
+  CHOIR_VOICES as CHOIR_VOICE_LIST,
+  type Accidental,
+  type ChoirVoice,
+  type Clef,
+  type Duration,
+  type Measure,
+  type Note,
+  type NoteName,
+  type Sheet,
+  type Staff,
+} from '$lib/music';
+import { equalizeMeasureCounts } from '$lib/editor';
+
+export const TEMPO_MIN = 20;
+export const TEMPO_MAX = 300;
+export const DEFAULT_TEMPO = 120;
+export const KEY_MIN = -7;
+export const KEY_MAX = 7;
+/** Longest staff name and lyric syllable kept. */
+export const NAME_MAX = 40;
+export const LYRIC_MAX = 40;
+/** Most verses a note carries (verse 1 in `lyric`, the rest in `verses`). */
+export const VERSES_MAX = 20;
+
+export function clampTempo(bpm: number): number {
+  return Math.max(TEMPO_MIN, Math.min(TEMPO_MAX, Math.trunc(bpm)));
+}
+
+export function clampKey(fifths: number): number {
+  return Math.max(KEY_MIN, Math.min(KEY_MAX, Math.trunc(fifths)));
+}
+
+/** A staff name as kept: trimmed, at most NAME_MAX characters ('' = none). */
+export function cleanName(name: string): string {
+  return name.trim().slice(0, NAME_MAX);
+}
+
+/** A lyric syllable as kept: trimmed, at most LYRIC_MAX characters. */
+export function cleanLyric(text: string): string {
+  return text.trim().slice(0, LYRIC_MAX);
+}
+
+const NOTE_NAMES = new Set<NoteName>(['C', 'D', 'E', 'F', 'G', 'A', 'B']);
+const ACCIDENTALS = new Set<Accidental>(['', '#', 'b', 'n']);
+const DURATIONS = new Set<Duration>(['1', '2', '4', '8', '16']);
+const CLEFS = new Set<Clef>(['treble', 'treble8', 'bass']);
+const CHOIR_VOICES = new Set<ChoirVoice>(CHOIR_VOICE_LIST);
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function finiteNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function normalizedId(value: unknown): string {
+  return typeof value === 'string' && value.trim() ? value : genId();
+}
+
+function normalizeNote(value: unknown): Note | null {
+  if (!isRecord(value)) return null;
+  const noteName = NOTE_NAMES.has(value.noteName as NoteName) ? value.noteName as NoteName : null;
+  const duration = DURATIONS.has(value.duration as Duration) ? value.duration as Duration : null;
+  if (!noteName || !duration) return null;
+
+  return {
+    id: normalizedId(value.id),
+    noteName,
+    accidental: ACCIDENTALS.has(value.accidental as Accidental) ? value.accidental as Accidental : '',
+    octave: Math.max(-1, Math.min(9, Math.trunc(finiteNumber(value.octave, 4)))),
+    duration,
+    dotted: value.dotted === true,
+    isRest: value.isRest === true,
+    chord: value.chord === true || undefined,
+    voice: value.voice === 2 ? 2 : undefined,
+    ...(value.tie === true && value.isRest !== true ? { tie: true } : {}),
+    ...(value.triplet === true ? { triplet: true } : {}),
+    ...(typeof value.lyric === 'string' && value.lyric.trim() && value.isRest !== true
+      ? { lyric: cleanLyric(value.lyric) }
+      : {}),
+    ...normalizedVerses(value),
+  };
+}
+
+/** Lyrics of verse 2, 3… (strings, at most 20 verses; trailing empty ones dropped). */
+function normalizedVerses(value: Record<string, unknown>): { verses?: string[] } {
+  if (!Array.isArray(value.verses) || value.isRest === true) return {};
+  const verses = value.verses.slice(0, VERSES_MAX - 1).map(text => (typeof text === 'string' ? cleanLyric(text) : ''));
+  while (verses.length && !verses[verses.length - 1]) verses.pop();
+  return verses.length ? { verses } : {};
+}
+
+function normalizeMeasure(value: unknown): Measure {
+  if (!isRecord(value)) return createEmptyMeasure();
+  const notes = Array.isArray(value.notes)
+    ? value.notes.map(normalizeNote).filter((note): note is Note => !!note)
+    : [];
+  return {
+    id: normalizedId(value.id),
+    notes,
+    repeatStart: value.repeatStart === true || undefined,
+    repeatEnd: value.repeatEnd === true || undefined,
+  };
+}
+
+function normalizeStaff(value: unknown, staffIndex: number): Staff {
+  if (!isRecord(value)) {
+    const voice = inferredChoirVoice(staffIndex);
+    return createEmptyStaff(voice ? choirVoiceClef(voice) : 'treble', voice);
+  }
+
+  const measures = Array.isArray(value.measures) && value.measures.length
+    ? value.measures.map(normalizeMeasure)
+    : [createEmptyMeasure()];
+  const choirVoice = CHOIR_VOICES.has(value.choirVoice as ChoirVoice)
+    ? value.choirVoice as ChoirVoice
+    : inferredChoirVoice(staffIndex);
+  const voice2ChoirVoice = CHOIR_VOICES.has(value.voice2ChoirVoice as ChoirVoice)
+    ? value.voice2ChoirVoice as ChoirVoice
+    : undefined;
+
+  const staff: Staff = {
+    id: normalizedId(value.id),
+    clef: CLEFS.has(value.clef as Clef) ? value.clef as Clef : choirVoice ? choirVoiceClef(choirVoice) : 'treble',
+    measures,
+    choirVoice,
+  };
+  if (typeof value.name === 'string' && value.name.trim()) staff.name = cleanName(value.name);
+  if (voice2ChoirVoice) staff.voice2ChoirVoice = voice2ChoirVoice;
+  if (CLEFS.has(value.voice2Clef as Clef)) staff.voice2Clef = value.voice2Clef as Clef;
+  return staff;
+}
+
+/**
+ * Older versions rendered every staff as its own row and played unlinked rows one
+ * after another. Rows that were linked into identical repeated blocks (e.g. a
+ * piano grand staff written as several systems) are joined into continuous
+ * staves; everything else becomes simultaneous parts.
+ */
+function migrateLegacyRows(rawStaves: unknown[], staves: Staff[]): Staff[] {
+  const groupIds = rawStaves.map(raw => isRecord(raw) && typeof raw.groupId === 'string' && raw.groupId ? raw.groupId : null);
+  if (!groupIds.some(Boolean)) return staves;
+
+  const blocks: Staff[][] = [];
+  staves.forEach((staff, index) => {
+    const groupId = groupIds[index];
+    const previous = blocks[blocks.length - 1];
+    if (groupId && index > 0 && groupIds[index - 1] === groupId && previous) previous.push(staff);
+    else blocks.push([staff]);
+  });
+
+  const size = blocks[0]?.length ?? 0;
+  const clefPattern = (block: Staff[]) => block.map(staff => staff.clef).join(',');
+  const sequential = blocks.length > 1
+    && size > 1
+    && blocks.every(block => block.length === size && clefPattern(block) === clefPattern(blocks[0]));
+  if (!sequential) return staves;
+
+  return blocks[0].map((staff, row) => {
+    const measures: Measure[] = [];
+    for (const block of blocks) {
+      const length = Math.max(...block.map(candidate => candidate.measures.length));
+      const source = block[row].measures;
+      for (let index = 0; index < length; index++) measures.push(source[index] ?? createEmptyMeasure());
+    }
+    return { ...staff, measures };
+  });
+}
+
+export function normalizeSheet(value: unknown, fallbackTitle = 'Untitled'): Sheet {
+  if (!isRecord(value)) return createNewSheet(fallbackTitle);
+
+  const rawSignature = Array.isArray(value.timeSignature) ? value.timeSignature : [];
+  const numerator = Math.max(1, Math.min(32, Math.trunc(finiteNumber(rawSignature[0], 4))));
+  const denominatorValue = Math.trunc(finiteNumber(rawSignature[1], 4));
+  const denominator = [1, 2, 4, 8, 16].includes(denominatorValue) ? denominatorValue : 4;
+  const rawStaves = Array.isArray(value.staves) ? value.staves : [];
+  const staves = rawStaves.length
+    ? migrateLegacyRows(rawStaves, rawStaves.map(normalizeStaff))
+    : createNewSheet(fallbackTitle).staves;
+
+  const pickup = finiteNumber(value.pickup, 0);
+  return equalizeMeasureCounts({
+    ...(pickup > 0 && pickup < (numerator / denominator) * 4 ? { pickup } : {}),
+    ...(value.sharedLyrics === 'between' || value.sharedLyrics === 'between-and-below' ? { sharedLyrics: value.sharedLyrics } : {}),
+    id: normalizedId(value.id),
+    title: typeof value.title === 'string' && value.title.trim() ? value.title.trim() : fallbackTitle,
+    timeSignature: [numerator, denominator],
+    keySignature: clampKey(finiteNumber(value.keySignature, 0)),
+    tempo: clampTempo(finiteNumber(value.tempo, DEFAULT_TEMPO)),
+    staves,
+  });
+}

@@ -6,15 +6,18 @@
  * (debounced) and performs side effects (notices, auditioning pitches).
  * Sheets, cursor and palette are immutable values: replace them, never mutate.
  */
+import { readChoice, readNumber, writePref } from '$lib/prefs';
+import { clampKey, clampTempo } from '$lib/score';
 import type { PartNameStyle } from '$lib/musicxml';
+import { nextSyllableNote } from '$lib/lyrics';
 import {
   type Sheet, type Measure, type Clef, type ChoirVoice, type SharedLyrics,
-  createNewSheet, createEmptyStaff, genId, choirVoiceClef, CHOIR_VOICES, measureCapacity,
+  createNewSheet, createEmptyStaff, genId, choirVoiceClef, CHOIR_VOICES,
 } from '$lib/music';
 import {
   cloneMeasureContent, deleteMeasure, equalizeMeasureCounts, groupOf, insertMeasure, locateNote, measureCount,
-  choirOnTwoStaves, mergeStavesAsVoices, neighborGroup, pasteMeasures, pushReflow, reflowMeasuresForTimeSignature, replaceStaffVoices, setLyric, splitStaffVoices, transposeSheet,
-  voiceNotes, type StaffVoiceUpdate,
+  choirOnTwoStaves, mergeStavesAsVoices, pasteMeasures, replaceStaffVoices, setLyric, splitStaffVoices, transposeSheet,
+  voiceNotes, type StaffVoiceUpdate, changePickup, changeTimeSignature, copySheet, insertStaff, moveStaff, patchStaff, type StaffPatch,
 } from '$lib/editor';
 import {
   DEFAULT_PALETTE, applyEntry, focusNoteId, initialCursor, insertionPoint, normalizeCursor,
@@ -22,17 +25,14 @@ import {
 } from '$lib/entry';
 import { beginGesture, createHistory, endGesture, record, redo, undo, type History } from '$lib/history';
 import { unusedRoles, type OthersLevel, type PlaybackFocus } from '$lib/parts';
-import { loadWorkspace, normalizeSheet, saveWorkspace, type StoredWorkspace, type WorkspaceStorage } from '$lib/workspace-storage';
+import { normalizeSheet } from '$lib/score';
+import { loadWorkspace, saveWorkspace, type StoredWorkspace, type WorkspaceStorage } from '$lib/workspace-storage';
 import { deleteTraceProject } from '$lib/trace-storage';
 
 export type { PlaybackFocus, OthersLevel };
 
 const SEGMENT_CLIPBOARD_KIND = 'hangvilla.segment';
 
-function withoutPickup(sheet: Sheet): Sheet {
-  const { pickup: _pickup, ...rest } = sheet;
-  return rest;
-}
 const SAVE_DELAY_MS = 400;
 
 type Snapshot = { sheets: Sheet[]; currentSheetId: string; cursor: Cursor };
@@ -43,26 +43,8 @@ export interface Notice {
   tone: 'info' | 'warn';
 }
 
-function readPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
-  if (typeof localStorage === 'undefined') return fallback;
-  const value = localStorage.getItem(key) as T | null;
-  return value && allowed.includes(value) ? value : fallback;
-}
-
-function writePref(key: string, value: string): void {
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(key, value);
-  } catch { /* preferences are optional */ }
-}
-
 export const SCORE_ZOOM_MIN = 0.5;
 export const SCORE_ZOOM_MAX = 2;
-
-function readZoomPref(): number {
-  if (typeof localStorage === 'undefined') return 1;
-  const value = Number(localStorage.getItem('hangvilla-zoom'));
-  return Number.isFinite(value) && value >= SCORE_ZOOM_MIN && value <= SCORE_ZOOM_MAX ? value : 1;
-}
 
 export class AppState {
   sheets = $state.raw<Sheet[]>([]);
@@ -89,7 +71,7 @@ export class AppState {
   playingNoteIds = $state.raw<string[]>([]);
   playingMeasureIndex = $state<number | null>(null);
   playbackFocus = $state<PlaybackFocus>('all');
-  othersLevel = $state<OthersLevel>(readPref('hangvilla-others', ['mute', 'soft', 'full'] as const, 'soft'));
+  othersLevel = $state<OthersLevel>(readChoice('others', ['mute', 'soft', 'full'] as const, 'soft'));
   tempoFactor = $state(1);
   loopPlayback = $state(false);
   metronome = $state(false);
@@ -98,14 +80,14 @@ export class AppState {
   sidebarOpen = $state(false);
   traceOpen = $state(false);
   scoreSettingsOpen = $state(false);
-  scoreZoom = $state(readZoomPref());
+  scoreZoom = $state(readNumber('zoom', SCORE_ZOOM_MIN, SCORE_ZOOM_MAX, 1));
   /** Voice names before the staves, on screen and in print. Phones start with letters. */
-  partNames = $state<PartNameStyle>(readPref('hangvilla-part-names', ['full', 'letters', 'none'] as const,
+  partNames = $state<PartNameStyle>(readChoice('partNames', ['full', 'letters', 'none'] as const,
     typeof window !== 'undefined' && window.innerWidth < 640 ? 'letters' : 'full'));
   /** The note keys at the bottom; hidden gives the score more room. */
-  pianoVisible = $state(readPref('hangvilla-piano', ['shown', 'hidden'] as const, 'shown') === 'shown');
+  pianoVisible = $state(readChoice('piano', ['shown', 'hidden'] as const, 'shown') === 'shown');
   /** Little staves on the input keys showing where each pitch is written. */
-  keyHints = $state(readPref('hangvilla-key-hints', ['on', 'off'] as const, 'on') === 'on');
+  keyHints = $state(readChoice('keyHints', ['on', 'off'] as const, 'on') === 'on');
   notice = $state<Notice | null>(null);
   segmentClipboard = $state.raw<Measure[] | null>(null);
 
@@ -297,17 +279,7 @@ export class AppState {
   duplicateSheet(id: string): void {
     const source = this.sheets.find(sheet => sheet.id === id);
     if (!source) return;
-    const copy: Sheet = JSON.parse(JSON.stringify(source));
-    copy.id = genId();
-    copy.title = `${source.title} (copy)`;
-    for (const staff of copy.staves) {
-      staff.id = genId();
-      for (const measure of staff.measures) {
-        measure.id = genId();
-        for (const note of measure.notes) note.id = genId();
-      }
-    }
-    this.setSheets([...this.sheets, copy]);
+    this.setSheets([...this.sheets, copySheet(source)]);
   }
 
   deleteSheet(id: string): void {
@@ -339,41 +311,23 @@ export class AppState {
   // ───────────────────────────── score properties
 
   setTimeSignature(ts: [number, number]): void {
-    this.edit(sheet => ({
-      ...withoutPickup(sheet),
-      timeSignature: ts,
-      staves: sheet.staves.map(staff => ({ ...staff, measures: reflowMeasuresForTimeSignature(staff.measures, ts) })),
-    }));
+    this.edit(sheet => changeTimeSignature(sheet, ts));
     const location = locateNote(this.currentSheet, this.cursor.selectedNoteId);
     if (location) this.moveCursor({ measureIndex: location.measureIndex });
   }
 
-  /**
-   * Make the first bar a pickup (upbeat) of `beats` quarter beats, or a full bar again
-   * with 0. Notes that no longer fit the pickup move on into bar 1.
-   */
+  /** Make the first bar a pickup of `beats` quarter beats, or a full bar again with 0. */
   setPickup(beats: number): void {
-    this.edit(sheet => {
-      const next: Sheet = beats > 0 ? { ...sheet, pickup: beats } : withoutPickup(sheet);
-      const capacityAt = (index: number) => measureCapacity(next, index);
-      return equalizeMeasureCounts({
-        ...next,
-        staves: next.staves.map(staff => {
-          let measures = staff.measures;
-          for (const voice of [1, 2] as const) measures = pushReflow(measures, 0, voice, capacityAt) ?? measures;
-          return { ...staff, measures };
-        }),
-      });
-    });
+    this.edit(sheet => changePickup(sheet, beats));
   }
 
   setKeySignature(keySignature: number): void {
-    this.edit(sheet => ({ ...sheet, keySignature: Math.max(-7, Math.min(7, Math.trunc(keySignature))) }));
+    this.edit(sheet => ({ ...sheet, keySignature: clampKey(keySignature) }));
   }
 
   setTempo(bpm: number): void {
     if (!Number.isFinite(bpm)) return;
-    const tempo = Math.max(20, Math.min(300, Math.trunc(bpm)));
+    const tempo = clampTempo(bpm);
     this.edit(sheet => ({ ...sheet, tempo }));
   }
 
@@ -390,11 +344,7 @@ export class AppState {
     const role = choirVoice ?? unusedRoles(sheet, CHOIR_VOICES)[0];
     const staff = createEmptyStaff(clef ?? (role ? choirVoiceClef(role) : 'treble'), role);
     const activeIndex = sheet.staves.findIndex(candidate => candidate.id === this.cursor.staffId);
-    this.edit(current => {
-      const staves = [...current.staves];
-      staves.splice(activeIndex >= 0 ? activeIndex + 1 : staves.length, 0, staff);
-      return { ...current, staves };
-    });
+    this.edit(current => insertStaff(current, staff, activeIndex));
     this.moveCursor({ staffId: staff.id, selectedNoteId: null, lastInputNoteId: null, measureSelected: false, voice: 1 });
   }
 
@@ -408,40 +358,11 @@ export class AppState {
   }
 
   moveStaff(staffId: string, direction: -1 | 1): void {
-    this.edit(sheet => {
-      const index = sheet.staves.findIndex(staff => staff.id === staffId);
-      const target = index + direction;
-      if (index < 0 || target < 0 || target >= sheet.staves.length) return sheet;
-      const staves = [...sheet.staves];
-      [staves[index], staves[target]] = [staves[target], staves[index]];
-      return { ...sheet, staves };
-    });
+    this.edit(sheet => moveStaff(sheet, staffId, direction));
   }
 
-  updateStaff(staffId: string, patch: { choirVoice?: ChoirVoice | null; clef?: Clef; name?: string; voice2ChoirVoice?: ChoirVoice | null; voice2Clef?: Clef }): void {
-    this.edit(sheet => ({
-      ...sheet,
-      staves: sheet.staves.map(staff => {
-        if (staff.id !== staffId) return staff;
-        const next = { ...staff };
-        if (patch.choirVoice !== undefined) {
-          if (patch.choirVoice) next.choirVoice = patch.choirVoice;
-          else delete next.choirVoice;
-        }
-        if (patch.voice2ChoirVoice !== undefined) {
-          if (patch.voice2ChoirVoice) next.voice2ChoirVoice = patch.voice2ChoirVoice;
-          else delete next.voice2ChoirVoice;
-        }
-        if (patch.clef) next.clef = patch.clef;
-        if (patch.voice2Clef) next.voice2Clef = patch.voice2Clef;
-        if (patch.name !== undefined) {
-          const name = patch.name.trim().slice(0, 40);
-          if (name) next.name = name;
-          else delete next.name;
-        }
-        return next;
-      }),
-    }));
+  updateStaff(staffId: string, patch: StaffPatch): void {
+    this.edit(sheet => patchStaff(sheet, staffId, patch));
   }
 
   mergeWithNextAsVoices(staffId: string): void {
@@ -582,16 +503,9 @@ export class AppState {
   }
 
   /** Next pitched chord group after `noteId` in the same staff voice (rests are skipped). */
+  /** The next note of the part that takes a syllable (skipping rests and tied-over notes). */
   nextLyricTarget(noteId: string, direction: 1 | -1 = 1): string | null {
-    let current: string | null = noteId;
-    for (let guard = 0; guard < 2000 && current; guard++) {
-      const neighbor = neighborGroup(this.currentSheet, current, direction);
-      if (!neighbor) return null;
-      const location = locateNote(this.currentSheet, neighbor.noteId);
-      if (location && !location.note.isRest) return neighbor.noteId;
-      current = neighbor.noteId;
-    }
-    return null;
+    return nextSyllableNote(this.currentSheet, noteId, direction);
   }
 
   startLyrics(): void {
@@ -618,27 +532,27 @@ export class AppState {
   setScoreZoom(zoom: number): void {
     const value = Math.max(SCORE_ZOOM_MIN, Math.min(SCORE_ZOOM_MAX, Math.round(zoom * 20) / 20));
     this.scoreZoom = value;
-    writePref('hangvilla-zoom', String(value));
+    writePref('zoom', value);
   }
 
   setPartNames(style: PartNameStyle): void {
     this.partNames = style;
-    writePref('hangvilla-part-names', style);
+    writePref('partNames', style);
   }
 
   setPianoVisible(visible: boolean): void {
     this.pianoVisible = visible;
-    writePref('hangvilla-piano', visible ? 'shown' : 'hidden');
+    writePref('piano', visible ? 'shown' : 'hidden');
   }
 
   setKeyHints(on: boolean): void {
     this.keyHints = on;
-    writePref('hangvilla-key-hints', on ? 'on' : 'off');
+    writePref('keyHints', on ? 'on' : 'off');
   }
 
   setOthersLevel(level: OthersLevel): void {
     this.othersLevel = level;
-    writePref('hangvilla-others', level);
+    writePref('others', level);
   }
 
   setPlaybackFocus(focus: PlaybackFocus): void {

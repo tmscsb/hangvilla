@@ -36,6 +36,8 @@ const LETTER: Record<Duration, string> = { '1': 'w', '2': 'h', '4': 'q', '8': 'e
 export function readDetection(detection: PageDetection, options: ReadOptions = {}): PageReading {
   const layout = options.layout ?? 'satb-2';
   const timeSignature = options.timeSignature ?? [4, 4];
+  // The clef a photographed page most likely prints, which can differ from the app's default
+  // (choirVoiceClef): a tenor on a staff of its own is usually written in treble 8vb.
   const plans = detectionToRows(detection, layout, voice => (voice === 'tenor' ? 'treble8' : voice === 'bass' ? 'bass' : 'treble'));
   const perSystem = layout === 'satb-2' ? 2 : 4;
   const staffsPerPlan = layout === 'satb-2' ? 0.5 : 1; // satb-2: two rows share a staff

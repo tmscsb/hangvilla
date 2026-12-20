@@ -3,7 +3,7 @@ import { choirOnTwoStaves } from './editor';
 import { buildScoreMusicXml } from './musicxml';
 import { pageTextToSheet, parsePageText } from './score-text';
 import { decodeSheet, encodeSheet } from './sheet-url';
-import { normalizeSheet } from './workspace-storage';
+import { normalizeSheet } from './score';
 
 function satb(lyrics: Record<string, string>) {
   const parsed = parsePageText([
@@ -81,6 +81,10 @@ describe('beams and stems', () => {
     expect([...top.matchAll(/<voice>(\d)<\/voice>[\s\S]*?<stem>(\w+)<\/stem>/g)].map(match => `${match[1]}${match[2]}`)).toEqual(
       ['1up', '1up', '2down', '2down', '1up', '2down'], // bar by bar: voice 1, then voice 2
     );
-    expect(buildScoreMusicXml(satb({})).xml).not.toContain('<stem>'); // one voice per staff: the engraver decides
+    // One voice per staff: away from the note farthest from the middle line (B4 in treble).
+    const soprano = buildScoreMusicXml(satb({})).xml.split('<part id=')[1];
+    expect([...soprano.matchAll(/<stem>(\w+)<\/stem>/g)].map(match => match[1])).toEqual(['down', 'down', 'down']);
+    const alto = buildScoreMusicXml(satb({})).xml.split('<part id=')[2];
+    expect([...alto.matchAll(/<stem>(\w+)<\/stem>/g)].map(match => match[1])).toEqual(['up', 'down', 'down']);
   });
 });

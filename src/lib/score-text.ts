@@ -20,7 +20,9 @@
  * the voice's notes (rests and chord notes skipped); end a syllable with "-" when the
  * word goes on. Lines starting with "#" are comments.
  */
-import { BEAT_EPS, CHOIR_VOICES, choirVoiceClef, genId, getMeasureCapacity, measureCapacity, noteDurationBeats, type ChoirVoice, type Clef, type Measure, type Note, type Sheet, withVerseLyric } from './music';
+import { clampKey } from './score';
+import { layWords, syllableNotes } from './lyrics';
+import { BEAT_EPS, CHOIR_VOICES, choirVoiceClef, genId, getMeasureCapacity, measureCapacity, noteDurationBeats, type ChoirVoice, type Clef, type Measure, type Note, type Sheet } from './music';
 import { parseNoteText } from './trace-text';
 
 export const VOICE_LETTERS: Record<ChoirVoice, string> = { soprano: 'S', alto: 'A', tenor: 'T', bass: 'B' };
@@ -124,7 +126,7 @@ export function parsePageText(text: string): PageTextResult {
     if (!line || line.startsWith('#')) continue;
     let match: RegExpExecArray | null;
     if ((match = /^title:\s*(.*)$/i.exec(line))) page.title = match[1].trim() || page.title;
-    else if ((match = /^key:\s*([+-]?\d+)$/i.exec(line))) page.keySignature = Math.max(-7, Math.min(7, Number(match[1])));
+    else if ((match = /^key:\s*([+-]?\d+)$/i.exec(line))) page.keySignature = clampKey(Number(match[1]));
     else if ((match = /^time:\s*(\d+)\s*\/\s*(\d+)$/i.exec(line))) page.timeSignature = [Number(match[1]), Number(match[2])];
     else if ((match = /^pickup:\s*([\d.]+)$/i.exec(line))) page.pickup = Number(match[1]) || undefined;
     else if ((match = /^clefs:\s*(.*)$/i.exec(line))) {
@@ -182,7 +184,7 @@ export function pageTextToSheet(page: PageText): Sheet {
   });
   for (const { voice, verse, text } of lyricLines(page)) {
     const staff = staves.find(candidate => candidate.choirVoice === voice);
-    if (staff) layLyrics(staff.measures, text, verse);
+    if (staff) layWords(staff.measures.flatMap(measure => measure.notes), text, verse);
   }
   return {
     id: genId(),
@@ -220,29 +222,6 @@ function barNotes(text: string): Note[] {
   return notes;
 }
 
-/** The notes of a voice that take a syllable: no rests, chord notes or notes a tie continues. */
-function syllableNotes(notes: Note[]): Note[] {
-  const out: Note[] = [];
-  let tied = false;
-  for (const note of notes) {
-    if (note.chord) continue;
-    if (note.isRest) { tied = false; continue; }
-    if (!tied) out.push(note);
-    tied = !!note.tie;
-  }
-  return out;
-}
-
-function layLyrics(measures: Measure[], text: string, verse: number): void {
-  const syllables = text.split(/\s+/).filter(Boolean);
-  let next = 0;
-  for (const note of syllableNotes(measures.flatMap(measure => measure.notes))) {
-    if (next >= syllables.length) return;
-    const syllable = syllables[next++];
-    // "_": the syllable before goes on; "‿" joins two words on one note (shown as a space).
-    if (syllable !== '_') Object.assign(note, withVerseLyric(note, verse, syllable.replace(/‿/g, '\u00a0')));
-  }
-}
 
 // ─────────────────────────────────────────────────────────── checks
 

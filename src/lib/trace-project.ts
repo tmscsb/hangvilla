@@ -1,4 +1,5 @@
 import {
+  CHOIR_VOICES,
   choirVoiceClef,
   durationToBeats,
   genId,
@@ -533,7 +534,7 @@ function str(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
 }
 
-const VOICES: ChoirVoice[] = ['soprano', 'alto', 'tenor', 'bass'];
+const VOICES = CHOIR_VOICES;
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
 const ACCIDENTALS: Accidental[] = ['', '#', 'b', 'n'];
 

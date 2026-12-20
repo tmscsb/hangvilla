@@ -10,7 +10,7 @@ import { BEAT_EPS, getMeasureCapacity, noteDurationBeats, pickupBeats, type Meas
 import { voiceNotes } from './editor';
 import { parseMusicXml } from './musicxml';
 import { decodeSheet, encodeSheet } from './sheet-url';
-import { normalizeSheet } from './workspace-storage';
+import { normalizeSheet } from './score';
 
 export type ImportResult = { ok: true; sheet: Sheet } | { ok: false; error: string };
 

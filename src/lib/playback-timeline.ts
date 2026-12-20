@@ -215,3 +215,53 @@ export function timelineSounds(
   }));
 }
 
+
+/** A sound of the timeline in seconds from the start of a round, with its part. */
+export type TimedSound = ReturnType<typeof timelineSounds>[number];
+
+/**
+ * Books a timeline's sounds on the audio clock, round after round when looping. Each
+ * round starts exactly where the last one ends: the next round is booked as soon as its
+ * start comes within the look-ahead, not after the previous one has finished.
+ */
+export function createRoundScheduler(timeline: PlaybackTimeline, timeSignature: [number, number], secPerBeat: number, start: number, loop: boolean) {
+  const sounds = timelineSounds(timeline, timeSignature, secPerBeat);
+  const clicks = timeline.beats.map(beat => ({ time: beat.beat * secPerBeat, accent: beat.accent }));
+  const roundSec = timeline.totalBeats * secPerBeat;
+  const roundStarts = [start];
+  let nextSound = 0;
+  let nextClick = 0;
+
+  return {
+    /** Sounds (and clicks, if wanted) due before `horizon` that are not booked yet, with their clock time. */
+    book(horizon: number, withClicks: boolean): { sounds: Array<TimedSound & { at: number }>; clicks: Array<{ at: number; accent: boolean }> } {
+      const out = { sounds: [] as Array<TimedSound & { at: number }>, clicks: [] as Array<{ at: number; accent: boolean }> };
+      for (;;) {
+        const roundStart = roundStarts[roundStarts.length - 1];
+        while (nextSound < sounds.length && roundStart + sounds[nextSound].time <= horizon) {
+          out.sounds.push({ ...sounds[nextSound], at: roundStart + sounds[nextSound].time });
+          nextSound += 1;
+        }
+        while (nextClick < clicks.length && roundStart + clicks[nextClick].time <= horizon) {
+          if (withClicks) out.clicks.push({ at: roundStart + clicks[nextClick].time, accent: clicks[nextClick].accent });
+          nextClick += 1;
+        }
+        const roundEnd = roundStart + roundSec;
+        if (!loop || nextSound < sounds.length || nextClick < clicks.length || roundEnd > horizon || roundSec <= 0) return out;
+        roundStarts.push(roundEnd);
+        nextSound = 0;
+        nextClick = 0;
+      }
+    },
+    /** Where playback is at clock time `now`: the round and the beat within it. */
+    position(now: number): { round: number; beat: number } {
+      let round = 0;
+      while (round + 1 < roundStarts.length && roundStarts[round + 1] <= now) round += 1;
+      return { round, beat: (now - roundStarts[round]) / secPerBeat };
+    },
+    /** Whether a playback without repeat has played everything by `now`. */
+    finished(now: number): boolean {
+      return !loop && nextSound >= sounds.length && now >= roundStarts[0] + roundSec;
+    },
+  };
+}

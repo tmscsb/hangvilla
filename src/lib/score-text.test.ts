@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { checkPage, formatPageText, pageTextToSheet, parsePageText } from './score-text';
 import { compareReadings } from './page-read';
 import { readOmrMusicXml } from './omr-musicxml';
-import { buildScoreMusicXml, melismaSlurs } from './musicxml';
+import { buildScoreMusicXml } from './musicxml';
+import { melismaSlurs } from './lyrics';
 
 const TEXT = `title: Test
 key: -1

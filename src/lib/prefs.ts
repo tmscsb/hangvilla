@@ -1,0 +1,49 @@
+/**
+ * Preferences: small settings remembered on this device (zoom, voice names, entry mode,
+ * print size, tracer view…). Each has one key here; reading falls back to a default
+ * when nothing usable is stored, and writing never fails (private mode, no storage).
+ * Scores are not preferences: they live in the workspace (workspace-storage.ts).
+ */
+export const PREF_KEYS = {
+  zoom: 'hangvilla-zoom',
+  partNames: 'hangvilla-part-names',
+  piano: 'hangvilla-piano',
+  keyHints: 'hangvilla-key-hints',
+  others: 'hangvilla-others',
+  entry: 'hangvilla-entry',
+  printSize: 'hangvilla-print-size',
+  traceGuides: 'hangvilla-trace-guides',
+  traceView: 'hangvilla-trace-view',
+  traceDarkness: 'hangvilla-trace-darkness',
+  detectLayout: 'hangvilla-detect-layout',
+} as const;
+
+export type PrefName = keyof typeof PREF_KEYS;
+
+function stored(name: PrefName): string | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage.getItem(PREF_KEYS[name]);
+  } catch {
+    return null;
+  }
+}
+
+/** One of `allowed`, or `fallback`. */
+export function readChoice<T extends string>(name: PrefName, allowed: readonly T[], fallback: T): T {
+  const value = stored(name) as T | null;
+  return value !== null && allowed.includes(value) ? value : fallback;
+}
+
+/** A number in [min, max] (whole numbers only with `integer`), or `fallback`. */
+export function readNumber(name: PrefName, min: number, max: number, fallback: number, integer = false): number {
+  const text = stored(name);
+  if (text === null || text.trim() === '') return fallback;
+  const value = Number(text);
+  return Number.isFinite(value) && value >= min && value <= max && (!integer || Number.isInteger(value)) ? value : fallback;
+}
+
+export function writePref(name: PrefName, value: string | number): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(PREF_KEYS[name], String(value));
+  } catch { /* preferences are optional */ }
+}

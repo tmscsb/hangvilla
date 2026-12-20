@@ -31,7 +31,7 @@ export interface ProfileOptions {
 const BASE_OPTIONS = {
   autoResize: false,
   backend: 'svg',
-  autoBeam: false, // beams are written into the MusicXML (see beamLines)
+  autoBeam: false, // beams are written into the MusicXML (see notation.ts)
   drawSubtitle: false,
   drawLyricist: false,
   drawMeasureNumbers: true,

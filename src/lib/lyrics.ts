@@ -1,0 +1,161 @@
+/**
+ * Lyrics: which notes of a part take a syllable, held syllables (melismas), words split
+ * over notes, verses, and where shared lyrics are printed. Every writer and reader of
+ * lyrics (MusicXML, page text, the lyric editor, the two-staff layout) asks here.
+ *
+ * Lyric strings: a syllable that a word continues after ends in "-" ("Csen-"); verse 1 is
+ * `note.lyric`, verse 2… `note.verses` (see noteLyrics / withVerseLyric in music.ts).
+ */
+import { noteLyrics, withVerseLyric, type Measure, type Note, type Sheet, type Staff } from './music';
+import { noteVoice, type Voice } from './parts';
+
+export { noteLyrics, withVerseLyric };
+
+/** A lyric's text without the hyphen that says the word goes on. */
+export function lyricText(lyric: string | undefined): string {
+  return (lyric ?? '').replace(/-+$/, '').trim();
+}
+
+/** Whether the word goes on to the next syllable ("Csen-"). */
+export function lyricContinues(lyric: string | undefined): boolean {
+  return /-$/.test(lyric ?? '');
+}
+
+/** The notes of a part (one staff voice), bar after bar: chord roots and rests, no chord members. */
+export function partNotes(staff: Staff, voice: Voice, measures: Measure[] = staff.measures): Note[] {
+  return measures.flatMap(measure => measure.notes.filter(note => noteVoice(note) === voice && !note.chord));
+}
+
+/**
+ * The notes that take a syllable: no rests, no chord members, and not a note that a tie
+ * continues (the tied-over note sounds on, so it sings the same syllable).
+ */
+export function syllableNotes(notes: Note[]): Note[] {
+  const out: Note[] = [];
+  let tied = false;
+  for (const note of notes) {
+    if (note.chord) continue;
+    if (note.isRest) {
+      tied = false;
+      continue;
+    }
+    if (!tied) out.push(note);
+    tied = !!note.tie;
+  }
+  return out;
+}
+
+/**
+ * Lay a verse of words on notes, one syllable per syllable note. "_" holds the syllable
+ * before over this note; "‿" joins two words on one note (shown as a space).
+ * Changes the notes in place; returns how many syllables did not fit.
+ */
+export function layWords(notes: Note[], text: string, verse: number): number {
+  const syllables = text.split(/\s+/).filter(Boolean);
+  let next = 0;
+  for (const note of syllableNotes(notes)) {
+    if (next >= syllables.length) break;
+    const syllable = syllables[next++];
+    if (syllable !== '_') Object.assign(note, withVerseLyric(note, verse, syllable.replace(/‿/g, ' ')));
+  }
+  return Math.max(0, syllables.length - next);
+}
+
+/** The words of a part, verse by verse: its syllables in order. */
+export function partWords(staff: Staff, voice: Voice = 1): string[] {
+  const verses: string[][] = [];
+  for (const note of partNotes(staff, voice)) {
+    if (note.isRest) continue;
+    noteLyrics(note).forEach((lyric, verse) => {
+      if (lyric && lyricText(lyric)) (verses[verse] ??= []).push(lyric);
+    });
+  }
+  return verses.map(syllables => syllables.join(' '));
+}
+
+/** Whether every staff's upper part sings the same words (and there are words). */
+export function everyPartSingsTheSameWords(staves: Staff[]): boolean {
+  const words = staves.map(staff => partWords(staff).join('\n'));
+  return words[0] !== '' && words.every(text => text === words[0]);
+}
+
+/** Whether a staff voice prints its lyrics (see Sheet.sharedLyrics). */
+export function lyricsShown(sheet: Pick<Sheet, 'sharedLyrics' | 'staves'>, staffIndex: number, voice: Voice): boolean {
+  if (!sheet.sharedLyrics) return true;
+  if (voice !== 1) return false;
+  return staffIndex === 0 || (sheet.sharedLyrics === 'between-and-below' && staffIndex === sheet.staves.length - 1);
+}
+
+/**
+ * The next (or previous) note of the same part that takes a syllable, for stepping
+ * through the words while typing them.
+ */
+export function nextSyllableNote(sheet: Sheet, noteId: string, direction: 1 | -1 = 1): string | null {
+  for (const staff of sheet.staves) {
+    for (const voice of [1, 2] as Voice[]) {
+      const notes = partNotes(staff, voice);
+      const index = notes.findIndex(note => note.id === noteId);
+      if (index < 0) continue;
+      const singable = new Set(syllableNotes(notes).map(note => note.id));
+      for (let at = index + direction; at >= 0 && at < notes.length; at += direction) {
+        if (singable.has(notes[at].id)) return notes[at].id;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Longest run of notes drawn under one slur; a longer run is lyrics that stop, not a held syllable. */
+const MAX_MELISMA_NOTES = 8;
+
+/**
+ * Held syllables (melismas) of a part: a sung syllable followed by notes without one, up
+ * to the next syllable or rest. A run that is only a tie is not one (the tie shows it).
+ */
+export function melismas(notes: Note[]): Array<{ start: Note; held: Note[] }> {
+  const runs: Array<{ start: Note; held: Note[] }> = [];
+  let start: Note | undefined;
+  let held: Note[] = [];
+  let onlyTies = true;
+  const close = () => {
+    if (start && held.length && !onlyTies && held.length < MAX_MELISMA_NOTES) runs.push({ start, held });
+    start = undefined;
+    held = [];
+    onlyTies = true;
+  };
+  let previous: Note | undefined;
+  for (const note of notes) {
+    if (note.chord) continue;
+    if (note.isRest) {
+      close();
+    } else if (noteLyrics(note).some(Boolean)) {
+      close();
+      start = note;
+    } else if (start) {
+      if (!previous?.tie) onlyTies = false;
+      held.push(note);
+    }
+    previous = note;
+  }
+  close();
+  return runs;
+}
+
+/**
+ * Every held syllable of the score as a slur from its sung note to the last held note.
+ * Parts whose lyrics are not printed (shared lyrics) keep their slurs: the notes are
+ * still held, and the printed words belong to them too.
+ */
+export function melismaSlurs(sheet: Sheet): Map<string, 'start' | 'stop'> {
+  const slurs = new Map<string, 'start' | 'stop'>();
+  for (const staff of sheet.staves) {
+    for (const voice of [1, 2] as Voice[]) {
+      for (const run of melismas(partNotes(staff, voice))) {
+        slurs.set(run.start.id, 'start');
+        slurs.set(run.held[run.held.length - 1].id, 'stop');
+      }
+    }
+  }
+  return slurs;
+}
