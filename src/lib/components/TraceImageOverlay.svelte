@@ -63,6 +63,7 @@
   import Maximize2 from '@lucide/svelte/icons/maximize-2';
   import Music2 from '@lucide/svelte/icons/music-2';
   import Redo2 from '@lucide/svelte/icons/redo-2';
+  import ImageDown from '@lucide/svelte/icons/image-down';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import RotateCw from '@lucide/svelte/icons/rotate-cw';
   import Rows3 from '@lucide/svelte/icons/rows-3';
@@ -575,6 +576,45 @@
     const pageId = activeProject.pages[pageIndex]?.id;
     if (pageId) session.selectPage(pageId);
     if (canvasEl) canvasEl.scrollTop = 0;
+  }
+
+  // --- saving the picture itself (without rows and notes) --------------------------
+  const IMAGE_EXTENSIONS: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' };
+
+  function pictureFileName(type: string): string {
+    const base = (project?.sourceName ?? 'score').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[\\/:*?"<>|]+/g, '-') || 'score';
+    const page = (project?.pages.length ?? 0) > 1 && currentPage ? `-page-${currentPage.pageNumber}` : '';
+    return `${base}${page}.${IMAGE_EXTENSIONS[type] ?? 'png'}`;
+  }
+
+  /** The current page's picture as stored (no rows or notes): share sheet on phones, download elsewhere. */
+  async function savePicture(): Promise<void> {
+    menuOpen = false;
+    if (!currentPageUrl) return;
+    try {
+      const blob = await (await fetch(currentPageUrl)).blob();
+      const file = new File([blob], pictureFileName(blob.type), { type: blob.type || 'image/png' });
+      if (isPhone && navigator.canShare?.({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: file.name });
+          return;
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') return;
+          // Sharing refused: fall back to a download.
+        }
+      }
+      const url = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file.name;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      showMessage(`Saved ${file.name}`);
+    } catch {
+      showMessage('Could not save the picture');
+    }
   }
 
   // --- typing a row as text ------------------------------------------------------
@@ -1792,6 +1832,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                   <button type="button" class="menu-item" onclick={() => rotateCurrentPage(1)} disabled={pageHasRows || rotating}><RotateCw size={17} /> Rotate page right</button>
                   {#if pageHasRows}<p class="menu-note">Rotation is available while the page has no rows.</p>{/if}
                   <button type="button" class="menu-item" onclick={() => { fitWidth(); menuOpen = false; }}><Maximize2 size={17} /> Fit page width</button>
+                  <button type="button" class="menu-item" onclick={savePicture} disabled={!currentPageUrl}><ImageDown size={17} /> Save picture{(project?.pages.length ?? 0) > 1 ? ' (this page)' : ''}</button>
                 </div>
               {/if}
             </div>
@@ -1847,6 +1888,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                   <button type="button" class="button button-secondary" onclick={() => rotateCurrentPage(-1)} disabled={pageHasRows || rotating} title={pageHasRows ? 'Remove this page’s rows to rotate it' : 'Rotate page counter-clockwise'}><RotateCcw size={15} /> Left</button>
                   <button type="button" class="button button-secondary" onclick={() => rotateCurrentPage(1)} disabled={pageHasRows || rotating} title={pageHasRows ? 'Remove this page’s rows to rotate it' : 'Rotate page clockwise'}><RotateCw size={15} /> Right</button>
                 </div>
+                <button type="button" class="button button-secondary full-button" onclick={savePicture} disabled={!currentPageUrl} title="Download the picture itself, without the rows and notes drawn on it"><ImageDown size={15} /> Save picture{(project?.pages.length ?? 0) > 1 ? ` (page ${currentPage?.pageNumber ?? 1})` : ''}</button>
               </section>
 
               <section class="step-card">
