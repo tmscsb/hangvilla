@@ -21,9 +21,23 @@ const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(PRECACHE);
-    await cache.addAll(PRECACHE_URLS.map(url => new Request(url, { cache: 'reload' })));
+    await Promise.all(PRECACHE_URLS.map(async url => {
+      const response = await fetch(new Request(url, { cache: 'reload' }));
+      if (!response.ok) throw new Error(`${url}: ${response.status}`);
+      await cache.put(url, await withoutRedirect(response));
+    }));
   })());
 });
+
+/**
+ * Hosts that answer /index.html with a redirect to / hand back a "redirected" response,
+ * and a browser refuses to open a page from one: the app would open once and never again.
+ * The same content in a fresh response opens.
+ */
+async function withoutRedirect(response) {
+  if (!response.redirected) return response;
+  return new Response(await response.blob(), { status: response.status, statusText: response.statusText, headers: response.headers });
+}
 
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
@@ -120,7 +134,11 @@ self.addEventListener('fetch', event => {
 
   // Opening the app (any address without a file name); a file such as /llms.txt is itself.
   if (request.mode === 'navigate' && !/\.[a-z0-9]+$/i.test(url.pathname)) {
-    event.respondWith((async () => (await fromPrecache('/index.html')) ?? fetch(request))());
+    event.respondWith((async () => {
+      const page = await fromPrecache('/index.html');
+      // A copy kept by an earlier worker may still be a redirected one.
+      return page ? withoutRedirect(page) : fetch(request);
+    })());
     return;
   }
   event.respondWith((async () => {
