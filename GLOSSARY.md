@@ -19,7 +19,11 @@ Domain terms used in the code and in design discussions.
 - *Palette*: duration, dot, triplet and chord mode for the next note.
 - *Audition*: sounding the pitch the user just entered or selected.
 
-**Engraving** (`engraving.ts`): drawing a score with OSMD, in one of three profiles (screen, preview, export), and reading the drawing back as a **layout** (measure and note boxes) for hit-testing.
+**Engraving** (`engraving.ts`): drawing a score with OSMD, in one of three profiles (page, screen, preview), and reading the drawing back as a **layout** (measure and note boxes) for hit-testing.
+
+**Page layout** (`page-layout.ts`, `Sheet.page`): how a score sits on paper: paper, margins, size, text size, gaps. Kept with the score. The screen, the PDF and print engrave the same page (`drawPage`).
+- *Zoom* only magnifies the page on screen and never changes what is printed.
+- *Fill screen* (`AppState.scoreView` = `flow`): lines as wide as the screen instead of paper; not how it prints.
 
 **Gesture**: a continuous user action (e.g. dragging a note) that counts as one undo step.
 

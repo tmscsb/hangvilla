@@ -1,7 +1,7 @@
 <script lang="ts">
     import { untrack } from 'svelte';
   import { app } from '$lib/state.svelte';
-  import { PRINT_SCALE_PER_ZOOM, clearPrintPages, downloadBlob, exportSheet, sanitizeFilename, printSheet, renderPrintPages, svgObjectUrl, type ExportFormat, type PaperSize } from '$lib/export';
+  import { clearPrintPages, downloadBlob, exportSheet, sanitizeFilename, printSheet, renderPrintPages, svgObjectUrl, type ExportFormat } from '$lib/export';
   import { renderPiano } from '$lib/audio';
   import Printer from '@lucide/svelte/icons/printer';
       import X from '@lucide/svelte/icons/x';
@@ -24,12 +24,9 @@
 
   const sheet = $derived(app.currentSheet);
   let format = $state<ExportFormat | 'audio'>('pdf');
-  let paper = $state<PaperSize>('a4');
   let title = $state('');
   let composer = $state('');
   let busy = $state(false);
-  // Print size follows the size of the score on the page.
-  const scale = $derived(app.scoreZoom * PRINT_SCALE_PER_ZOOM);
   let previews = $state<string[]>([]);
   let previewing = $state(false);
   // What goes out is what is on the page: parts and verses hidden while reading stay out.
@@ -42,11 +39,11 @@
     return [...names, ...verses].join(', ');
   });
 
-  // Live preview of the printed pages: redrawn (shortly after the last change) when the size, paper or title change.
+  // Live preview of the printed pages: redrawn (shortly after the last change) when the score, its layout or the title change.
   let previewVersion = 0;
   $effect(() => {
     if (!open || !sheet || format !== 'pdf') return;
-    const options = { paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames };
+    const options = { title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames };
     const page = printed;
     const version = ++previewVersion;
     previewing = true;
@@ -79,7 +76,7 @@
     busy = true;
     error = null;
     try {
-      await printSheet(printed, { paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames });
+      await printSheet(printed, { title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames });
     } catch (e) {
       error = (e as Error).message ?? 'Printing failed';
     } finally {
@@ -169,7 +166,7 @@
     busy = true;
     error = null;
     try {
-      await exportSheet(printed, { format, paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames });
+      await exportSheet(printed, { format, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames });
       onClose();
     } catch (e) {
       error = (e as Error).message ?? 'Export failed';
@@ -258,23 +255,6 @@
         <p class="text-[11px] text-[var(--ink-3)]">As on the page, without: {leftOut}.</p>
       {/if}
 
-      <!-- Paper size (only for PDF) -->
-      {#if format === 'pdf'}
-        <div class="flex flex-col gap-1.5">
-          <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Paper</span>
-          <div class="inline-flex h-9 items-center gap-0.5 rounded-lg border border-[var(--line)] bg-[color:color-mix(in_oklch,_var(--surface-2)_60%,_transparent)] p-[3px]">
-            <button
-              class="h-full flex-1 rounded-md text-[12px] font-semibold transition-colors {paper === 'a4' ? 'bg-[var(--surface)] text-[var(--ink-2)] shadow-[0_1px_4px_rgb(18_24_29/0.10)]' : 'text-[var(--ink-3)] hover:text-[var(--ink-2)]'}"
-              onclick={() => { paper = 'a4'; }}
-            >A4</button>
-            <button
-              class="h-full flex-1 rounded-md text-[12px] font-semibold transition-colors {paper === 'letter' ? 'bg-[var(--surface)] text-[var(--ink-2)] shadow-[0_1px_4px_rgb(18_24_29/0.10)]' : 'text-[var(--ink-3)] hover:text-[var(--ink-2)]'}"
-              onclick={() => { paper = 'letter'; }}
-            >Letter</button>
-          </div>
-        </div>
-      {/if}
-
       {#if format === 'pdf'}
         <div class="flex flex-col gap-1.5">
             <div class="flex items-start gap-2 overflow-x-auto rounded-lg bg-[var(--surface-2)] p-2" class:opacity-60={previewing}>
@@ -284,7 +264,7 @@
                 <span class="h-[120px] text-[12px] text-[var(--ink-3)]">Laying out pages…</span>
               {/each}
             </div>
-            <span class="text-[11px] text-[var(--ink-3)]">{previews.length} {previews.length === 1 ? 'page' : 'pages'}, at the score size set on the page ({Math.round(app.scoreZoom * 100)}%).</span>
+            <span class="text-[11px] text-[var(--ink-3)]">{previews.length} {previews.length === 1 ? 'page' : 'pages'}, {app.pageLayout.paper === 'letter' ? 'Letter' : 'A4'}. <button class="underline" onclick={() => { onClose(); app.pageSettingsOpen = true; }}>Change margins and sizes</button></span>
         </div>
       {/if}
 

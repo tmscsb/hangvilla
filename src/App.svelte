@@ -13,6 +13,7 @@
   import PlaybackBar from '$lib/components/PlaybackBar.svelte';
   import LyricsBar from '$lib/components/LyricsBar.svelte';
   import ScoreSettings from '$lib/components/ScoreSettings.svelte';
+  import PageSettings from '$lib/components/PageSettings.svelte';
   import ExportModal from '$lib/components/ExportModal.svelte';
   import ImportModal from '$lib/components/ImportModal.svelte';
   import TraceImageOverlay from '$lib/components/TraceImageOverlay.svelte';
@@ -22,6 +23,7 @@
   import Camera from '@lucide/svelte/icons/camera';
   import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
   import Download from '@lucide/svelte/icons/download';
+  import FileSliders from '@lucide/svelte/icons/file-sliders';
   import Keyboard from '@lucide/svelte/icons/keyboard';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
@@ -86,6 +88,7 @@
     if (app.importOpen) { app.importOpen = false; return true; }
     if (app.scoreSettingsOpen) { app.scoreSettingsOpen = false; return true; }
     if (app.sidebarOpen) { app.sidebarOpen = false; return true; }
+    if (app.pageSettingsOpen) { app.pageSettingsOpen = false; return true; }
     return false;
   }
 
@@ -226,9 +229,10 @@
               <button role="menuitem" onclick={() => { moreOpen = false; readingCheck.open = !readingCheck.open; }}><ScanSearch size={16} /> {readingCheck.open ? 'Hide the photo' : `Compare with the photo${readingCheck.remaining ? ` (${readingCheck.remaining})` : ''}`}</button>
             {/if}
             <button role="menuitem" onclick={() => { moreOpen = false; app.openReader(); }}><ScanLine size={16} /> New score from a photo</button>
+            <button role="menuitem" onclick={() => { moreOpen = false; app.pageSettingsOpen = true; }}><FileSliders size={16} /> Page layout</button>
             <button role="menuitem" onclick={() => { moreOpen = false; exportOpen = true; }}><Download size={16} /> Export / print</button>
             <div class="more-menu-zoom">
-              <span>Size</span>
+              <span>Zoom</span>
               <button onclick={() => app.setScoreZoom(app.scoreZoom - 0.1)} aria-label="Smaller"><ZoomOut size={16} /></button>
               <span>{Math.round(app.scoreZoom * 100)}%</span>
               <button onclick={() => app.setScoreZoom(app.scoreZoom + 0.1)} aria-label="Larger"><ZoomIn size={16} /></button>
@@ -247,6 +251,7 @@
         <button class="hbtn wide" onclick={openTrace} title="Type in notes over a photo or PDF"><Camera size={17} /> From picture</button>
         <button class="hbtn" onclick={() => { app.scoreSettingsOpen = true; }} aria-label="Score settings" title="Score settings & staves"><SlidersHorizontal size={17} /></button>
       {/if}
+      <button class="hbtn" class:on={app.pageSettingsOpen} onclick={() => { app.pageSettingsOpen = !app.pageSettingsOpen; }} aria-pressed={app.pageSettingsOpen} aria-label="Page layout" title="Page layout: margins, sizes, gaps"><FileSliders size={17} /></button>
       <button class="hbtn" onclick={() => { exportOpen = true; }} aria-label="Export" title="Export / print"><Download size={17} /></button>
       <button class="hbtn" onclick={() => { helpOpen = true; }} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><Keyboard size={17} /></button>
     {/if}
@@ -260,10 +265,10 @@
   </div>
 
   <main class="score-scroll" data-score-scroll>
-    <div class="paper">
+    <div class="paper" class:sheets={app.scoreView === 'page'}>
       <div class="paper-head">
-        <h1>{sheet.title}</h1>
-        <p>{metaLine}</p>
+        {#if app.scoreView !== 'page'}<h1>{sheet.title}</h1>{/if}
+        <p>{metaLine}{app.pageCount ? ` · ${app.pageCount} ${app.pageCount === 1 ? 'page' : 'pages'}` : ''}</p>
       </div>
       <ScoreView />
       <div class="paper-foot">
@@ -274,9 +279,9 @@
         {/if}
         {#if !phone}
           <div class="zoom">
-            <button class="btn btn-small btn-ghost btn-icon" onclick={() => app.setScoreZoom(app.scoreZoom - 0.1)} aria-label="Smaller score"><ZoomOut size={15} /></button>
+            <button class="btn btn-small btn-ghost btn-icon" onclick={() => app.setScoreZoom(app.scoreZoom - 0.1)} aria-label="Zoom out"><ZoomOut size={15} /></button>
             <span>{Math.round(app.scoreZoom * 100)}%</span>
-            <button class="btn btn-small btn-ghost btn-icon" onclick={() => app.setScoreZoom(app.scoreZoom + 0.1)} aria-label="Larger score"><ZoomIn size={15} /></button>
+            <button class="btn btn-small btn-ghost btn-icon" onclick={() => app.setScoreZoom(app.scoreZoom + 0.1)} aria-label="Zoom in"><ZoomIn size={15} /></button>
           </div>
         {/if}
       </div>
@@ -321,6 +326,7 @@
 {/if}
 
 <ScoreSettings />
+<PageSettings {phone} />
 <ExportModal open={exportOpen} onClose={() => { exportOpen = false; }} />
 <ImportModal open={app.importOpen} onClose={() => { app.importOpen = false; }} />
 
@@ -683,6 +689,15 @@
     box-shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 10px 30px rgb(60 40 10 / 0.07);
   }
 
+  /* Pages: the paper is drawn by the score itself (ScoreView). */
+  .paper.sheets {
+    max-width: none;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+
   .paper-head {
     margin-bottom: 6px;
     text-align: center;
@@ -728,7 +743,7 @@
     padding: 8px 4px 28px;
   }
 
-  .phone .paper {
+  .phone .paper:not(.sheets) {
     padding: 10px 4px 6px;
     border-radius: 4px;
   }

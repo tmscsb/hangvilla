@@ -1,11 +1,13 @@
 /**
  * Preferences: small settings remembered on this device (zoom, voice names, entry mode,
- * print size, tracer view…). Each has one key here; reading falls back to a default
+ * tracer view…). Each has one key here; reading falls back to a default
  * when nothing usable is stored, and writing never fails (private mode, no storage).
  * Scores are not preferences: they live in the workspace (workspace-storage.ts).
  */
 export const PREF_KEYS = {
   zoom: 'hangvilla-zoom',
+  pageZoom: 'hangvilla-page-zoom',
+  scoreView: 'hangvilla-score-view',
   partNames: 'hangvilla-part-names',
   piano: 'hangvilla-piano',
   keyHints: 'hangvilla-key-hints',

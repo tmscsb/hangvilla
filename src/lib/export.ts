@@ -2,36 +2,25 @@ import { clampTempo } from './score';
 import { staffLabel, type Sheet } from './music';
 import { contentMeasureCount } from './editor';
 import { sheetToMusicXml, type PartNameStyle } from './musicxml';
-import { createScoreDisplay } from './engraving';
+import { createScoreDisplay, drawPage } from './engraving';
+import { PAGE_DIMS_MM, normalizePageLayout, pageWidthPx, type PageLayout } from './page-layout';
 import { sheetWithoutParts } from './parts';
 import { buildPlaybackTimeline } from './playback-timeline';
 
 export type ExportFormat = 'pdf' | 'png' | 'svg' | 'midi' | 'musicxml';
-export type PaperSize = 'a4' | 'letter';
-
-const PAGE_DIMS_MM: Record<PaperSize, [number, number]> = {
-  a4: [210, 297],
-  letter: [215.9, 279.4],
-};
 
 const EXPORT_BG = '#ffffff';
 const MIDI_TICKS_PER_QUARTER = 480;
 
 export interface ExportOptions {
   format: ExportFormat;
-  paper: PaperSize;
   title: string;
   composer?: string;
-  /** Size of the notes and lyrics (1 = OSMD's default); bigger means fewer bars per line and more pages. */
-  scale?: number;
   /** Voice names before the staves. */
   partNames?: PartNameStyle;
   /** Parts left out (keys from partKey), e.g. to print only the women's parts. */
   hiddenParts?: string[];
 }
-
-/** Print size for a page zoom of 100%: the printout follows the size of the score on the page. */
-export const PRINT_SCALE_PER_ZOOM = 0.8;
 
 /** The score without trailing empty bars (at least one bar). */
 export function trimmedSheet(sheet: Sheet): Sheet {
@@ -39,17 +28,19 @@ export function trimmedSheet(sheet: Sheet): Sheet {
   return { ...sheet, staves: sheet.staves.map(staff => ({ ...staff, measures: staff.measures.slice(0, count) })) };
 }
 
-/** Engrave the score offscreen with OSMD and return the rendered page SVGs. */
+function pageLayoutOf(sheet: Sheet): PageLayout {
+  return normalizePageLayout(sheet.page);
+}
+
+/** Engrave the score offscreen, laid out as on the page on screen, and return the page SVGs. */
 async function renderScoreSvgs(sheet: Sheet, opts: Omit<ExportOptions, 'format'>, paged: boolean): Promise<SVGSVGElement[]> {
+  const layout = pageLayoutOf(sheet);
   const host = document.createElement('div');
-  host.style.cssText = `position:fixed;left:-20000px;top:0;width:${paged ? 1000 : 1100}px;background:#fff;`;
+  host.style.cssText = `position:fixed;left:-20000px;top:0;width:${pageWidthPx(layout.paper)}px;background:#fff;`;
   document.body.appendChild(host);
   try {
-    const display = await createScoreDisplay(host, 'export', {
-      pageFormat: paged ? (opts.paper === 'letter' ? 'Letter_P' : 'A4_P') : 'Endless',
-      drawComposer: !!opts.composer,
-    });
-    await display.draw(trimmedSheet(sheet), { title: opts.title, composer: opts.composer, partNames: opts.partNames, zoom: opts.scale ?? 1 });
+    const display = await createScoreDisplay(host, 'page', paged ? { paper: layout.paper } : {});
+    await drawPage(display, trimmedSheet(sheet), layout, { title: opts.title, composer: opts.composer, partNames: opts.partNames });
     const svgs = Array.from(host.querySelectorAll('svg')).map(svg => svg.cloneNode(true) as SVGSVGElement);
     if (!svgs.length) throw new Error('Nothing to export');
     for (const svg of svgs) {
@@ -157,11 +148,12 @@ export async function exportSheet(whole: Sheet, opts: ExportOptions): Promise<vo
 
   const pages = await renderScoreSvgs(sheet, opts, true);
   const { jsPDF } = await import('jspdf');
-  const [pageW, pageH] = PAGE_DIMS_MM[opts.paper];
-  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: opts.paper });
+  const { paper } = pageLayoutOf(sheet);
+  const [pageW, pageH] = PAGE_DIMS_MM[paper];
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: paper, compress: true });
   for (let index = 0; index < pages.length; index++) {
     const { blob, width, height } = await svgToPngBlob(pages[index], 3);
-    if (index > 0) pdf.addPage(opts.paper, 'portrait');
+    if (index > 0) pdf.addPage(paper, 'portrait');
     const ratio = width / height;
     let w = pageW;
     let h = w / ratio;
@@ -261,7 +253,7 @@ function varLen(value: number): number[] {
   return bytes;
 }
 
-/** The score laid out on printed pages (paper, size, title), as SVGs. */
+/** The score laid out on its printed pages, as SVGs. */
 export function renderPrintPages(sheet: Sheet, opts: Omit<ExportOptions, 'format'>): Promise<SVGSVGElement[]> {
   return renderScoreSvgs(sheetWithoutParts(sheet, opts.hiddenParts ?? []), opts, true);
 }
@@ -281,7 +273,7 @@ const PRINT_HOLDER_ID = 'print-pages';
 export async function printSheet(sheet: Sheet, opts: Omit<ExportOptions, 'format'>): Promise<void> {
   const pages = await renderPrintPages(sheet, opts);
   clearPrintPages();
-  const [pageW, pageH] = PAGE_DIMS_MM[opts.paper];
+  const [pageW, pageH] = PAGE_DIMS_MM[pageLayoutOf(sheet).paper];
   const holder = document.createElement('div');
   holder.id = PRINT_HOLDER_ID;
   const style = document.createElement('style');

@@ -1,3 +1,5 @@
+import type { PageLayout } from './page-layout';
+
 export type NoteName = 'C' | 'D' | 'E' | 'F' | 'G' | 'A' | 'B';
 export type Accidental = '#' | 'b' | 'n' | '';
 export type Duration = '1' | '2' | '4' | '8' | '16';
@@ -64,6 +66,8 @@ export interface Sheet {
    * staves), or there and under the bottom staff too. Absent: each part has its own.
    */
   sharedLyrics?: SharedLyrics;
+  /** How it sits on paper (margins, sizes, gaps). Absent: the usual page. */
+  page?: PageLayout;
   staves: Staff[];
 }
 

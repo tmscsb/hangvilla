@@ -25,6 +25,7 @@
   import Merge from '@lucide/svelte/icons/merge';
   import Split from '@lucide/svelte/icons/split';
   import Plus from '@lucide/svelte/icons/plus';
+  import FileSliders from '@lucide/svelte/icons/file-sliders';
 
   const sheet = $derived(app.currentSheet);
   const canUseTwoStaves = $derived(sheet.staves.map(staff => staffHasVoice2(staff) ? null : staff.choirVoice).join() === 'soprano,alto,tenor,bass');
@@ -197,10 +198,9 @@
 
       <section>
         <h3>View</h3>
-        <label class="field full">
-          <span>Score size {Math.round(app.scoreZoom * 100)}%</span>
-          <input type="range" min="0.5" max="2" step="0.05" value={app.scoreZoom} oninput={(event) => app.setScoreZoom(Number((event.currentTarget as HTMLInputElement).value))} />
-        </label>
+        <div class="row-actions">
+          <button class="btn" onclick={() => { close(); app.pageSettingsOpen = true; }}><FileSliders size={15} /> Page layout: margins, sizes, gaps</button>
+        </div>
         <div class="field full">
           <span>Voice names before the staves (screen and print)</span>
           <div class="choice" role="group" aria-label="Voice names">
@@ -360,7 +360,7 @@
     font-weight: 600;
   }
 
-  .field input:not([type='range']),
+  .field input,
   .field select,
   .name {
     width: 100%;
@@ -371,10 +371,6 @@
     background: white;
     color: var(--ink);
     font-size: 14px;
-  }
-
-  .field input[type='range'] {
-    accent-color: var(--accent);
   }
 
   .row-actions {

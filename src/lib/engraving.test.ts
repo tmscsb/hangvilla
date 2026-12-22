@@ -34,15 +34,16 @@ function drawnMeasure(staffIndex: number, events: DrawnMeasure['events'], topLin
 
 describe('engraving profiles', () => {
   test('no profile guesses beams (the MusicXML has them) and every one wraps systems', () => {
-    for (const profile of ['screen', 'preview', 'export'] as const) {
+    for (const profile of ['screen', 'preview', 'page'] as const) {
       const { options, rules } = profileSettings(profile);
       expect(options.autoBeam).toBe(false);
       expect(rules.RenderSingleHorizontalStaffline).toBe(false);
     }
   });
 
-  test('only export draws titles and a white page', () => {
-    expect(profileSettings('export', { pageFormat: 'A4_P' }).options).toMatchObject({ drawTitle: true, pageFormat: 'A4_P', pageBackgroundColor: '#ffffff' });
+  test('only pages draw titles; without a paper size they are endless', () => {
+    expect(profileSettings('page', { paper: 'a4' }).options).toMatchObject({ drawTitle: true, pageFormat: 'A4_P' });
+    expect(profileSettings('page').options).toMatchObject({ pageFormat: 'Endless' });
     expect(profileSettings('screen').options).toMatchObject({ drawTitle: false, drawPartNames: true });
     expect(profileSettings('preview').options).toMatchObject({ drawPartNames: false });
   });

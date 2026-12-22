@@ -1,14 +1,18 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { SCORE_ZOOM_MAX, SCORE_ZOOM_MIN, app } from '$lib/state.svelte';
   import { locateNote, midiOf } from '$lib/editor';
   import { staffHasVoice2 } from '$lib/parts';
+  import { trimmedSheet } from '$lib/export';
+  import { pageWidthPx, spacingRules } from '$lib/page-layout';
+  import type { RenderedGroup } from '$lib/musicxml';
   import {
     EMPTY_LAYOUT,
     SupersededDraw,
     buildLayout,
     caretFor,
     createScoreDisplay,
+    drawPage,
     ledgerYs,
     measureAt,
     measureGeo,
@@ -24,10 +28,14 @@
     type ScoreLayout,
   } from '$lib/engraving';
 
+  let frameEl = $state<HTMLDivElement | null>(null);
   let wrapperEl = $state<HTMLDivElement | null>(null);
   let hostEl = $state<HTMLDivElement | null>(null);
   let overlayEl = $state<HTMLDivElement | null>(null);
+  /** Room for the score, in pixels. */
   let width = $state(0);
+  /** Height of the engraved pages before magnifying. */
+  let pagesHeight = $state(0);
   let loading = $state(true);
   let renderError = $state<string | null>(null);
   let layout = $state.raw<ScoreLayout>(EMPTY_LAYOUT);
@@ -35,26 +43,53 @@
   let coarse = $state(false);
 
   let display: ScoreDisplay | null = null;
+  /** What `display` was made for: another view or paper needs another one. */
+  let displayKind = '';
+  /** The element `display` draws into. A replaced one is off the page, so a late draw there shows nothing. */
+  let sheetsEl: HTMLDivElement | null = null;
+  let renderRun = 0;
+  let drawnGroups: RenderedGroup[][][] = [];
+  let drawnStaffIds: string[] = [];
   let pending: number | null = null;
 
   const sheet = $derived(app.currentSheet);
   /** What is on the page: while reading, the score without the parts hidden for now. */
   const drawn = $derived(app.drawnSheet);
+  const paged = $derived(app.scoreView === 'page');
+  const pageLayout = $derived(app.pageLayout);
+  const paperWidth = $derived(pageWidthPx(pageLayout.paper));
   const isNarrow = $derived(width > 0 && width < 640);
-  const zoom = $derived(app.scoreZoom * (isNarrow ? 0.6 : 0.95));
+  /** Paper is engraved once at its own width and only magnified: at 100% it fits the window. */
+  const scale = $derived(paged ? app.scoreZoom * Math.min(1, width / paperWidth) : 1);
+  const flowZoom = $derived(app.scoreZoom * (isNarrow ? 0.6 : 0.95) * pageLayout.size / 100);
+  const measured = $derived(width > 0);
+  const reading = $derived(app.mode === 'view');
   const musicSignature = $derived(JSON.stringify({
     k: sheet.keySignature,
     t: sheet.timeSignature,
     s: drawn.staves,
+    title: sheet.title,
+    shared: sheet.sharedLyrics,
+    page: pageLayout,
   }));
 
   $effect(() => {
     musicSignature;
-    zoom;
-    width;
+    reading;
     app.partNames;
-    if (!hostEl || width <= 0) return;
+    if (!paged) {
+      flowZoom;
+      width;
+    }
+    if (!hostEl || !measured) return;
     scheduleRender();
+  });
+
+  // Magnifying the paper moves everything on it, without engraving again.
+  $effect(() => {
+    scale;
+    width;
+    if (paged) readLayout();
   });
 
   onMount(() => {
@@ -63,7 +98,7 @@
       const next = Math.round(entries[0]?.contentRect.width ?? 0);
       if (Math.abs(next - width) > 4) width = next;
     });
-    if (wrapperEl) observer.observe(wrapperEl);
+    if (frameEl) observer.observe(frameEl);
     return () => {
       observer.disconnect();
       display = null;
@@ -81,23 +116,55 @@
   async function render(): Promise<void> {
     if (!hostEl) return;
     renderError = null;
+    const run = ++renderRun;
     try {
-      display ??= await createScoreDisplay(hostEl, 'screen');
-      const drawnSheet = drawn;
-      const groups = await display.draw(drawnSheet, { includeTempoMarking: false, partNames: app.partNames, zoom });
-      const svg = hostEl.querySelector('svg');
-      svg?.setAttribute('aria-label', `Score: ${drawnSheet.title}`);
-      svg?.setAttribute('role', 'img');
+      const kind = paged ? pageLayout.paper : 'flow';
+      if (!display || kind !== displayKind) {
+        display = null;
+        displayKind = kind;
+        sheetsEl = document.createElement('div');
+        hostEl.replaceChildren(sheetsEl);
+        const created = await createScoreDisplay(sheetsEl, paged ? 'page' : 'screen', paged ? { paper: pageLayout.paper } : {});
+        if (run !== renderRun) return; // changed again meanwhile: the newer render draws
+        display = created;
+      }
+      const current = display;
+      // Empty bars at the end are there to be written in; they are not printed.
+      const drawnSheet = paged && reading ? trimmedSheet(drawn) : drawn;
+      const groups = paged
+        ? await drawPage(current, drawnSheet, pageLayout, { partNames: app.partNames })
+        : await current.draw(drawnSheet, { includeTempoMarking: false, partNames: app.partNames, zoom: flowZoom, rules: spacingRules(pageLayout) });
+      if (run !== renderRun) return;
+      drawnGroups = groups;
+      drawnStaffIds = drawnSheet.staves.map(staff => staff.id);
+      const pages = drawnPages();
+      pages.forEach((svg, index) => {
+        svg.setAttribute('aria-label', pages.length > 1 ? `Score: ${drawnSheet.title}, page ${index + 1}` : `Score: ${drawnSheet.title}`);
+        svg.setAttribute('role', 'img');
+      });
       loading = false;
-      if (!svg || !wrapperEl) return;
-      layout = buildLayout(readDrawnMeasures(display, svg, wrapperEl.getBoundingClientRect()), groups, drawnSheet.staves.map(staff => staff.id));
+      app.pageCount = paged ? pages.length : 0;
+      pagesHeight = hostEl.offsetHeight;
+      await tick();
+      readLayout();
       queueMicrotask(scrollFocusIntoView);
     } catch (error) {
-      if (error instanceof SupersededDraw) return;
+      if (error instanceof SupersededDraw || run !== renderRun) return;
       console.error(error);
       renderError = error instanceof Error ? error.message : 'Could not draw the score';
       loading = false;
     }
+  }
+
+  function drawnPages(): SVGSVGElement[] {
+    return sheetsEl ? Array.from(sheetsEl.querySelectorAll<SVGSVGElement>(':scope > div > svg')) : [];
+  }
+
+  /** Where every bar and note is now, in wrapper pixels. */
+  function readLayout(): void {
+    if (!display || !wrapperEl || !drawnGroups.length) return;
+    const drawnMeasures = readDrawnMeasures(display, drawnPages(), wrapperEl.getBoundingClientRect(), scale);
+    layout = buildLayout(drawnMeasures, drawnGroups, drawnStaffIds);
   }
 
   function point(event: PointerEvent | MouseEvent): { x: number; y: number } {
@@ -118,8 +185,6 @@
     lastStep: number;
     moved: boolean;
   } | null = null;
-
-  const reading = $derived(app.mode === 'view');
 
   function onPointerDown(event: PointerEvent): void {
     if (!wrapperEl || event.button > 0 || pinch) return;
@@ -159,15 +224,49 @@
   function onPinchMove(event: TouchEvent): void {
     if (!pinch || event.touches.length < 2) return;
     event.preventDefault();
-    const target = Math.max(SCORE_ZOOM_MIN, Math.min(SCORE_ZOOM_MAX, pinch.startZoom * (touchDistance(event.touches) / pinch.distance)));
+    const target = Math.max(SCORE_ZOOM_MIN, Math.min(SCORE_ZOOM_MAX[app.scoreView], pinch.startZoom * (touchDistance(event.touches) / pinch.distance)));
     pinch = { ...pinch, scale: target / pinch.startZoom };
   }
 
-  function onPinchEnd(event: TouchEvent): void {
-    if (!pinch || event.touches.length >= 2) return;
-    const target = pinch.startZoom * pinch.scale;
+  async function onPinchEnd(event: TouchEvent): Promise<void> {
+    if (!pinch || event.touches.length >= 2 || !wrapperEl) return;
+    const { startZoom, scale: pinched, originX, originY } = pinch;
+    const before = wrapperEl.getBoundingClientRect();
+    // The point between the fingers, on screen and as a fraction of the pages.
+    const [x, y] = [before.left + originX * pinched, before.top + originY * pinched];
+    const [atX, atY] = [originX / (before.width / pinched), originY / (before.height / pinched)];
     pinch = null;
-    if (Math.abs(target - app.scoreZoom) > 0.02) app.setScoreZoom(target);
+    const target = startZoom * pinched;
+    if (Math.abs(target - app.scoreZoom) <= 0.02) return;
+    app.setScoreZoom(target);
+    if (!paged) return;
+    // Paper: keep that point under the fingers.
+    await tick();
+    const scroller = scrollerOf();
+    if (!wrapperEl || !scroller) return;
+    const after = wrapperEl.getBoundingClientRect();
+    scroller.scrollBy({ left: after.left + atX * after.width - x, top: after.top + atY * after.height - y, behavior: 'instant' });
+  }
+
+  function scrollerOf(): HTMLElement | null {
+    return wrapperEl?.closest<HTMLElement>('[data-score-scroll]') ?? null;
+  }
+
+  /**
+   * Scroll so that a place on the score (wrapper pixels) is in view. `top` is where to scroll
+   * to when it is not. Sideways only on magnified paper, which can be wider than the window.
+   */
+  function bringIntoView(place: { left: number; right: number }, top: number | null): void {
+    const scroller = scrollerOf();
+    if (!scroller || !wrapperEl) return;
+    let left: number | undefined;
+    if (paged && scroller.scrollWidth > scroller.clientWidth) {
+      const offset = wrapperEl.getBoundingClientRect().left - scroller.getBoundingClientRect().left + scroller.scrollLeft;
+      const [from, to] = [offset + place.left, offset + place.right];
+      if (from < scroller.scrollLeft || to > scroller.scrollLeft + scroller.clientWidth) left = Math.max(0, from - scroller.clientWidth * 0.15);
+    }
+    // One call: a second smooth scroll would stop the first.
+    if (top !== null || left !== undefined) scroller.scrollTo({ ...(top !== null ? { top: Math.max(0, top) } : {}), ...(left !== undefined ? { left } : {}), behavior: 'smooth' });
   }
 
   $effect(() => {
@@ -349,20 +448,20 @@
     return { x: Math.min(...rows.map(m => m.left)), top, height: bottom - top };
   });
 
-  const playLine = $derived.by(() => {
-    if (!app.isPlaying || !playing.length) return null;
-    const x = Math.min(...playing.map(note => note.cx));
+  /** The height of the system being played, across all staves. */
+  const playingSystem = $derived.by(() => {
+    if (!playing.length) return null;
     const measureIndex = playing[0].measureIndex;
     const rows = layout.measures.filter(m => m.measureIndex === measureIndex);
     if (!rows.length) return null;
     const top = Math.min(...rows.map(m => m.topLine)) - 8;
     const bottom = Math.max(...rows.map(m => m.topLine + m.spacing * 4)) + 8;
-    return { x, top, height: bottom - top };
+    return { top, bottom };
   });
 
-  // The sounding notes are coloured in the drawing itself.
+  // The sounding notes are coloured in the drawing itself, stem and all.
   $effect(() => {
-    const els = playing.map(note => note.el).filter(el => el !== undefined);
+    const els = playing.flatMap(note => note.els ?? []);
     for (const el of els) el.classList.add('note-sounding');
     return () => {
       for (const el of els) el.classList.remove('note-sounding');
@@ -371,16 +470,15 @@
 
   // Keep the playing system in view.
   $effect(() => {
-    const line = playLine;
-    if (!line || !wrapperEl) return;
-    const scroller = wrapperEl.closest('[data-score-scroll]') as HTMLElement | null;
-    if (!scroller) return;
+    const system = playingSystem;
+    const scroller = scrollerOf();
+    if (!system || !wrapperEl || !scroller) return;
     const wrapperTop = wrapperEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
-    const top = wrapperTop + line.top;
-    const bottom = top + line.height;
-    if (top < scroller.scrollTop + 20 || bottom > scroller.scrollTop + scroller.clientHeight - 20) {
-      scroller.scrollTo({ top: Math.max(0, top - scroller.clientHeight * 0.25), behavior: 'smooth' });
-    }
+    const top = wrapperTop + system.top;
+    const bottom = wrapperTop + system.bottom;
+    const hidden = top < scroller.scrollTop + 20 || bottom > scroller.scrollTop + scroller.clientHeight - 20;
+    const xs = playing.map(note => note.cx);
+    bringIntoView({ left: Math.min(...xs) - 20, right: Math.max(...xs) + 40 }, hidden ? top - scroller.clientHeight * 0.25 : null);
   });
 
   // Keep the selection/cursor visible after keyboard navigation.
@@ -393,17 +491,20 @@
 
   function scrollFocusIntoView(): void {
     if (!wrapperEl || app.isPlaying) return;
-    const scroller = wrapperEl.closest('[data-score-scroll]') as HTMLElement | null;
+    const scroller = scrollerOf();
     if (!scroller) return;
     let top: number | null = null;
     let bottom: number | null = null;
+    let sides = { left: 0, right: 0 };
     const selected = selectedNotes[0];
     if (selected) {
       top = selected.box.top - 30;
       bottom = selected.box.top + selected.box.height + 30;
+      sides = { left: selected.box.left - 20, right: selected.box.left + selected.box.width + 20 };
     } else if (cursor) {
       top = cursor.top - 20;
       bottom = cursor.top + cursor.height + 20;
+      sides = { left: cursor.x - 20, right: cursor.x + 30 };
       if (app.measureSelected) {
         // A selected bar: show it on every staff of its line, as far as that fits.
         const rows = layout.measures.filter(m => m.measureIndex === app.cursorMeasureIndex);
@@ -417,8 +518,10 @@
     const wrapperTop = wrapperEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
     const absTop = wrapperTop + top;
     const absBottom = wrapperTop + bottom;
-    if (absTop < scroller.scrollTop) scroller.scrollTo({ top: absTop, behavior: 'smooth' });
-    else if (absBottom > scroller.scrollTop + scroller.clientHeight) scroller.scrollTo({ top: absBottom - scroller.clientHeight, behavior: 'smooth' });
+    let to: number | null = null;
+    if (absTop < scroller.scrollTop) to = absTop;
+    else if (absBottom > scroller.scrollTop + scroller.clientHeight) to = absBottom - scroller.clientHeight;
+    bringIntoView(sides, to);
   }
 
   function ringStyle(note: NoteGeo): string {
@@ -428,11 +531,16 @@
 
 </script>
 
+<div class="score-frame" bind:this={frameEl}>
 <div
   class="score-wrapper"
   bind:this={wrapperEl}
+  class:paged
   class:input-mode={app.inputMode}
-  style={pinch ? `transform:scale(${pinch.scale});transform-origin:${pinch.originX}px ${pinch.originY}px` : undefined}
+  style:width={paged ? `${paperWidth * scale}px` : undefined}
+  style:height={paged && pagesHeight ? `${pagesHeight * scale}px` : undefined}
+  style:transform={pinch ? `scale(${pinch.scale})` : undefined}
+  style:transform-origin={pinch ? `${pinch.originX}px ${pinch.originY}px` : undefined}
 >
   {#if renderError}
     <div class="score-state error">
@@ -440,7 +548,12 @@
       <span>{renderError}</span>
     </div>
   {/if}
-  <div class="score-host" bind:this={hostEl}></div>
+  <div
+    class="score-host"
+    bind:this={hostEl}
+    style:width={paged ? `${paperWidth}px` : undefined}
+    style:transform={paged ? `scale(${scale})` : undefined}
+  ></div>
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -481,9 +594,6 @@
     {#each selectedNotes as note (note.noteId)}
       <div class="note-ring selected" class:voice2={note.voice === 2} style={ringStyle(note)}></div>
     {/each}
-    {#if playLine}
-      <div class="play-line" style={`left:${playLine.x}px;top:${playLine.top}px;height:${playLine.height}px;`}></div>
-    {/if}
     {#if ghost}
       <svg class="ghost" aria-hidden="true">
         {#each ghost.ledger as ly}
@@ -499,8 +609,13 @@
     <div class="score-state">Drawing score…</div>
   {/if}
 </div>
+</div>
 
 <style>
+  .score-frame {
+    width: 100%;
+  }
+
   .score-wrapper {
     position: relative;
     width: 100%;
@@ -511,6 +626,25 @@
     position: relative;
     width: 100%;
     overflow: hidden;
+  }
+
+  /* Sheets of paper: engraved at their own width, magnified as a whole. */
+  .score-wrapper.paged {
+    margin: 0 auto;
+  }
+
+  .paged .score-host {
+    overflow: visible;
+    transform-origin: 0 0;
+  }
+
+  .paged .score-host > :global(div > div) {
+    background: #fffdf8;
+    box-shadow: 0 0 0 1px color-mix(in oklch, var(--line) 70%, transparent), 0 10px 30px rgb(60 40 10 / 0.09);
+  }
+
+  .paged .score-host > :global(div > div + div) {
+    margin-top: 28px;
   }
 
   .score-host :global(svg) {
@@ -569,9 +703,13 @@
     box-shadow: 0 0 0 1.5px color-mix(in oklch, var(--accent) 55%, transparent);
   }
 
-  .score-wrapper :global(.note-sounding),
-  .score-wrapper :global(.note-sounding *) {
+  /* Heads, flags and dots are filled shapes; stems are stroked lines. */
+  .score-wrapper :global(:is(.note-sounding, .note-sounding *):is([fill]:not([fill='none']))) {
     fill: rgb(217 119 6);
+  }
+
+  .score-wrapper :global(:is(.note-sounding, .note-sounding *):is([stroke]:not([stroke='none']))) {
+    stroke: rgb(217 119 6);
   }
 
   .input-cursor {
@@ -622,15 +760,6 @@
   .note-ring.lyric-part {
     box-shadow: 0 0 0 1.5px color-mix(in oklch, var(--accent) 55%, transparent);
     background: color-mix(in oklch, var(--accent) 10%, transparent);
-  }
-
-  .play-line {
-    position: absolute;
-    width: 2px;
-    margin-left: -1px;
-    border-radius: 2px;
-    background: rgb(217 119 6 / 0.85);
-    pointer-events: none;
   }
 
   .ghost {

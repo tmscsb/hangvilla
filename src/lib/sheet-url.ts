@@ -1,9 +1,11 @@
 import type { Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice, Accidental, NoteName } from './music';
 import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures, pickupBeats, withVerseLyric } from './music';
+import { isDefaultPageLayout, normalizePageLayout, type PageLayout, type PageMeasure } from './page-layout';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
 const VERSION = 11;
 const SHARED_LYRICS_CODES = [undefined, 'between', 'between-and-below'] as const;
+const PAGE_LINK_ORDER: PageMeasure[] = ['margin', 'size', 'text', 'lineGap', 'staffGap'];
 const ACCIDENTAL_CODES: Accidental[] = ['', '#', 'b', 'n'];
 
 // 12 bits per note:
@@ -139,6 +141,9 @@ class ByteWriter {
 
 class ByteReader {
   constructor(private buf: Uint8Array, public p = 0) {}
+  get done(): boolean {
+    return this.p >= this.buf.length;
+  }
   byte(): number {
     if (this.p >= this.buf.length) throw new Error('Truncated share link');
     return this.buf[this.p++];
@@ -161,6 +166,8 @@ class ByteReader {
   }
 }
 
+// After the staves, any version: the page layout when it is not the usual one (older apps ignore it):
+//   paper (0 A4, 1 Letter), then margin, size, text, line gap, staff gap
 // v11 layout (v10 + per staff, after the name: the upper part's own clef (0 none, else code + 1) and the lower part's name)
 // v10 layout (v9 + shared lyrics byte after the pickup: 0 each part, 1 between, 2 between and below)
 // v9 layout (v8 + lyrics of verse 2, 3… after each measure's lyrics: count, then note index, verse, text)
@@ -207,6 +214,10 @@ export function encodeSheet(sheet: Sheet): string {
         w.text(entry.text);
       }
     }
+  }
+  if (sheet.page && !isDefaultPageLayout(sheet.page)) {
+    w.byte(sheet.page.paper === 'letter' ? 1 : 0);
+    for (const key of PAGE_LINK_ORDER) w.varint(sheet.page[key]);
   }
   return toBase64Url(w.result());
 }
@@ -284,7 +295,12 @@ function decodeSheetV6(buf: Uint8Array, version = 6): Sheet {
     }
     staves.push(staff);
   }
-  return { id: genId(), title, timeSignature, keySignature, tempo, ...(pickup ? { pickup } : {}), ...(sharedLyrics ? { sharedLyrics } : {}), staves };
+  let page: PageLayout | undefined;
+  if (version >= 11 && !r.done) {
+    const paper = r.byte() === 1 ? 'letter' : 'a4';
+    page = normalizePageLayout({ paper, ...Object.fromEntries(PAGE_LINK_ORDER.map(key => [key, r.varint()])) });
+  }
+  return { id: genId(), title, timeSignature, keySignature, tempo, ...(page ? { page } : {}), ...(pickup ? { pickup } : {}), ...(sharedLyrics ? { sharedLyrics } : {}), staves };
 }
 
 export function decodeSheet(encoded: string): Sheet | null {

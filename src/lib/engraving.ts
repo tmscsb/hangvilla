@@ -2,8 +2,9 @@
  * Engraving: from a score to drawn music and back.
  *
  * This module owns everything between the score model and the pixels:
- * - the OSMD configuration for each place the score is drawn (screen, tracer
- *   preview, export), so beaming and layout rules match everywhere;
+ * - the OSMD configuration for each place the score is drawn (a sheet of paper, on
+ *   screen and in print; the width of the screen; the tracer preview), so beaming and
+ *   layout rules match everywhere;
  * - drawing a score (MusicXML generation + OSMD render);
  * - turning the drawn SVG into a plain **layout**: measure boxes, note boxes
  *   keyed by note id, and the staff-position ↔ pitch mapping (in the clef that
@@ -16,16 +17,17 @@
  */
 import { buildScoreMusicXml, type MusicXmlOptions, type RenderedGroup } from './musicxml';
 import { midiToNoteInKey, notePitchLabel, noteToMidiInKey, staffStepToNote, type NoteName, type Sheet } from './music';
+import { pageRules, pageZoom, type PageLayout, type PaperSize } from './page-layout';
 import { drawnClef, type Voice } from './parts';
 
 // ─────────────────────────────────────────────── OSMD profiles
 
-export type EngravingProfile = 'screen' | 'preview' | 'export';
+/** `page`: a sheet of paper (on screen, PDF, print). `screen`: music that fills the width. `preview`: one traced staff. */
+export type EngravingProfile = 'page' | 'screen' | 'preview';
 
 export interface ProfileOptions {
-  /** Export only: page format; omitted means one endless page. */
-  pageFormat?: 'A4_P' | 'Letter_P' | 'Endless';
-  drawComposer?: boolean;
+  /** Page only: the paper; omitted means one endless page. */
+  paper?: PaperSize;
 }
 
 const BASE_OPTIONS = {
@@ -43,17 +45,18 @@ export function profileSettings(profile: EngravingProfile, extra: ProfileOptions
   rules: Record<string, number | boolean>;
 } {
   const common = { RenderSingleHorizontalStaffline: false };
-  if (profile === 'export') {
+  if (profile === 'page') {
     return {
       options: {
         ...BASE_OPTIONS,
         drawTitle: true,
-        drawComposer: !!extra.drawComposer,
+        drawComposer: true, // only when the score names one
         drawCredits: true,
         drawPartNames: true,
         drawPartAbbreviations: true,
-        pageFormat: extra.pageFormat ?? 'Endless',
-        pageBackgroundColor: '#ffffff',
+        pageFormat: extra.paper ? (extra.paper === 'letter' ? 'Letter_P' : 'A4_P') : 'Endless',
+        pageBackgroundColor: 'transparent', // the paper is coloured by whoever shows it
+        disableCursor: true,
         newSystemFromXML: false,
       },
       rules: { ...common },
@@ -87,7 +90,7 @@ export function profileSettings(profile: EngravingProfile, extra: ProfileOptions
 /** An OSMD instance configured for a profile. */
 export interface ScoreDisplay {
   /** Draw a score; returns the order in which events were written, for layout reading. */
-  draw(sheet: Sheet, options?: MusicXmlOptions & { zoom?: number }): Promise<RenderedGroup[][][]>;
+  draw(sheet: Sheet, options?: MusicXmlOptions & { zoom?: number; rules?: Record<string, number> }): Promise<RenderedGroup[][][]>;
   /** The underlying OSMD object (for reading graphic positions). */
   readonly osmd: any;
 }
@@ -102,7 +105,7 @@ export async function createScoreDisplay(host: HTMLElement, profile: EngravingPr
     osmd,
     async draw(sheet, drawOptions = {}) {
       const current = ++version;
-      const { zoom, ...xmlOptions } = drawOptions;
+      const { zoom, rules: drawRules, ...xmlOptions } = drawOptions;
       // No voice names: OSMD would print a placeholder ("Instr. P1") for an empty name, so switch the names off.
       const hideNames = xmlOptions.partNames === 'none';
       osmd.setOptions({
@@ -110,6 +113,8 @@ export async function createScoreDisplay(host: HTMLElement, profile: EngravingPr
         drawPartAbbreviations: hideNames ? false : options.drawPartAbbreviations,
       });
       const data = buildScoreMusicXml(sheet, xmlOptions);
+      // Before load: OSMD measures the words while loading.
+      if (drawRules) Object.assign(osmd.EngravingRules, drawRules);
       await osmd.load(data.xml);
       if (current !== version) throw new SupersededDraw();
       // After load: OSMD's load() resets the zoom to 1.
@@ -118,6 +123,14 @@ export async function createScoreDisplay(host: HTMLElement, profile: EngravingPr
       return data.groups;
     },
   };
+}
+
+/**
+ * Engrave a score on paper. The one way pages are made: what is on screen, in the PDF and
+ * on the printer comes from here. `host` must be `pageWidthPx(layout.paper)` wide.
+ */
+export function drawPage(display: ScoreDisplay, sheet: Sheet, layout: PageLayout, options: Pick<MusicXmlOptions, 'title' | 'composer' | 'partNames'> = {}): Promise<RenderedGroup[][][]> {
+  return display.draw(sheet, { ...options, zoom: pageZoom(layout), rules: pageRules(layout) });
 }
 
 /** Thrown by `draw` when a newer draw started before this one finished. */
@@ -161,8 +174,8 @@ export interface NoteGeo {
   cx: number;
   cy: number;
   box: Box;
-  /** The drawn notehead (the whole rest for a rest), when read from a live drawing. */
-  el?: Element;
+  /** What is drawn for the note (heads, stem, flag, dots; a chord's notes share it), when read from a live drawing. */
+  els?: Element[];
 }
 
 export interface ScoreLayout {
@@ -183,7 +196,7 @@ export interface DrawnMeasure {
   /** Width of clef/key/time at the start of the measure. */
   beginWidth: number;
   /** Drawn events in DOM order; `heads` empty for rests. */
-  events: Array<{ box: Box; heads: Box[]; el?: Element; headEls?: Element[] }>;
+  events: Array<{ box: Box; heads: Box[]; els?: Element[] }>;
 }
 
 /**
@@ -217,16 +230,13 @@ export function buildLayout(drawn: DrawnMeasure[], groups: RenderedGroup[][][], 
       const event = raw.events[index];
       const base = { staffIndex: raw.staffIndex, measureIndex: raw.measureIndex, voice: group.voice };
       if (group.isRest) {
-        notes.push({ ...base, noteId: group.noteIds[0], isRest: true, ...centre(event.box), box: event.box, el: event.el });
+        notes.push({ ...base, noteId: group.noteIds[0], isRest: true, ...centre(event.box), box: event.box, els: event.els });
         continue;
       }
-      const heads = event.heads
-        .map((box, i) => ({ box, el: event.headEls?.[i] }))
-        .filter(head => head.box.width > 0)
-        .sort((a, b) => b.box.top - a.box.top);
+      const heads = event.heads.filter(box => box.width > 0).sort((a, b) => b.top - a.top);
       group.noteIds.forEach((noteId, headIndex) => {
-        const head = heads[headIndex] ?? heads[heads.length - 1];
-        if (head) notes.push({ ...base, noteId, isRest: false, ...centre(head.box), box: head.box, el: head.el });
+        const box = heads[headIndex] ?? heads[heads.length - 1];
+        if (box) notes.push({ ...base, noteId, isRest: false, ...centre(box), box, els: event.els });
       });
     }
   }
@@ -245,22 +255,25 @@ function centre(box: Box): { cx: number; cy: number } {
 }
 
 /**
- * Read measure and event positions from a drawn score.
- * `origin` is the top-left of the coordinate space the layout is expressed in.
+ * Read measure and event positions from a drawn score: one SVG per page, in order.
+ * `origin` is the top-left of the coordinate space the layout is expressed in; `scale`
+ * is how much the drawing is magnified on screen.
  */
-export function readDrawnMeasures(display: ScoreDisplay, svg: SVGSVGElement, origin: { left: number; top: number }): DrawnMeasure[] {
+export function readDrawnMeasures(display: ScoreDisplay, pages: SVGSVGElement[], origin: { left: number; top: number }, scale = 1): DrawnMeasure[] {
   const osmd = display.osmd;
-  if (!osmd?.GraphicSheet) return [];
-  const svgRect = svg.getBoundingClientRect();
-  const originX = svgRect.left - origin.left;
-  const originY = svgRect.top - origin.top;
-  const unit = 10 * osmd.zoom;
+  if (!osmd?.GraphicSheet || !pages.length) return [];
+  // OSMD's positions count from the top of the page a measure is on.
+  const pageOrigins = pages.map(svg => {
+    const rect = svg.getBoundingClientRect();
+    return { x: rect.left - origin.left, y: rect.top - origin.top };
+  });
+  const unit = 10 * osmd.zoom * scale;
   const list = osmd.GraphicSheet.MeasureList as any[][];
   const rel = (rect: DOMRect): Box => ({ left: rect.left - origin.left, top: rect.top - origin.top, width: rect.width, height: rect.height });
 
   // DOM measure groups by measure number, in top-to-bottom (staff) order.
   const byNumber = new Map<string, Element[]>();
-  for (const el of Array.from(svg.querySelectorAll('.vf-measure'))) {
+  for (const el of pages.flatMap(svg => Array.from(svg.querySelectorAll('.vf-measure')))) {
     const id = el.getAttribute('id') ?? '';
     const arr = byNumber.get(id) ?? [];
     arr.push(el);
@@ -279,19 +292,25 @@ export function readDrawnMeasures(display: ScoreDisplay, svg: SVGSVGElement, ori
       const pos = gm?.PositionAndShape?.AbsolutePosition;
       const size = gm?.PositionAndShape?.Size;
       if (!pos || !size) continue;
+      const page = pageOrigins[(gm.ParentMusicSystem?.Parent?.PageNumber ?? 1) - 1] ?? pageOrigins[0];
       const el = domMeasures[staffIndex];
       drawn.push({
         staffIndex,
         measureIndex,
-        left: originX + pos.x * unit,
+        left: page.x + pos.x * unit,
         width: size.width * unit,
-        topLine: originY + pos.y * unit,
+        topLine: page.y + pos.y * unit,
         spacing: unit,
         beginWidth: (gm.beginInstructionsWidth ?? 0) * unit,
         events: el
           ? Array.from(el.querySelectorAll('.vf-stavenote')).map(node => {
-              const headEls = Array.from(node.querySelectorAll('.vf-notehead'));
-              return { box: rel(node.getBoundingClientRect()), heads: headEls.map(head => rel(head.getBoundingClientRect())), el: node, headEls };
+              // A beamed note's stem is drawn with the beam, outside the note's own group.
+              const stem = node.id ? el.querySelector(`[id="${node.id}-stem"]`) : null;
+              return {
+                box: rel(node.getBoundingClientRect()),
+                heads: Array.from(node.querySelectorAll('.vf-notehead')).map(head => rel(head.getBoundingClientRect())),
+                els: stem && !node.contains(stem) ? [node, stem] : [node],
+              };
             })
           : [],
       });

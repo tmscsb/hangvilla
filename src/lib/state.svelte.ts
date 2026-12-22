@@ -9,6 +9,7 @@
 import { readChoice, readNumber, writePref } from '$lib/prefs';
 import { clampKey, clampTempo } from '$lib/score';
 import type { PartNameStyle } from '$lib/musicxml';
+import { isDefaultPageLayout, normalizePageLayout, type PageLayout } from '$lib/page-layout';
 import { nextSyllableNote, setPartVerse } from '$lib/lyrics';
 import {
   type Sheet, type Measure, type Clef, type ChoirVoice, type SharedLyrics,
@@ -51,8 +52,12 @@ function sheetHasNotes(sheet: Sheet): boolean {
   return sheet.staves.some(staff => staff.measures.some(measure => measure.notes.some(note => !note.isRest)));
 }
 
+/** The score as sheets of paper (exactly what is printed), or filling the width of the screen. */
+export type ScoreViewStyle = 'page' | 'flow';
+
 export const SCORE_ZOOM_MIN = 0.5;
-export const SCORE_ZOOM_MAX = 2;
+/** Paper can be magnified more: on a phone a whole page width is small. */
+export const SCORE_ZOOM_MAX: Record<ScoreViewStyle, number> = { page: 4, flow: 2 };
 
 export class AppState {
   sheets = $state.raw<Sheet[]>([]);
@@ -98,7 +103,16 @@ export class AppState {
   sidebarOpen = $state(false);
   traceOpen = $state(false);
   scoreSettingsOpen = $state(false);
-  scoreZoom = $state(readNumber('zoom', SCORE_ZOOM_MIN, SCORE_ZOOM_MAX, 1));
+  /** The page layout panel. */
+  pageSettingsOpen = $state(false);
+  scoreView = $state<ScoreViewStyle>(readChoice('scoreView', ['page', 'flow'] as const, 'page'));
+  /** Magnifying the paper (1 = the page fits the window), and the size of the music when it fills the screen. */
+  private zooms = $state.raw<Record<ScoreViewStyle, number>>({
+    page: readNumber('pageZoom', SCORE_ZOOM_MIN, SCORE_ZOOM_MAX.page, 1),
+    flow: readNumber('zoom', SCORE_ZOOM_MIN, SCORE_ZOOM_MAX.flow, 1),
+  });
+  /** How many sheets of paper the score takes (0 when it is not shown as pages). */
+  pageCount = $state(0);
   /** Voice names before the staves, on screen and in print. Phones start with letters. */
   partNames = $state<PartNameStyle>(readChoice('partNames', ['full', 'letters', 'none'] as const,
     typeof window !== 'undefined' && window.innerWidth < 640 ? 'letters' : 'full'));
@@ -145,6 +159,16 @@ export class AppState {
 
   get currentSheet(): Sheet {
     return this.sheets.find(s => s.id === this.currentSheetId) ?? this.sheets[0];
+  }
+
+  /** How the open score sits on paper. */
+  get pageLayout(): PageLayout {
+    return normalizePageLayout(this.currentSheet.page);
+  }
+
+  /** Zoom of the view in use. */
+  get scoreZoom(): number {
+    return this.zooms[this.scoreView];
   }
 
   /** The parts of the open score hidden while reading. */
@@ -536,6 +560,15 @@ export class AppState {
     });
   }
 
+  /** Change how the score sits on paper: on screen, in the PDF and in print alike. Kept with the score. */
+  setPageLayout(patch: Partial<PageLayout>): void {
+    this.edit(sheet => {
+      const { page: _previous, ...rest } = sheet;
+      const page = normalizePageLayout({ ...this.pageLayout, ...patch });
+      return isDefaultPageLayout(page) ? rest : { ...rest, page };
+    });
+  }
+
   splitVoices(staffId: string): void {
     const changed = this.edit(sheet => splitStaffVoices(sheet, staffId)?.sheet ?? null);
     if (changed) this.moveCursor({ selectedNoteId: null, lastInputNoteId: null, voice: 1 });
@@ -686,10 +719,16 @@ export class AppState {
 
   // ───────────────────────────── preferences & playback
 
+  /** Magnify the view. Never changes the printed page (see setPageLayout for that). */
   setScoreZoom(zoom: number): void {
-    const value = Math.max(SCORE_ZOOM_MIN, Math.min(SCORE_ZOOM_MAX, Math.round(zoom * 20) / 20));
-    this.scoreZoom = value;
-    writePref('zoom', value);
+    const value = Math.max(SCORE_ZOOM_MIN, Math.min(SCORE_ZOOM_MAX[this.scoreView], Math.round(zoom * 20) / 20));
+    this.zooms = { ...this.zooms, [this.scoreView]: value };
+    writePref(this.scoreView === 'page' ? 'pageZoom' : 'zoom', value);
+  }
+
+  setScoreView(view: ScoreViewStyle): void {
+    this.scoreView = view;
+    writePref('scoreView', view);
   }
 
   setPartNames(style: PartNameStyle): void {

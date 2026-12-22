@@ -85,9 +85,10 @@ export function scoreFromPageLink(link: string): ImportResult | null {
   return importScore(text);
 }
 
-/** Identity of a score's content for links: equal for the same music, whatever the ids or link version. */
+/** Identity of a score's content for links: equal for the same music, whatever the ids, page layout or link version. */
 export function linkIdentity(sheet: Sheet): string {
-  return encodeSheet(normalizeImported(sheet));
+  const { page: _layout, ...music } = normalizeImported(sheet);
+  return encodeSheet(music);
 }
 
 /** The saved score a link points to, if it is already in the workspace. */
