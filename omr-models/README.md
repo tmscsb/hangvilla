@@ -17,6 +17,6 @@ keeps the models in its own files on the device (`src/lib/omr/models.ts`).
 ## Licence
 
 The models are homr's work and stay under its licence, AGPL-3.0; `src/lib/omr/tromr.ts` and
-`symbols.ts` follow how homr's own code drives them. The app names homr and links to it
-where photos are read. AGPL asks that people who use a program over a network can get its
-source: keep that in mind when deciding whether this repository is public.
+`symbols.ts` follow how homr's own code drives them. Hangvilla is published under the same
+licence (`LICENSE`), its source is public, and the app names homr and links to it where
+photos are read.
