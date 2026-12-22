@@ -25,7 +25,7 @@ import {
   type Cursor, type EntryCommand, type EntryResult, type EntryState, type InsertionPoint, type Palette,
 } from '$lib/entry';
 import { beginGesture, createHistory, endGesture, record, redo, undo, type History } from '$lib/history';
-import { partKey, scoreParts, sheetWithoutParts, unusedRoles, type OthersLevel, type PlaybackFocus, type Voice } from '$lib/parts';
+import { focusTargets, partKey, scoreParts, sheetWithoutParts, unusedRoles, type OthersLevel, type PlaybackFocus, type Voice } from '$lib/parts';
 import { normalizeSheet } from '$lib/score';
 import { normalizeWorkspace, type StoredWorkspace } from '$lib/workspace-storage';
 import type { LibraryStore } from '$lib/library-storage';
@@ -58,6 +58,10 @@ export type ScoreViewStyle = 'page' | 'flow';
 export const SCORE_ZOOM_MIN = 0.5;
 /** Paper can be magnified more: on a phone a whole page width is small. */
 export const SCORE_ZOOM_MAX: Record<ScoreViewStyle, number> = { page: 4, flow: 2 };
+
+/** Practice speed, relative to the score's tempo. */
+export const PRACTICE_SPEED_MIN = 0.4;
+export const PRACTICE_SPEED_MAX = 1.5;
 
 export class AppState {
   sheets = $state.raw<Sheet[]>([]);
@@ -95,9 +99,10 @@ export class AppState {
   /** Verses hidden while reading (1-based), by score id. Not saved either. */
   private hiddenVerses = $state.raw<Record<string, number[]>>({});
   othersLevel = $state<OthersLevel>(readChoice('others', ['mute', 'soft', 'full'] as const, 'soft'));
-  tempoFactor = $state(1);
-  loopPlayback = $state(false);
-  metronome = $state(false);
+  /** Practice speed (1 = the score's own tempo). */
+  tempoFactor = $state(readNumber('practiceSpeed', PRACTICE_SPEED_MIN, PRACTICE_SPEED_MAX, 1));
+  loopPlayback = $state(readChoice('loop', ['on', 'off'] as const, 'off') === 'on');
+  metronome = $state(readChoice('metronome', ['on', 'off'] as const, 'off') === 'on');
 
   // Chrome
   sidebarOpen = $state(false);
@@ -153,6 +158,9 @@ export class AppState {
     this.sheetTimes = loaded.changed;
     // A score with music opens for reading; an empty one is there to be written.
     this.mode = sheetHasNotes(this.currentSheet) ? readChoice('mode', ['view', 'edit'] as const, 'view') : 'edit';
+    // The voice practised last time, if this score has it (otherwise every part would be "the others").
+    const practised = readChoice('practisedPart', ['all', ...CHOIR_VOICES], 'all');
+    this.playbackFocus = focusTargets(this.currentSheet).some(target => target.focus === practised) ? practised : 'all';
   }
 
   // ───────────────────────────── reads
@@ -753,6 +761,24 @@ export class AppState {
 
   setPlaybackFocus(focus: PlaybackFocus): void {
     this.playbackFocus = focus;
+    // A staff without a choir role means nothing in another score: only roles are remembered.
+    writePref('practisedPart', typeof focus === 'object' ? 'all' : focus);
+  }
+
+  setTempoFactor(factor: number): void {
+    if (!Number.isFinite(factor)) return;
+    this.tempoFactor = Math.max(PRACTICE_SPEED_MIN, Math.min(PRACTICE_SPEED_MAX, factor));
+    writePref('practiceSpeed', this.tempoFactor);
+  }
+
+  setLoopPlayback(on: boolean): void {
+    this.loopPlayback = on;
+    writePref('loop', on ? 'on' : 'off');
+  }
+
+  setMetronome(on: boolean): void {
+    this.metronome = on;
+    writePref('metronome', on ? 'on' : 'off');
   }
 
   /** Playback progress, written by the playback scheduler. */

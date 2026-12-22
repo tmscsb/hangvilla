@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app } from '$lib/state.svelte';
+  import { app, PRACTICE_SPEED_MAX, PRACTICE_SPEED_MIN } from '$lib/state.svelte';
   import type { OthersLevel } from '$lib/parts';
   import { startPlayback, stopPlayback } from '$lib/playback';
   import { focusTargets, partKey, scoreParts } from '$lib/parts';
@@ -146,18 +146,18 @@
     <span class="muted-label">{tempoPercent}%</span>
     <input
       type="range"
-      min="0.4"
-      max="1.5"
+      min={PRACTICE_SPEED_MIN}
+      max={PRACTICE_SPEED_MAX}
       step="0.05"
       value={app.tempoFactor}
-      oninput={(event) => { app.tempoFactor = Number((event.currentTarget as HTMLInputElement).value); }}
+      oninput={(event) => { app.setTempoFactor(Number((event.currentTarget as HTMLInputElement).value)); }}
       aria-label="Practice speed"
     />
     {#if !compact}<span class="bpm">{bpm} bpm</span>{/if}
   </label>
 
-  <button class="icon" class:on={app.loopPlayback} onclick={() => { app.loopPlayback = !app.loopPlayback; }} title="Loop" aria-label="Loop" aria-pressed={app.loopPlayback}><Repeat size={16} /></button>
-  <button class="icon" class:on={app.metronome} onclick={() => { app.metronome = !app.metronome; }} title="Metronome click" aria-label="Metronome" aria-pressed={app.metronome}><Timer size={16} /></button>
+  <button class="icon" class:on={app.loopPlayback} onclick={() => { app.setLoopPlayback(!app.loopPlayback); }} title="Loop" aria-label="Loop" aria-pressed={app.loopPlayback}><Repeat size={16} /></button>
+  <button class="icon" class:on={app.metronome} onclick={() => { app.setMetronome(!app.metronome); }} title="Metronome click" aria-label="Metronome" aria-pressed={app.metronome}><Timer size={16} /></button>
 </div>
 
 <style>
