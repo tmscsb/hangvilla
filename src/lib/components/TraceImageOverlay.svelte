@@ -258,7 +258,8 @@
       showMessage(scope === 'row' ? 'Place some notes on this row first' : 'Place some notes first');
       return;
     }
-    const started = await playPreview(score, {
+    await playPreview(score, {
+      onStart: () => { previewPlaying = scope; },
       onFrame: ids => {
         // Only repaint when the set of sounding notes actually changes.
         if (ids.length === soundingMarkIds.size && ids.every(id => soundingMarkIds.has(id))) return;
@@ -266,7 +267,6 @@
       },
       onStop: () => { previewPlaying = null; soundingMarkIds = new Set(); },
     });
-    if (started) previewPlaying = scope;
   }
 
   // The picture's key and time signature are the score's: notes are read and applied with them.

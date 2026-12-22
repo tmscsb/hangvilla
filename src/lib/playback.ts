@@ -1,31 +1,37 @@
 import { app } from '$lib/state.svelte';
-import { audioNow, ensureAudioReady, playClickAt, playMidiAt, stopAllMidi } from '$lib/audio';
+import { audioNow, openPlaybackMixer } from '$lib/audio';
 import { partGain } from '$lib/parts';
 import { type Sheet } from '$lib/music';
+import type { PlaybackMixer } from '$lib/playback-mixer';
 import { buildPlaybackTimeline, createRoundScheduler, type PlaybackTimeline } from '$lib/playback-timeline';
 
 /**
  * Sounds are booked on the audio clock this far ahead. A phone busy repainting
  * (e.g. highlighting notes over a large photo) can stall the main thread for a few
- * hundred ms; with a short window that made notes start late or drop out. Stopping
- * stays instant: everything booked is cancelled by stopAllMidi.
+ * hundred ms, and a page in the background is woken only once a second. Booking far
+ * ahead costs nothing: the mixer takes back what is booked when playback stops.
  */
-const LOOKAHEAD_SEC = 1.0;
+const LOOKAHEAD_SEC = 1.5;
 const TICK_MS = 100;
+/** From pressing Play to the first note, so its start is not cut off. */
+const LEAD_IN_SEC = 0.15;
+/** At the end of the score the last chord rings out instead of being cut. */
+const RING_OUT_SEC = 0.3;
+const CLICKS = 'metronome';
 
-let session: {
-  stop: () => void;
-} | null = null;
+/** The one playback there can be, from the press of Play (also while the piano loads) until it stops. */
+let session: { stop: (fadeSec?: number) => void } | null = null;
 
 /** How one run of the scheduler reports back; the editor and the tracer preview differ only here. */
 interface PlayTarget {
+  /** Read on every tick, like the metronome, so both can be changed while playing. */
   gain: (staffId: string, voice: 1 | 2) => number;
+  metronome: () => boolean;
   loop: boolean;
   /** Speed relative to the score's tempo. */
   tempoFactor: number;
-  /** Read on every tick, so the metronome can be switched while playing. */
-  metronome: () => boolean;
   onError: (message: string) => void;
+  /** Play was pressed. Always followed by exactly one `onStop`. */
   onStart: () => void;
   onFrame: (noteIds: string[], measureIndex: number) => void;
   onStop: () => void;
@@ -61,55 +67,82 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
 
 /**
  * Play a score that is not the editor's (e.g. what has been traced from a picture so far).
- * Every part at full volume; `onFrame` gets the ids of the notes sounding. Resolves false if
- * there was nothing to play or audio was not ready.
+ * Every part at full volume; `onFrame` gets the ids of the notes sounding.
  */
 export async function playPreview(
   sheet: Sheet,
-  handlers: { onFrame: (noteIds: string[]) => void; onStop: () => void },
-): Promise<boolean> {
+  handlers: { onStart: () => void; onFrame: (noteIds: string[]) => void; onStop: () => void },
+): Promise<void> {
   stopPlayback();
   const timeline = buildPlaybackTimeline(sheet);
-  if (!timeline.notes.length) return false;
-  return run(sheet, timeline, {
+  if (!timeline.notes.length) return;
+  await run(sheet, timeline, {
     gain: () => 1,
     loop: false,
     tempoFactor: app.tempoFactor, // the practice speed slows the preview too
     metronome: () => false,
     onError: () => {},
-    onStart: () => {},
+    onStart: handlers.onStart,
     onFrame: noteIds => handlers.onFrame(noteIds),
     onStop: handlers.onStop,
   });
 }
 
-async function run(sheet: Sheet, timeline: PlaybackTimeline, target: PlayTarget): Promise<boolean> {
-  const ready = await ensureAudioReady();
-  if (!ready) {
-    target.onError('Piano sounds are still loading — try again in a moment');
-    return false;
-  }
-
-  const secPerBeat = 60 / (sheet.tempo * target.tempoFactor);
-  const rounds = createRoundScheduler(timeline, sheet.timeSignature, secPerBeat, audioNow() + 0.12, target.loop);
-  let frameKey = '';
+async function run(sheet: Sheet, timeline: PlaybackTimeline, target: PlayTarget): Promise<void> {
   let stopped = false;
+  let mixer: PlaybackMixer | null = null;
+  let interval: ReturnType<typeof setInterval> | undefined;
   let rafId = 0;
 
-  const schedule = () => {
-    if (stopped) return;
+  // Registered before anything is awaited: Stop works while the piano is still loading,
+  // and a second Play replaces this run instead of sounding on top of it.
+  const self = {
+    stop: (fadeSec?: number) => {
+      if (stopped) return;
+      stopped = true;
+      if (session === self) session = null;
+      clearInterval(interval);
+      cancelAnimationFrame(rafId);
+      mixer?.close(fadeSec);
+      target.onStop();
+    },
+  };
+  session = self;
+  target.onStart();
+
+  const output = await openPlaybackMixer();
+  if (stopped) {
+    output?.close();
+    return;
+  }
+  if (!output) {
+    self.stop();
+    target.onError('The piano sounds could not be loaded — check the connection and try again');
+    return;
+  }
+  mixer = output;
+
+  const secPerBeat = 60 / (sheet.tempo * target.tempoFactor);
+  const rounds = createRoundScheduler(timeline, sheet.timeSignature, secPerBeat, audioNow() + LEAD_IN_SEC, target.loop);
+  const parts = new Map(timeline.notes.map(note => [channelOf(note), note]));
+  let frameKey = '';
+
+  const tick = () => {
     const now = audioNow();
-    const due = rounds.book(now + LOOKAHEAD_SEC, target.metronome());
+    for (const [channel, part] of parts) output.setLevel(channel, target.gain(part.staffId, part.voice));
+    output.setLevel(CLICKS, target.metronome() ? 1 : 0);
+    const due = rounds.book(now + LOOKAHEAD_SEC);
     for (const sound of due.sounds) {
-      const gain = target.gain(sound.staffId, sound.voice);
-      if (gain > 0) playMidiAt(sound.midi, sound.duration, Math.max(now, sound.at), sound.velocity * gain);
+      // After a long stall a note may be late: play what is left of it, or nothing.
+      const at = Math.max(now, sound.at);
+      const left = sound.at + sound.duration - at;
+      if (left > 0) output.note(channelOf(sound), sound.midi, at, left, sound.velocity);
     }
-    for (const click of due.clicks) playClickAt(Math.max(now, click.at), click.accent);
-    if (rounds.finished(now)) stopPlayback();
+    for (const click of due.clicks) if (click.at >= now) output.click(CLICKS, click.at, click.accent);
+    if (rounds.finished(now)) self.stop(RING_OUT_SEC);
   };
 
   const animate = () => {
-    if (stopped) return;
     const { round, beat } = rounds.position(audioNow());
     let index = -1;
     while (index + 1 < timeline.frames.length && timeline.frames[index + 1].beat <= beat + 1e-6) index += 1;
@@ -121,29 +154,16 @@ async function run(sheet: Sheet, timeline: PlaybackTimeline, target: PlayTarget)
     rafId = requestAnimationFrame(animate);
   };
 
-  const interval = setInterval(schedule, TICK_MS);
-  schedule();
+  interval = setInterval(tick, TICK_MS);
   rafId = requestAnimationFrame(animate);
-  target.onStart();
-
-  session = {
-    stop: () => {
-      stopped = true;
-      clearInterval(interval);
-      cancelAnimationFrame(rafId);
-      target.onStop();
-    },
-  };
-  return true;
+  tick();
 }
 
-/** Stop whatever is playing: the editor's score or a preview. */
+function channelOf(part: { staffId: string; voice: 1 | 2 }): string {
+  return `${part.staffId}:${part.voice}`;
+}
+
+/** Stop whatever is playing, or about to: the editor's score or a preview. Silent at once. */
 export function stopPlayback(): void {
-  const current = session;
-  session = null;
-  current?.stop();
-  stopAllMidi();
+  session?.stop();
 }
-
-/** Re-export for tests and tools. */
-export type { PlaybackTimeline };

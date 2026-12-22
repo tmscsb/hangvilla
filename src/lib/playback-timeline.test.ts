@@ -57,10 +57,10 @@ describe('round scheduler', () => {
 
   test('a repeat starts exactly where the round ends, even when booked ahead', () => {
     const rounds = createRoundScheduler(timeline(), [2, 4], 0.5, 10, true); // a round is 1 s
-    expect(rounds.book(10.2, false).sounds.map(sound => sound.at)).toEqual([10]);
+    expect(rounds.book(10.2).sounds.map(sound => sound.at)).toEqual([10]);
     // Booking 1 s ahead from 10.4 reaches into round 2: its first note at 11, the second at 11.5.
-    expect(rounds.book(11.4, false).sounds.map(sound => sound.at)).toEqual([10.5, 11]);
-    expect(rounds.book(12.1, false).sounds.map(sound => sound.at)).toEqual([11.5, 12]);
+    expect(rounds.book(11.4).sounds.map(sound => sound.at)).toEqual([10.5, 11]);
+    expect(rounds.book(12.1).sounds.map(sound => sound.at)).toEqual([11.5, 12]);
     expect(rounds.position(11.6).round).toBe(1);
     expect(rounds.position(11.6).beat).toBeCloseTo(1.2);
     expect(rounds.finished(100)).toBe(false);
@@ -68,11 +68,11 @@ describe('round scheduler', () => {
 
   test('without repeat it books one round and then finishes', () => {
     const rounds = createRoundScheduler(timeline(), [2, 4], 0.5, 0, false);
-    expect(rounds.book(5, true)).toEqual({
+    expect(rounds.book(5)).toEqual({
       sounds: [expect.objectContaining({ midi: 60, at: 0 }), expect.objectContaining({ midi: 62, at: 0.5 })],
       clicks: [{ at: 0, accent: true }, { at: 0.5, accent: false }],
     });
-    expect(rounds.book(9, true).sounds).toEqual([]);
+    expect(rounds.book(9).sounds).toEqual([]);
     expect(rounds.finished(0.9)).toBe(false);
     expect(rounds.finished(1)).toBe(true);
   });
@@ -82,7 +82,7 @@ describe('round scheduler', () => {
     if (!parsed.ok) throw new Error(parsed.error);
     const line = buildPlaybackTimeline(pageTextToSheet(parsed.page));
     const rounds = createRoundScheduler(line, [3, 4], 0.5, 0, true); // 7 beats = 3.5 s a round
-    const onsets = rounds.book(7.2, false).sounds.map(sound => sound.at);
+    const onsets = rounds.book(7.2).sounds.map(sound => sound.at);
     expect(onsets).toEqual([0, 0.5, 1, 1.25, 1.5, 2, 3.5, 4, 4.5, 4.75, 5, 5.5, 7]);
   });
 });

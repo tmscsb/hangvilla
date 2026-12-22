@@ -1,4 +1,5 @@
 import * as Tone from 'tone';
+import { createPlaybackMixer, type PianoSample, type PlaybackMixer } from '$lib/playback-mixer';
 
 let sampler: Tone.Sampler | null = null;
 let loadPromise: Promise<void> | null = null;
@@ -31,12 +32,17 @@ function loadBuffers(): Promise<Record<string, Tone.ToneAudioBuffer>> {
 function initSampler(): Promise<void> {
   loadPromise ??= loadBuffers().then(urls => {
     sampler = new Tone.Sampler({ urls }).toDestination();
+  }).catch(error => {
+    // Forget the failed download, so the next try starts a new one.
+    loadPromise = null;
+    buffersPromise = null;
+    throw error;
   });
   return loadPromise;
 }
 
 // Kick off loading immediately so samples are ready before first interaction
-void initSampler().catch(() => { loadPromise = null; buffersPromise = null; });
+void initSampler().catch(() => {});
 
 function midiToNote(midi: number): string {
   const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -49,35 +55,33 @@ export function playMidi(midi: number, duration = 1.0): void {
   sampler.triggerAttackRelease(midiToNote(midi), Math.max(0.03, duration), undefined, 0.76);
 }
 
+/** Wake the audio and wait for the piano; false if its sounds could not be loaded. */
 export async function ensureAudioReady(): Promise<boolean> {
-  await Tone.start();
-  await initSampler();
+  try {
+    await Tone.start();
+    await initSampler();
+  } catch {
+    return false;
+  }
   return !!sampler?.loaded;
 }
 
+/** The audio clock: what is heard right now. */
 export function audioNow(): number {
-  return Tone.now();
+  return Tone.immediate();
 }
 
-export function playMidiAt(midi: number, durationSec: number, timeSec: number, velocity = 0.74): void {
-  if (!sampler?.loaded) return;
-  sampler.triggerAttackRelease(midiToNote(midi), Math.max(0.03, durationSec), timeSec, velocity);
-}
-
-export function stopAllMidi(): void {
-  sampler?.releaseAll();
-}
-
-let click: Tone.Synth | null = null;
-
-/** A short metronome click on the audio clock. */
-export function playClickAt(timeSec: number, accent: boolean): void {
-  click ??= new Tone.Synth({
-    oscillator: { type: 'triangle' },
-    envelope: { attack: 0.001, decay: 0.05, sustain: 0, release: 0.02 },
-    volume: -10,
-  }).toDestination();
-  click.triggerAttackRelease(accent ? 'C6' : 'G5', 0.03, timeSec, accent ? 0.9 : 0.55);
+/** A mixer for one playback run, playing the piano samples; null if they could not be loaded. */
+export async function openPlaybackMixer(): Promise<PlaybackMixer | null> {
+  if (!(await ensureAudioReady())) return null;
+  const buffers = await loadBuffers();
+  const samples = Object.entries(buffers).map(([note, buffer]) => ({ midi: Tone.Frequency(note).toMidi(), buffer: buffer.get()! }));
+  const sampleFor = (midi: number): PianoSample => {
+    const nearest = samples.reduce((best, sample) => (Math.abs(sample.midi - midi) < Math.abs(best.midi - midi) ? sample : best));
+    return { buffer: nearest.buffer, rate: 2 ** ((midi - nearest.midi) / 12) };
+  };
+  const context = Tone.getContext().rawContext as unknown as BaseAudioContext;
+  return createPlaybackMixer(context, node => Tone.connect(node, Tone.getDestination()), sampleFor);
 }
 
 /** A note to sound: MIDI pitch, start and length in seconds, velocity 0–1. */

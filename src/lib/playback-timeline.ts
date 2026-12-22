@@ -220,8 +220,8 @@ export function createRoundScheduler(timeline: PlaybackTimeline, timeSignature: 
   let nextClick = 0;
 
   return {
-    /** Sounds (and clicks, if wanted) due before `horizon` that are not booked yet, with their clock time. */
-    book(horizon: number, withClicks: boolean): { sounds: Array<TimedSound & { at: number }>; clicks: Array<{ at: number; accent: boolean }> } {
+    /** Sounds and metronome clicks due before `horizon` that are not booked yet, with their clock time. */
+    book(horizon: number): { sounds: Array<TimedSound & { at: number }>; clicks: Array<{ at: number; accent: boolean }> } {
       const out = { sounds: [] as Array<TimedSound & { at: number }>, clicks: [] as Array<{ at: number; accent: boolean }> };
       for (;;) {
         const roundStart = roundStarts[roundStarts.length - 1];
@@ -230,7 +230,7 @@ export function createRoundScheduler(timeline: PlaybackTimeline, timeSignature: 
           nextSound += 1;
         }
         while (nextClick < clicks.length && roundStart + clicks[nextClick].time <= horizon) {
-          if (withClicks) out.clicks.push({ at: roundStart + clicks[nextClick].time, accent: clicks[nextClick].accent });
+          out.clicks.push({ at: roundStart + clicks[nextClick].time, accent: clicks[nextClick].accent });
           nextClick += 1;
         }
         const roundEnd = roundStart + roundSec;
