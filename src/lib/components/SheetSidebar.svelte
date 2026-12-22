@@ -1,32 +1,95 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
+  import { pwa } from '$lib/pwa.svelte';
+  import { readChoice, writePref } from '$lib/prefs';
   import { getShareUrl } from '$lib/sheet-url';
-  import type { Sheet } from '$lib/music';
+  import { KEY_SIGNATURES, type Sheet } from '$lib/music';
   import Copy from '@lucide/svelte/icons/copy';
   import Download from '@lucide/svelte/icons/download';
   import Plus from '@lucide/svelte/icons/plus';
   import Share2 from '@lucide/svelte/icons/share-2';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Upload from '@lucide/svelte/icons/upload';
+  import X from '@lucide/svelte/icons/x';
+  import Search from '@lucide/svelte/icons/search';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import PencilLine from '@lucide/svelte/icons/pencil-line';
+  import ScanLine from '@lucide/svelte/icons/scan-line';
+  import MonitorDown from '@lucide/svelte/icons/monitor-down';
+  import ArrowDownAZ from '@lucide/svelte/icons/arrow-down-a-z';
+  import Clock from '@lucide/svelte/icons/clock';
+
+  type Order = 'recent' | 'name';
 
   let newTitle = $state('');
+  let query = $state('');
+  let order = $state<Order>(readChoice('libraryOrder', ['recent', 'name'] as const, 'recent'));
   let editingId = $state<string | null>(null);
   let editTitle = $state('');
+  let actionsId = $state<string | null>(null);
+  let deletingId = $state<string | null>(null);
   let copiedSheetId = $state<string | null>(null);
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  const plain = (text: string) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+
+  const listed = $derived.by(() => {
+    const needle = plain(query.trim());
+    const found = needle ? app.sheets.filter(sheet => plain(sheet.title).includes(needle)) : [...app.sheets];
+    const times = app.sheetTimes;
+    return order === 'name'
+      ? found.sort((a, b) => collator.compare(a.title, b.title))
+      : found.sort((a, b) => (times[b.id] ?? 0) - (times[a.id] ?? 0));
+  });
+
+  function setOrder(next: Order): void {
+    order = next;
+    writePref('libraryOrder', next);
+  }
+
+  function metaOf(sheet: Sheet): string {
+    const key = KEY_SIGNATURES.find(entry => entry.value === sheet.keySignature)?.label.split(' — ')[0] ?? 'C';
+    const bars = sheet.staves[0]?.measures.length ?? 0;
+    return `${sheet.timeSignature[0]}/${sheet.timeSignature[1]} · ${key} · ${bars} bars`;
+  }
+
+  function ago(time: number | undefined): string {
+    if (!time) return '';
+    const minutes = Math.round((Date.now() - time) / 60000);
+    if (minutes < 1) return 'just now';
+    if (minutes < 60) return `${minutes} min ago`;
+    if (minutes < 60 * 24) return `${Math.round(minutes / 60)} h ago`;
+    if (minutes < 60 * 24 * 7) return `${Math.round(minutes / (60 * 24))} d ago`;
+    return new Date(time).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  function open(id: string): void {
+    app.selectSheet(id);
+    actionsId = null;
+    deletingId = null;
+    app.sidebarOpen = false;
+  }
 
   function createSheet() {
     app.addSheet(newTitle.trim() || 'Untitled');
     newTitle = '';
+    app.sidebarOpen = false;
   }
 
   function startEdit(id: string, title: string) {
     editingId = id; editTitle = title;
+    actionsId = null;
   }
 
   function commitEdit() {
     if (editingId && editTitle.trim()) app.renameSheet(editingId, editTitle.trim());
     editingId = null;
+  }
+
+  function toggleActions(id: string): void {
+    actionsId = actionsId === id ? null : id;
+    deletingId = null;
   }
 
   function handleExport(id: string) {
@@ -36,6 +99,7 @@
     const s = app.sheets.find(x => x.id === id);
     a.download = `${s?.title ?? 'sheet'}.json`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
 
   function copyWithFallback(text: string): void {
@@ -50,103 +114,117 @@
     document.body.removeChild(textarea);
   }
 
-  async function handleCopyLink(sheet: Sheet) {
+  async function handleShare(sheet: Sheet) {
     const url = getShareUrl(sheet);
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url);
-      } else {
-        copyWithFallback(url);
+    // A phone's own share sheet (WhatsApp, e-mail…) when there is one.
+    if (typeof navigator.share === 'function' && window.matchMedia?.('(pointer: coarse)').matches) {
+      try {
+        await navigator.share({ title: sheet.title, url });
+        return;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
       }
-      copiedSheetId = sheet.id;
-      if (copiedTimer) clearTimeout(copiedTimer);
-      copiedTimer = setTimeout(() => { copiedSheetId = null; }, 1600);
+    }
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(url);
+      else copyWithFallback(url);
     } catch {
       copyWithFallback(url);
-      copiedSheetId = sheet.id;
-      if (copiedTimer) clearTimeout(copiedTimer);
-      copiedTimer = setTimeout(() => { copiedSheetId = null; }, 1600);
     }
+    copiedSheetId = sheet.id;
+    app.notify('Link copied: anyone with it can open this score');
+    if (copiedTimer) clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => { copiedSheetId = null; }, 1600);
   }
 
-
-
+  function remove(id: string): void {
+    app.deleteSheet(id);
+    deletingId = null;
+    actionsId = null;
+  }
 </script>
 
-<aside class="sheet-sidebar">
+<aside class="sheet-sidebar" aria-label="Your scores">
   <div class="sheet-sidebar__header">
     <div>
-      <h2>SHEETS</h2>
-      <p>{app.sheets.length} {app.sheets.length === 1 ? 'score' : 'scores'}</p>
+      <h2>YOUR SCORES</h2>
+      <p>{app.sheets.length} {app.sheets.length === 1 ? 'score' : 'scores'} · saved on this device</p>
     </div>
+    <button class="sheet-close" onclick={() => { app.sidebarOpen = false; }} aria-label="Close"><X size={18} /></button>
+  </div>
+
+  <div class="sheet-tools">
+    <label class="sheet-search">
+      <Search size={15} />
+      <input type="search" placeholder="Find a score" bind:value={query} aria-label="Find a score" />
+    </label>
+    <button
+      class="sheet-order"
+      onclick={() => setOrder(order === 'recent' ? 'name' : 'recent')}
+      title={order === 'recent' ? 'Newest first. Tap for A–Z' : 'A–Z. Tap for newest first'}
+      aria-label={order === 'recent' ? 'Sorted by newest; sort by name' : 'Sorted by name; sort by newest'}
+    >{#if order === 'recent'}<Clock size={16} />{:else}<ArrowDownAZ size={16} />{/if}</button>
   </div>
 
   <div class="sheet-list">
-    {#each app.sheets as sheet}
-      <div
-        class="sheet-item"
-        class:active={app.currentSheetId === sheet.id}
-      >
+    {#each listed as sheet (sheet.id)}
+      <div class="sheet-item" class:active={app.currentSheetId === sheet.id}>
         {#if editingId === sheet.id}
+          <!-- svelte-ignore a11y_autofocus -->
           <input
             class="sheet-edit"
             bind:value={editTitle}
+            autofocus
+            aria-label="Score title"
             onblur={commitEdit}
             onkeydown={(e) => {
               if (e.key === 'Enter') commitEdit();
               if (e.key === 'Escape') editingId = null;
               e.stopPropagation();
             }}
-            onclick={(e) => e.stopPropagation()}
           />
         {:else}
-          <button
-            class="sheet-main"
-            onclick={() => { app.selectSheet(sheet.id); }}
-            ondblclick={(e) => { e.stopPropagation(); startEdit(sheet.id, sheet.title); }}
-            onkeydown={(e) => {
-              if (e.key === 'F2') {
-                e.stopPropagation();
-                startEdit(sheet.id, sheet.title);
-              }
-            }}
-            aria-label={`Select ${sheet.title}`}
-          >
-            <span
-              class="sheet-title"
-            >{sheet.title}</span>
-            <span class="sheet-meta">
-              {sheet.timeSignature[0]}/{sheet.timeSignature[1]} · {sheet.tempo}bpm · {sheet.staves.length}st
-            </span>
-          </button>
-          <div class="sheet-actions">
+          <div class="sheet-row">
             <button
-              class="sheet-action"
-              title="Duplicate"
-              aria-label="Duplicate sheet"
-              onclick={(e) => { e.stopPropagation(); app.duplicateSheet(sheet.id); }}
-            ><Copy size={13} strokeWidth={1.8} /></button>
+              class="sheet-main"
+              onclick={() => open(sheet.id)}
+              onkeydown={(e) => { if (e.key === 'F2') { e.stopPropagation(); startEdit(sheet.id, sheet.title); } }}
+              aria-current={app.currentSheetId === sheet.id ? 'true' : undefined}
+            >
+              <span class="sheet-title">{sheet.title}</span>
+              <span class="sheet-meta">{[metaOf(sheet), ago(app.sheetTimes[sheet.id])].filter(Boolean).join(' · ')}</span>
+            </button>
             <button
-              class="sheet-action"
-              title={copiedSheetId === sheet.id ? 'Copied link' : 'Copy link'}
-              aria-label={`Copy ${sheet.title} link`}
-              onclick={(e) => { e.stopPropagation(); handleCopyLink(sheet); }}
-            ><Share2 size={13} strokeWidth={1.8} /></button>
-            <button
-              class="sheet-action"
-              title="Export"
-              aria-label="Export sheet"
-              onclick={(e) => { e.stopPropagation(); handleExport(sheet.id); }}
-            ><Download size={13} strokeWidth={1.8} /></button>
-            <button
-              class="sheet-action sheet-action--danger"
-              title="Delete"
-              aria-label="Delete sheet"
-              onclick={(e) => { e.stopPropagation(); app.deleteSheet(sheet.id); }}
-            ><Trash2 size={13} strokeWidth={1.8} /></button>
+              class="sheet-more"
+              class:on={actionsId === sheet.id}
+              onclick={() => toggleActions(sheet.id)}
+              aria-label={`Actions for ${sheet.title}`}
+              aria-expanded={actionsId === sheet.id}
+            ><Ellipsis size={18} /></button>
           </div>
+          {#if actionsId === sheet.id}
+            {#if deletingId === sheet.id}
+              <div class="sheet-confirm">
+                <span>Delete “{sheet.title}” for good?</span>
+                <button class="danger" onclick={() => remove(sheet.id)}>Delete</button>
+                <button onclick={() => { deletingId = null; }}>Keep</button>
+              </div>
+            {:else}
+              <div class="sheet-actions">
+                <button onclick={() => startEdit(sheet.id, sheet.title)}><PencilLine size={15} /> Rename</button>
+                <button onclick={() => { app.duplicateSheet(sheet.id); actionsId = null; app.notify('Copy added to your scores'); }}><Copy size={15} /> Duplicate</button>
+                <button onclick={() => handleShare(sheet)}><Share2 size={15} /> {copiedSheetId === sheet.id ? 'Copied' : 'Share link'}</button>
+                <button onclick={() => handleExport(sheet.id)}><Download size={15} /> Save file</button>
+                {#if app.sheets.length > 1}
+                  <button class="danger" onclick={() => { deletingId = sheet.id; }}><Trash2 size={15} /> Delete</button>
+                {/if}
+              </div>
+            {/if}
+          {/if}
         {/if}
       </div>
+    {:else}
+      <p class="sheet-empty">No score is called “{query}”.</p>
     {/each}
   </div>
 
@@ -154,24 +232,25 @@
     <div class="new-sheet">
       <input
         class="sheet-input"
-        placeholder="New sheet"
+        placeholder="Title of a new score"
+        aria-label="Title of a new score"
         bind:value={newTitle}
         onkeydown={(e) => e.key === 'Enter' && createSheet()}
       />
-      <button
-        class="btn btn-icon sheet-create"
-        onclick={createSheet}
-        title="Create sheet"
-        aria-label="Create sheet"
-      ><Plus size={15} strokeWidth={2} /></button>
+      <button class="btn sheet-create" onclick={createSheet}><Plus size={15} strokeWidth={2} /> New</button>
     </div>
 
     <div class="import-actions">
-      <button
-        class="btn btn-small btn-ghost sheet-import-toggle"
-        onclick={() => { app.importOpen = true; }}
-      ><Upload size={13} strokeWidth={1.8} />Import</button>
+      <button class="btn btn-small btn-ghost" onclick={() => app.openReader()}><ScanLine size={14} strokeWidth={1.8} />From a photo</button>
+      <button class="btn btn-small btn-ghost" onclick={() => { app.importOpen = true; }}><Upload size={14} strokeWidth={1.8} />From a file</button>
     </div>
+
+    {#if pwa.canInstall}
+      <button class="sheet-install" onclick={() => pwa.install()}><MonitorDown size={15} /> Install Hangvilla as an app</button>
+    {/if}
+    {#if !pwa.online}
+      <p class="sheet-offline">No connection: everything here still works.</p>
+    {/if}
   </div>
 </aside>
 
@@ -201,7 +280,7 @@
     align-items: center;
     justify-content: space-between;
     min-height: 52px;
-    padding: 10px 14px;
+    padding: calc(8px + env(safe-area-inset-top)) 8px 8px 14px;
     border-bottom: 1px solid var(--line);
   }
 
@@ -230,12 +309,155 @@
     scrollbar-width: thin;
   }
 
+  .sheet-close {
+    display: grid;
+    width: 38px;
+    height: 38px;
+    place-items: center;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .sheet-close:hover { background: var(--surface-2); }
+
+  .sheet-tools {
+    display: flex;
+    flex-shrink: 0;
+    gap: 6px;
+    padding: 8px 8px 0;
+  }
+
+  .sheet-search {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: center;
+    gap: 7px;
+    height: 38px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--surface);
+    color: var(--ink-3);
+  }
+
+  .sheet-search:focus-within {
+    border-color: color-mix(in oklch, var(--accent) 70%, var(--line));
+  }
+
+  .sheet-search input {
+    min-width: 0;
+    flex: 1;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--ink);
+    /* 16px: a phone does not zoom the page in when the field is tapped */
+    font: 500 16px Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .sheet-order,
+  .sheet-more {
+    display: grid;
+    flex: none;
+    width: 38px;
+    height: 38px;
+    place-items: center;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--surface);
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .sheet-more {
+    border-color: transparent;
+    background: transparent;
+    color: var(--ink-3);
+  }
+
+  .sheet-more:hover,
+  .sheet-more.on {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+
+  .sheet-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .sheet-actions,
+  .sheet-confirm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 4px 2px;
+  }
+
+  .sheet-actions button,
+  .sheet-confirm button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--ink);
+    font: 500 13px Inter, ui-sans-serif, system-ui, sans-serif;
+    cursor: pointer;
+  }
+
+  .sheet-actions button.danger,
+  .sheet-confirm button.danger {
+    border-color: color-mix(in oklch, #dc2626 40%, var(--line));
+    color: #b91c1c;
+  }
+
+  .sheet-confirm span {
+    flex: 1 1 100%;
+    color: var(--ink);
+    font: 500 13px Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .sheet-empty {
+    margin: 18px 10px;
+    color: var(--ink-3);
+    font: 500 13px Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .sheet-install {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 38px;
+    margin-top: 8px;
+    border: 1px solid color-mix(in oklch, var(--accent) 50%, var(--line));
+    border-radius: 9px;
+    background: color-mix(in oklch, var(--accent) 7%, var(--surface));
+    color: var(--ink);
+    font: 600 13px Inter, ui-sans-serif, system-ui, sans-serif;
+    cursor: pointer;
+  }
+
+  .sheet-offline {
+    margin: 8px 2px 0;
+    color: var(--ink-3);
+    font: 500 12px Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+
   .sheet-item {
     position: relative;
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 10px 10px 9px;
+    padding: 6px 6px 6px 10px;
     border: 1px solid transparent;
     border-radius: 8px;
     transition: background 120ms, border-color 120ms, box-shadow 120ms;
@@ -270,10 +492,12 @@
   .sheet-main {
     display: flex;
     min-width: 0;
+    min-height: 40px;
     flex: 1;
     flex-direction: column;
     align-items: stretch;
-    padding: 0;
+    justify-content: center;
+    padding: 2px 0;
     border: 0;
     background: transparent;
     cursor: pointer;
@@ -286,7 +510,7 @@
     overflow: hidden;
     color: var(--ink);
     font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 650;
     line-height: 1.25;
     text-overflow: ellipsis;
@@ -302,46 +526,8 @@
     letter-spacing: 0.03em;
   }
 
-  .sheet-actions {
-    display: flex;
-    flex-shrink: 0;
-    gap: 2px;
-    margin-top: -2px;
-    opacity: 0;
-    transition: opacity 120ms;
-  }
-
-  .sheet-item:hover .sheet-actions,
-  .sheet-item:focus-within .sheet-actions,
-  .sheet-item.active .sheet-actions {
-    opacity: 1;
-  }
-
-  .sheet-action {
-    display: grid;
-    width: 24px;
-    height: 24px;
-    place-items: center;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink-3);
-    cursor: pointer;
-    transition: background 120ms, border-color 120ms, color 120ms;
-  }
-
-  .sheet-action:hover {
-    border-color: var(--line);
-    background: var(--surface);
-    color: var(--ink);
-  }
-
-  .sheet-action--danger:hover {
-    color: var(--accent);
-  }
-
   .sheet-sidebar__footer {
-    padding: 10px 12px 12px;
+    padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
     border-top: 1px solid var(--line);
   }
 
@@ -371,13 +557,15 @@
   .sheet-input {
     min-width: 0;
     flex: 1;
-    height: 32px;
+    height: 38px;
     padding: 0 10px;
+    font-size: 16px;
   }
 
   .sheet-edit {
-    height: 30px;
+    height: 38px;
     padding: 0 9px;
+    font-size: 16px;
   }
 
   .sheet-input:focus,
@@ -387,13 +575,18 @@
   }
 
   .sheet-create {
+    flex: none;
+    gap: 4px;
+    height: 38px;
+    padding: 0 12px;
     border-color: color-mix(in oklch, var(--accent) 76%, black);
     background: var(--accent);
     color: var(--key-white);
   }
 
-  .sheet-import-toggle {
+  .import-actions :global(button) {
     flex: 1;
+    height: 36px;
   }
 
   @media (max-width: 699px) {

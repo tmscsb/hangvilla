@@ -16,6 +16,8 @@ export const PREF_KEYS = {
   traceView: 'hangvilla-trace-view',
   traceDarkness: 'hangvilla-trace-darkness',
   detectLayout: 'hangvilla-detect-layout',
+  mode: 'hangvilla-mode',
+  libraryOrder: 'hangvilla-library-order',
 } as const;
 
 export type PrefName = keyof typeof PREF_KEYS;

@@ -26,7 +26,8 @@ import {
 import { beginGesture, createHistory, endGesture, record, redo, undo, type History } from '$lib/history';
 import { scoreParts, unusedRoles, type OthersLevel, type PlaybackFocus, type Voice } from '$lib/parts';
 import { normalizeSheet } from '$lib/score';
-import { loadWorkspace, saveWorkspace, type StoredWorkspace, type WorkspaceStorage } from '$lib/workspace-storage';
+import { normalizeWorkspace, type StoredWorkspace } from '$lib/workspace-storage';
+import type { LibraryStore } from '$lib/library-storage';
 import { deleteTraceProject } from '$lib/trace-storage';
 
 export type { PlaybackFocus, OthersLevel };
@@ -43,6 +44,12 @@ export interface Notice {
   tone: 'info' | 'warn';
 }
 
+export type AppMode = 'view' | 'edit';
+
+function sheetHasNotes(sheet: Sheet): boolean {
+  return sheet.staves.some(staff => staff.measures.some(measure => measure.notes.some(note => !note.isRest)));
+}
+
 export const SCORE_ZOOM_MIN = 0.5;
 export const SCORE_ZOOM_MAX = 2;
 
@@ -52,6 +59,10 @@ export class AppState {
   storageStatus = $state<'saved' | 'saving' | 'error'>('saved');
   storageError = $state<string>('');
   lastSavedAt = $state<number | null>(null);
+  /** When each score was last changed (ms), by score id: the library lists the newest first. */
+  sheetTimes = $state.raw<Record<string, number>>({});
+  /** Looking at a score (and listening), or changing it. */
+  mode = $state<AppMode>('view');
 
   /** Input cursor and selection (see entry.ts). */
   cursor = $state.raw<Cursor>({ staffId: null, measureIndex: 0, voice: 1, selectedNoteId: null, lastInputNoteId: null, measureSelected: false });
@@ -99,14 +110,30 @@ export class AppState {
   private history = $state.raw<History<Snapshot>>(createHistory(150));
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
-  private storage: WorkspaceStorage | undefined;
+  private library: LibraryStore | undefined;
+  private saveRun = 0;
+  private askedToPersist = false;
 
-  constructor(workspace: StoredWorkspace, storage?: WorkspaceStorage) {
-    this.storage = storage;
+  constructor(workspace: StoredWorkspace) {
+    this.show(workspace);
+  }
+
+  private show(workspace: StoredWorkspace): void {
     this.sheets = workspace.sheets;
     this.currentSheetId = workspace.currentSheetId;
     this.lastSavedAt = workspace.updatedAt;
     this.cursor = initialCursor(this.currentSheet);
+    this.history = createHistory(150);
+  }
+
+  /** Open this device's library (once, before the app is shown) and save into it from now on. */
+  async open(library: LibraryStore): Promise<void> {
+    const loaded = await library.load();
+    this.library = library;
+    this.show(loaded);
+    this.sheetTimes = loaded.changed;
+    // A score with music opens for reading; an empty one is there to be written.
+    this.mode = sheetHasNotes(this.currentSheet) ? readChoice('mode', ['view', 'edit'] as const, 'view') : 'edit';
   }
 
   // ───────────────────────────── reads
@@ -166,6 +193,19 @@ export class AppState {
     if (!on) this.hoveredMidi = null;
   }
 
+  /** Switch between looking at the score and changing it. */
+  setMode(mode: AppMode): void {
+    if (this.mode === mode) return;
+    this.mode = mode;
+    writePref('mode', mode);
+    if (mode === 'view') {
+      this.inputMode = false;
+      this.lyricEditing = false;
+      this.hoveredMidi = null;
+      this.cursor = normalizeCursor(this.currentSheet, { ...this.cursor, selectedNoteId: null, lastInputNoteId: null, measureSelected: false });
+    }
+  }
+
   // ───────────────────────────── notices
 
   notify(text: string, tone: Notice['tone'] = 'info'): void {
@@ -176,21 +216,50 @@ export class AppState {
 
   // ───────────────────────────── persistence & history
 
-  /** Write the workspace now (also flushes a pending debounced save). */
+  /**
+   * Save now (also flushes a pending debounced save): the journal at once, so nothing is
+   * lost when the page closes this instant, then the score files.
+   */
   saveNow(): boolean {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
+    const library = this.library;
+    if (!library) return true;
+    let journalError = '';
     try {
-      const saved = saveWorkspace(this.sheets, this.currentSheetId, this.storage);
-      this.lastSavedAt = saved.updatedAt;
-      this.storageError = '';
-      this.storageStatus = 'saved';
-      return true;
+      library.journal(this.sheets, this.currentSheetId);
     } catch (error) {
-      this.storageError = error instanceof Error ? error.message : 'Browser storage is unavailable';
-      this.storageStatus = 'error';
-      return false;
+      journalError = error instanceof Error ? error.message : 'Browser storage is unavailable';
     }
+    const done = (error: string) => {
+      this.storageError = error;
+      this.storageStatus = error ? 'error' : 'saved';
+      if (!error) this.lastSavedAt = Date.now();
+    };
+    if (library.kind === 'browser') {
+      done(journalError);
+      return !journalError;
+    }
+    const run = ++this.saveRun;
+    library.save(this.sheets, this.currentSheetId, this.sheetTimes).then(
+      () => { if (run === this.saveRun) done(''); },
+      // The journal still holds the changes when only the files could not be written.
+      error => { if (run === this.saveRun) done(journalError && (error instanceof Error ? error.message : 'Could not save on this device')); },
+    );
+    this.keepStorage();
+    return true;
+  }
+
+  /** Ask the browser (once) not to clear the scores when the device runs low on space. */
+  private keepStorage(): void {
+    if (this.askedToPersist || typeof navigator === 'undefined') return;
+    this.askedToPersist = true;
+    void navigator.storage?.persist?.().catch(() => false);
+  }
+
+  private touch(...ids: string[]): void {
+    const now = Date.now();
+    this.sheetTimes = { ...this.sheetTimes, ...Object.fromEntries(ids.map(id => [id, now])) };
   }
 
   private scheduleSave(): void {
@@ -208,7 +277,9 @@ export class AppState {
     if (next.length === this.sheets.length && next.every((sheet, index) => sheet === this.sheets[index])) return false;
     if (JSON.stringify(next) === JSON.stringify(this.sheets)) return false;
     this.history = record(this.history, this.snapshot());
+    const before = new Map(this.sheets.map(sheet => [sheet.id, sheet]));
     this.sheets = next;
+    this.touch(...next.filter(sheet => before.get(sheet.id) !== sheet).map(sheet => sheet.id));
     this.scheduleSave();
     return true;
   }
@@ -218,6 +289,7 @@ export class AppState {
     if (next === current || JSON.stringify(next) === JSON.stringify(current)) return false;
     this.history = record(this.history, this.snapshot());
     this.sheets = this.sheets.map(sheet => sheet.id === current.id ? next : sheet);
+    this.touch(current.id);
     this.scheduleSave();
     return true;
   }
@@ -256,6 +328,8 @@ export class AppState {
 
   private restore(history: History<Snapshot>, snapshot: Snapshot): void {
     this.history = history;
+    const before = new Map(this.sheets.map(sheet => [sheet.id, sheet]));
+    this.touch(...snapshot.sheets.filter(sheet => before.get(sheet.id) !== sheet).map(sheet => sheet.id));
     this.sheets = snapshot.sheets;
     this.currentSheetId = snapshot.currentSheetId;
     this.cursor = normalizeCursor(this.currentSheet, snapshot.cursor);
@@ -269,6 +343,7 @@ export class AppState {
     this.currentSheetId = id;
     this.cursor = initialCursor(this.currentSheet);
     this.lyricEditing = false;
+    if (!sheetHasNotes(this.currentSheet)) this.mode = 'edit';
     this.scheduleSave();
   }
 
@@ -276,6 +351,7 @@ export class AppState {
     const sheet = createNewSheet(title || 'Untitled');
     this.setSheets([...this.sheets, sheet]);
     this.selectSheet(sheet.id);
+    this.setMode('edit');
   }
 
   duplicateSheet(id: string): void {
@@ -586,9 +662,29 @@ export class AppState {
     this.playingMeasureIndex = state.playing ? state.measureIndex ?? this.playingMeasureIndex : null;
   }
 
+  // ───────────────────────────── reading a score from pictures
+
+  /** The "read from a photo" dialog, and pictures handed to it (shared from another app). */
+  readerOpen = $state(false);
+  readerFiles = $state.raw<File[]>([]);
+
+  openReader(files: File[] = []): void {
+    this.readerFiles = files;
+    this.readerOpen = true;
+    this.sidebarOpen = false;
+  }
+
+  closeReader(): void {
+    this.readerOpen = false;
+    this.readerFiles = [];
+  }
+
   // ───────────────────────────── reference tracing
 
-  openTrace(): void { this.traceOpen = true; }
+  openTrace(): void {
+    this.setMode('edit');
+    this.traceOpen = true;
+  }
   closeTraceImage(): void { this.traceOpen = false; }
 
   /** Replace whole parts (e.g. from the picture tracer). Returns how many staves changed. */
@@ -608,4 +704,4 @@ export class AppState {
   }
 }
 
-export const app = new AppState(loadWorkspace());
+export const app = new AppState(normalizeWorkspace(null));

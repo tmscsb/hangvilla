@@ -4,6 +4,7 @@ package-lock.json
 .env
 .env.*
 *.png
+!public/icons/*.png
 /test-results/
 /playwright-report/
 /blob-report/

@@ -31,8 +31,15 @@
   import X from '@lucide/svelte/icons/x';
   import ZoomIn from '@lucide/svelte/icons/zoom-in';
   import ZoomOut from '@lucide/svelte/icons/zoom-out';
+  import Eye from '@lucide/svelte/icons/eye';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import ScanLine from '@lucide/svelte/icons/scan-line';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { stopPlayback } from '$lib/playback';
   import { untrack } from 'svelte';
+  import { importScore } from '$lib/interchange';
+  import { onFilesOpened, pwa, takeSharedFiles } from '$lib/pwa.svelte';
+  import ReadPageModal from '$lib/components/ReadPageModal.svelte';
 
   const urlSheet = typeof window !== 'undefined' ? sheetFromLink(window.location.href) : null;
 
@@ -42,6 +49,7 @@
 
   let viewportW = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
   const phone = $derived(viewportW < 700);
+  const editing = $derived(app.mode === 'edit');
 
   let exportOpen = $state(false);
   let helpOpen = $state(false);
@@ -84,6 +92,7 @@
       return;
     }
     if (app.importOpen) return; // the dialog handles its own keys
+    if (app.readerOpen) return;
     if (helpOpen || exportOpen || app.scoreSettingsOpen || app.sidebarOpen) {
       if (event.key === 'Escape') { closeOverlays(); event.preventDefault(); }
       return;
@@ -96,7 +105,45 @@
     app.openTrace();
   }
 
+  /** Files given to Hangvilla by the system: scores are imported, pictures go to the reader. */
+  async function receiveFiles(files: File[]): Promise<void> {
+    const pictures = files.filter(file => file.type.startsWith('image/') || file.type === 'application/pdf' || /\.(pdf|png|jpe?g|webp|heic)$/i.test(file.name));
+    for (const file of files.filter(file => !pictures.includes(file))) {
+      const result = importScore(await file.text().catch(() => ''));
+      if (result.ok) app.addImportedSheet(result.sheet);
+      else app.notify(`${file.name}: ${result.error}`, 'warn');
+    }
+    if (pictures.length) app.openReader(pictures);
+  }
+
+  // Reading a score: keep the screen on (a phone on a music stand must not go dark).
+  $effect(() => {
+    if (editing || typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
+    let lock: WakeLockSentinel | null = null;
+    let gone = false;
+    const hold = async () => {
+      if (gone || document.visibilityState !== 'visible') return;
+      try {
+        lock = await navigator.wakeLock.request('screen');
+        if (gone) void lock.release().catch(() => {});
+      } catch { /* low battery or not allowed: the screen simply dims as usual */ }
+    };
+    void hold();
+    document.addEventListener('visibilitychange', hold);
+    return () => {
+      gone = true;
+      document.removeEventListener('visibilitychange', hold);
+      void lock?.release().catch(() => {});
+    };
+  });
+
   onMount(() => {
+    pwa.start();
+    onFilesOpened(files => { void receiveFiles(files); });
+    if (new URLSearchParams(window.location.search).has('shared')) {
+      history.replaceState(null, '', window.location.pathname);
+      void takeSharedFiles().then(files => { if (files.length) void receiveFiles(files); });
+    }
     const onResize = () => { viewportW = window.innerWidth; };
     window.addEventListener('resize', onResize);
     const onHide = () => { app.saveNow(); };
@@ -120,25 +167,36 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<div class="app" class:phone>
+<div class="app" class:phone class:reading={!editing}>
   <header class="topbar">
     <button class="hbtn" onclick={() => { app.sidebarOpen = true; }} aria-label="Your scores" title="Your scores"><Menu size={18} /></button>
     {#if !phone}
       <div class="brand" aria-hidden="true"><Music size={14} strokeWidth={2.2} /></div>
     {/if}
-    <button class="title" onclick={() => { app.scoreSettingsOpen = true; }} title="Score settings">
+    <button class="title" onclick={() => { if (editing) app.scoreSettingsOpen = true; else app.sidebarOpen = true; }} title={editing ? 'Score settings' : 'Your scores'}>
       <span>{sheet.title}</span>
     </button>
-    <span
-      class="save-dot"
-      class:error={app.storageStatus === 'error'}
-      title={app.storageStatus === 'error' ? `Not saved: ${app.storageError}` : 'Saved on this device'}
-      aria-label={app.storageStatus === 'error' ? 'Not saved' : 'Saved'}
-    ></span>
+    {#if editing || app.storageStatus === 'error'}
+      <span
+        class="save-dot"
+        class:busy={app.storageStatus === 'saving'}
+        class:error={app.storageStatus === 'error'}
+        title={app.storageStatus === 'error' ? `Not saved: ${app.storageError}` : app.storageStatus === 'saving' ? 'Saving…' : 'Every change is saved on this device'}
+        role="status"
+        aria-label={app.storageStatus === 'error' ? 'Not saved' : app.storageStatus === 'saving' ? 'Saving' : 'Saved'}
+      ></span>
+    {/if}
     <div class="spacer"></div>
 
-    <button class="hbtn" onclick={() => app.undo()} disabled={!app.canUndo} aria-label="Undo" title="Undo (Ctrl+Z)"><Undo2 size={18} /></button>
-    <button class="hbtn" onclick={() => app.redo()} disabled={!app.canRedo} aria-label="Redo" title="Redo (Ctrl+Y)"><Redo2 size={18} /></button>
+    {#if editing}
+      <button class="hbtn" onclick={() => app.undo()} disabled={!app.canUndo} aria-label="Undo" title="Undo (Ctrl+Z)"><Undo2 size={18} /></button>
+      <button class="hbtn" onclick={() => app.redo()} disabled={!app.canRedo} aria-label="Redo" title="Redo (Ctrl+Y)"><Redo2 size={18} /></button>
+    {/if}
+
+    <div class="mode-switch" role="group" aria-label="Read or edit">
+      <button class:on={!editing} aria-pressed={!editing} onclick={() => app.setMode('view')} title="Read and listen: nothing can be changed by accident"><Eye size={16} /><span>Read</span></button>
+      <button class:on={editing} aria-pressed={editing} onclick={() => app.setMode('edit')} title="Edit the score (E)"><Pencil size={15} /><span>Edit</span></button>
+    </div>
 
     {#if phone}
       <div class="more">
@@ -146,10 +204,13 @@
         {#if moreOpen}
           <button class="scrim" aria-label="Close menu" onclick={() => { moreOpen = false; }}></button>
           <div class="more-menu" role="menu">
-            <button role="menuitem" onclick={openTrace}><Camera size={16} /> Type in from a picture</button>
-            <button role="menuitem" onclick={() => { moreOpen = false; app.scoreSettingsOpen = true; }}><SlidersHorizontal size={16} /> Score settings & staves</button>
+            {#if editing}
+              <button role="menuitem" onclick={openTrace}><Camera size={16} /> Type in from a picture</button>
+              <button role="menuitem" onclick={() => { moreOpen = false; app.scoreSettingsOpen = true; }}><SlidersHorizontal size={16} /> Score settings & staves</button>
+              <button role="menuitem" onclick={() => { moreOpen = false; app.appendMeasure(); }}><Plus size={16} /> Add measure</button>
+            {/if}
+            <button role="menuitem" onclick={() => { moreOpen = false; app.openReader(); }}><ScanLine size={16} /> New score from a photo</button>
             <button role="menuitem" onclick={() => { moreOpen = false; exportOpen = true; }}><Download size={16} /> Export / print</button>
-            <button role="menuitem" onclick={() => { moreOpen = false; app.appendMeasure(); }}><Plus size={16} /> Add measure</button>
             <div class="more-menu-zoom">
               <span>Size</span>
               <button onclick={() => app.setScoreZoom(app.scoreZoom - 0.1)} aria-label="Smaller"><ZoomOut size={16} /></button>
@@ -161,8 +222,10 @@
       </div>
     {:else}
       <div class="hsep"></div>
-      <button class="hbtn wide" onclick={openTrace} title="Type in notes over a photo or PDF"><Camera size={17} /> From picture</button>
-      <button class="hbtn" onclick={() => { app.scoreSettingsOpen = true; }} aria-label="Score settings" title="Score settings & staves"><SlidersHorizontal size={17} /></button>
+      {#if editing}
+        <button class="hbtn wide" onclick={openTrace} title="Type in notes over a photo or PDF"><Camera size={17} /> From picture</button>
+        <button class="hbtn" onclick={() => { app.scoreSettingsOpen = true; }} aria-label="Score settings" title="Score settings & staves"><SlidersHorizontal size={17} /></button>
+      {/if}
       <button class="hbtn" onclick={() => { exportOpen = true; }} aria-label="Export" title="Export / print"><Download size={17} /></button>
       <button class="hbtn" onclick={() => { helpOpen = true; }} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><Keyboard size={17} /></button>
     {/if}
@@ -180,7 +243,11 @@
       </div>
       <ScoreView />
       <div class="paper-foot">
-        <button class="btn btn-small btn-ghost" onclick={() => app.appendMeasure()}><Plus size={14} /> Measure</button>
+        {#if editing}
+          <button class="btn btn-small btn-ghost" onclick={() => app.appendMeasure()}><Plus size={14} /> Measure</button>
+        {:else}
+          <span class="read-hint">Tap a bar to listen from there</span>
+        {/if}
         {#if !phone}
           <div class="zoom">
             <button class="btn btn-small btn-ghost btn-icon" onclick={() => app.setScoreZoom(app.scoreZoom - 0.1)} aria-label="Smaller score"><ZoomOut size={15} /></button>
@@ -192,6 +259,7 @@
     </div>
   </main>
 
+  {#if editing}
   <footer class="editor-dock">
     {#if !app.lyricEditing}
       <button class="keys-toggle" onclick={() => app.setPianoVisible(!app.pianoVisible)} aria-pressed={app.pianoVisible} title={app.pianoVisible ? 'Hide the note keys' : 'Show the note keys'}>
@@ -205,7 +273,15 @@
       <EntryPanel {phone} />
     {/if}
   </footer>
+  {/if}
 </div>
+
+{#if pwa.updateReady}
+  <div class="update-bar" role="status">
+    <span>A new version of Hangvilla is ready.</span>
+    <button onclick={() => pwa.applyUpdate()}><RefreshCw size={14} /> Update</button>
+  </div>
+{/if}
 
 {#if app.sidebarOpen}
   <button class="side-drawer-scrim" aria-label="Close scores" onclick={() => { app.sidebarOpen = false; }}></button>
@@ -216,7 +292,7 @@
 
 {#if app.notice}
   {#key app.notice.id}
-    <div class="notice" class:warn={app.notice.tone === 'warn'} role="status">{app.notice.text}</div>
+    <div class="notice" class:warn={app.notice.tone === 'warn'} class:low={!editing} role="status">{app.notice.text}</div>
   {/key}
 {/if}
 
@@ -259,6 +335,7 @@
 </dialog>
 
 <TraceImageOverlay />
+<ReadPageModal />
 
 <style>
   .app {
@@ -326,8 +403,98 @@
     background: #22a06b;
   }
 
+  .save-dot.busy {
+    background: #d6a021;
+  }
+
   .save-dot.error {
+    width: 10px;
+    height: 10px;
     background: #dc2626;
+  }
+
+  .mode-switch {
+    display: inline-flex;
+    flex: none;
+    margin: 0 4px;
+    padding: 3px;
+    border-radius: 11px;
+    background: var(--surface-2);
+  }
+
+  .mode-switch button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-3);
+    font: 600 13px Inter, sans-serif;
+    cursor: pointer;
+  }
+
+  .mode-switch button.on {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+  }
+
+  .mode-switch button.on:last-child {
+    color: var(--accent);
+  }
+
+  .phone .mode-switch button {
+    padding: 0 9px;
+  }
+
+  .phone .mode-switch button:not(.on) span,
+  .phone:not(.reading) .mode-switch span {
+    display: none;
+  }
+
+  .phone:not(.reading) .mode-switch {
+    margin: 0 2px;
+  }
+
+  .read-hint {
+    color: var(--ink-3);
+    font: 500 12px Inter, sans-serif;
+  }
+
+  .update-bar {
+    position: fixed;
+    top: calc(env(safe-area-inset-top) + 58px);
+    left: 50%;
+    z-index: 65;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: calc(100vw - 24px);
+    padding: 8px 8px 8px 14px;
+    transform: translateX(-50%);
+    border-radius: 12px;
+    background: var(--ink);
+    color: white;
+    font: 500 13px Inter, sans-serif;
+    box-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
+  }
+
+  .update-bar button {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 8px;
+    background: white;
+    color: var(--ink);
+    font: 600 13px Inter, sans-serif;
+    cursor: pointer;
   }
 
   .spacer {
@@ -582,6 +749,10 @@
     box-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
     animation: toast-in 160ms ease;
     pointer-events: none;
+  }
+
+  .notice.low {
+    bottom: calc(env(safe-area-inset-bottom) + 24px);
   }
 
   .notice.warn {

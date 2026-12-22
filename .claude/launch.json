@@ -4,8 +4,26 @@
     {
       "name": "hangvilla-dev",
       "runtimeExecutable": "bun",
-      "runtimeArgs": ["run", "dev", "--port", "5199", "--strictPort"],
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "--port",
+        "5199",
+        "--strictPort"
+      ],
       "port": 5199
+    },
+    {
+      "name": "hangvilla-preview",
+      "runtimeExecutable": "bun",
+      "runtimeArgs": [
+        "run",
+        "preview",
+        "--port",
+        "5198",
+        "--strictPort"
+      ],
+      "port": 5198
     }
   ]
 }

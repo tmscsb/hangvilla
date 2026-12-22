@@ -1,0 +1,116 @@
+/*
+ * Hangvilla's service worker: the app opens and works without a connection.
+ *
+ * The build (vite.config.ts) puts two lines before this file: VERSION, which changes
+ * whenever any app file does, and PRECACHE_URLS, the files of the app itself.
+ *
+ * - The app's files are fetched once when the worker installs, and served from there.
+ * - A new version installs beside the running one and takes over when the app asks
+ *   (the "Update" button) or when every Hangvilla tab has been closed.
+ * - Big files only some people need (the note reader's engine) are kept the first time
+ *   they are fetched. The reader's models are not cached here: the app keeps them in its
+ *   own files (see src/lib/omr/models.ts).
+ * - Photos or PDFs shared to Hangvilla from another app are parked for the app to pick up.
+ */
+/* global VERSION, PRECACHE_URLS */
+const PRECACHE = `hangvilla-app-${VERSION}`;
+const RUNTIME = 'hangvilla-runtime-v1';
+const SHARED = 'hangvilla-shared-v1';
+const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
+
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(PRECACHE);
+    await cache.addAll(PRECACHE_URLS.map(url => new Request(url, { cache: 'reload' })));
+  })());
+});
+
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    for (const name of await caches.keys()) {
+      if (name.startsWith('hangvilla-app-') && name !== PRECACHE) await caches.delete(name);
+    }
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('message', event => {
+  if (event.data === 'skip-waiting') self.skipWaiting();
+});
+
+async function fromPrecache(request) {
+  const cache = await caches.open(PRECACHE);
+  return cache.match(request, { ignoreSearch: true });
+}
+
+async function keepFirstFetch(request) {
+  const cache = await caches.open(RUNTIME);
+  const hit = await cache.match(request);
+  if (hit) return hit;
+  const response = await fetch(request);
+  if (response.ok) cache.put(request, response.clone()).catch(() => {});
+  return response;
+}
+
+async function freshenInBackground(request) {
+  const cache = await caches.open(RUNTIME);
+  const hit = await cache.match(request);
+  const network = fetch(request).then(response => {
+    if (response.ok || response.type === 'opaque') cache.put(request, response.clone()).catch(() => {});
+    return response;
+  });
+  if (hit) {
+    network.catch(() => {});
+    return hit;
+  }
+  return network;
+}
+
+/** Files shared from another app (the manifest's share_target): parked, then the app opens. */
+async function receiveShare(request) {
+  try {
+    const form = await request.formData();
+    const files = form.getAll('pages').filter(entry => entry instanceof File);
+    const cache = await caches.open(SHARED);
+    for (const key of await cache.keys()) await cache.delete(key);
+    let index = 0;
+    for (const file of files) {
+      await cache.put(`/shared/${index++}`, new Response(file, {
+        headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name || `page-${index}`) },
+      }));
+    }
+    return Response.redirect(files.length ? '/?shared=1' : '/', 303);
+  } catch {
+    return Response.redirect('/', 303);
+  }
+}
+
+self.addEventListener('fetch', event => {
+  const request = event.request;
+  const url = new URL(request.url);
+
+  if (request.method === 'POST' && url.origin === self.location.origin && url.pathname === '/share-target') {
+    event.respondWith(receiveShare(request));
+    return;
+  }
+  if (request.method !== 'GET') return;
+
+  if (FONT_HOSTS.includes(url.hostname)) {
+    event.respondWith(freshenInBackground(request));
+    return;
+  }
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/omr/')) return; // the app stores the models itself
+
+  if (request.mode === 'navigate') {
+    event.respondWith((async () => (await fromPrecache('/index.html')) ?? fetch(request))());
+    return;
+  }
+  event.respondWith((async () => {
+    const hit = await fromPrecache(request);
+    if (hit) return hit;
+    // Hashed build files that are not part of the first download (e.g. the reader's engine).
+    if (url.pathname.startsWith('/assets/')) return keepFirstFetch(request);
+    return fetch(request);
+  })());
+});

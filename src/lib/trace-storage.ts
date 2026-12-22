@@ -158,6 +158,8 @@ export interface OpfsDirectory {
   getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<OpfsDirectory>;
   getFileHandle(name: string, options?: { create?: boolean }): Promise<OpfsFile>;
   removeEntry(name: string): Promise<void>;
+  /** Names in the folder (the real OPFS has it; optional so small fakes need not). */
+  keys?(): AsyncIterable<string>;
 }
 
 export interface OpfsFile {
@@ -265,7 +267,7 @@ export function createOpfsTraceStorage(root: () => Promise<OpfsDirectory>, legac
   };
 }
 
-function opfsAvailable(): boolean {
+export function opfsAvailable(): boolean {
   return typeof navigator !== 'undefined'
     && typeof navigator.storage?.getDirectory === 'function'
     && typeof FileSystemFileHandle !== 'undefined'

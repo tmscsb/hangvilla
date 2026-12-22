@@ -38,8 +38,13 @@ export function normalizeWorkspace(value: unknown): StoredWorkspace {
 }
 
 export function loadWorkspace(storage?: WorkspaceStorage): StoredWorkspace {
+  return readStoredWorkspace(storage) ?? normalizeWorkspace(null);
+}
+
+/** The workspace kept in browser storage, or `null` when nothing (usable) is there. */
+export function readStoredWorkspace(storage?: WorkspaceStorage): StoredWorkspace | null {
   const target = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
-  if (!target) return normalizeWorkspace(null);
+  if (!target) return null;
 
   try {
     const current = target.getItem(WORKSPACE_STORAGE_KEY);
@@ -52,13 +57,13 @@ export function loadWorkspace(storage?: WorkspaceStorage): StoredWorkspace {
     }
 
     const legacy = target.getItem(LEGACY_WORKSPACE_STORAGE_KEY);
-    if (!legacy) return normalizeWorkspace(null);
+    if (!legacy) return null;
 
     let migrated: StoredWorkspace;
     try {
       migrated = normalizeWorkspace(JSON.parse(legacy));
     } catch {
-      return normalizeWorkspace(null);
+      return null;
     }
 
     try {
@@ -71,7 +76,7 @@ export function loadWorkspace(storage?: WorkspaceStorage): StoredWorkspace {
     // A corrupt or unavailable browser store must not prevent the editor from opening.
   }
 
-  return normalizeWorkspace(null);
+  return null;
 }
 
 export function saveWorkspace(

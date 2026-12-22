@@ -54,6 +54,8 @@ export const SHORTCUT_HELP: Array<{ group: string; items: ShortcutHelp[] }> = [
       { keys: 'Ctrl + C / Ctrl + V', action: 'Copy / paste a measure' },
       { keys: 'Space', action: 'Play / stop from the cursor' },
       { keys: 'Esc', action: 'Clear selection' },
+      { keys: 'E', action: 'While reading: start editing' },
+      { keys: '← →', action: 'While reading: bar to play from' },
       { keys: '?', action: 'This list' },
     ],
   },
@@ -93,6 +95,25 @@ export function handleEditorKey(event: KeyboardEvent, host: ShortcutHost): boole
     return true;
   }
   if (typing) return false;
+
+  if (app.mode === 'view') {
+    // Reading a score: only listening and moving the starting bar; nothing can change it.
+    if (mod || event.altKey) return false;
+    const last = Math.max(0, (app.currentSheet.staves[0]?.measures.length ?? 1) - 1);
+    const startAt = (measureIndex: number) => {
+      const staffId = app.activeStaffId ?? app.currentSheet.staves[0]?.id;
+      if (staffId) app.run({ kind: 'placeCursor', staffId, measureIndex: Math.max(0, Math.min(last, measureIndex)) }, { silent: true });
+    };
+    switch (key) {
+      case ' ': void togglePlayback(); return true;
+      case 'e': case 'E': app.setMode('edit'); return true;
+      case 'ArrowLeft': startAt(app.cursorMeasureIndex - 1); return true;
+      case 'ArrowRight': startAt(app.cursorMeasureIndex + 1); return true;
+      case 'Home': startAt(0); return true;
+      case '?': host.openHelp(); return true;
+    }
+    return false;
+  }
 
   if (mod && !event.altKey) {
     switch (lower) {

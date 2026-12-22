@@ -117,10 +117,12 @@
     moved: boolean;
   } | null = null;
 
+  const reading = $derived(app.mode === 'view');
+
   function onPointerDown(event: PointerEvent): void {
     if (!wrapperEl || event.button > 0 || pinch) return;
     const p = point(event);
-    const note = noteAt(layout, p.x, p.y, hitRadius);
+    const note = reading ? null : noteAt(layout, p.x, p.y, hitRadius);
     press = { id: event.pointerId, x: p.x, y: p.y, note, dragging: false, lastStep: 0, moved: false };
     if (note && !note.isRest && (event.pointerType === 'mouse' || app.selectedNoteId === note.noteId)) {
       overlayEl?.setPointerCapture(event.pointerId);
@@ -187,6 +189,7 @@
     }
     // Dragging an already selected note on a phone must not scroll the page.
     if (event.touches.length !== 1 || !wrapperEl) return;
+    if (reading) return;
     const touch = event.touches[0];
     const rect = wrapperEl.getBoundingClientRect();
     const note = noteAt(layout, touch.clientX - rect.left, touch.clientY - rect.top, hitRadius);
@@ -240,6 +243,14 @@
   }
 
   function handleTap(x: number, y: number, note: NoteGeo | null): void {
+    if (reading) {
+      // Reading: a tap only chooses the bar to listen from (tap it again for the beginning).
+      const bar = measureAt(layout, x, y);
+      if (!bar) return;
+      const again = app.cursorMeasureIndex === bar.measureIndex && bar.measureIndex > 0;
+      app.run({ kind: 'placeCursor', staffId: bar.staffId, measureIndex: again ? 0 : bar.measureIndex }, { silent: true });
+      return;
+    }
     if (note && !(app.inputMode && note.isRest)) {
       app.run({ kind: 'select', noteId: note.noteId, toggle: !app.inputMode });
       return;
@@ -303,13 +314,23 @@
 
   /** The caret is drawn where the next note will actually go (entry.insertionPoint). */
   const cursor = $derived.by(() => {
-    if (app.isPlaying || app.selectedNoteId) return null;
+    if (reading || app.isPlaying || app.selectedNoteId) return null;
     const insertion = app.insertionPoint;
     if (!insertion) return null;
     const caret = caretFor(layout, insertion);
     if (!caret) return null;
     const selected = app.measureSelected ? measureGeo(layout, insertion.staffIndex, app.cursorMeasureIndex) : null;
     return { x: caret.x, top: caret.top, height: caret.height, measure: selected, voice: app.selectedVoice };
+  });
+
+  /** While reading: the bar playback starts from, marked across all staves (not for bar 1). */
+  const startBar = $derived.by(() => {
+    if (!reading || app.isPlaying || app.cursorMeasureIndex <= 0) return null;
+    const rows = layout.measures.filter(m => m.measureIndex === app.cursorMeasureIndex);
+    if (!rows.length) return null;
+    const top = Math.min(...rows.map(m => m.topLine)) - 10;
+    const bottom = Math.max(...rows.map(m => m.topLine + m.spacing * 4)) + 10;
+    return { x: Math.min(...rows.map(m => m.left)), top, height: bottom - top };
   });
 
   const playLine = $derived.by(() => {
@@ -397,6 +418,9 @@
     onpointerleave={clearGhost}
     ontouchstart={onTouchStart}
   >
+    {#if startBar}
+      <div class="start-bar" style={`left:${startBar.x}px;top:${startBar.top}px;height:${startBar.height}px;`}><span>▶</span></div>
+    {/if}
     {#if cursor?.measure}
       <div
         class="measure-highlight"
@@ -460,6 +484,23 @@
   .score-host :global(svg) {
     display: block;
     max-width: none;
+  }
+
+  .start-bar {
+    position: absolute;
+    width: 2px;
+    border-radius: 2px;
+    background: color-mix(in oklch, var(--accent) 70%, transparent);
+    pointer-events: none;
+  }
+
+  .start-bar span {
+    position: absolute;
+    top: -15px;
+    left: -4px;
+    color: var(--accent);
+    font-size: 10px;
+    line-height: 1;
   }
 
   .score-overlay {
