@@ -66,7 +66,7 @@ export interface Sheet {
    * staves), or there and under the bottom staff too. Absent: each part has its own.
    */
   sharedLyrics?: SharedLyrics;
-  /** How it sits on paper (margins, sizes, gaps). Absent: the usual page. */
+  /** How it sits on paper (margins, sizes, gaps). Absent: never chosen; the layout chosen last on the device is used. */
   page?: PageLayout;
   staves: Staff[];
 }

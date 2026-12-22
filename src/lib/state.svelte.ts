@@ -6,10 +6,10 @@
  * (debounced) and performs side effects (notices, auditioning pitches).
  * Sheets, cursor and palette are immutable values: replace them, never mutate.
  */
-import { readChoice, readNumber, writePref } from '$lib/prefs';
+import { readChoice, readJson, readNumber, writePref } from '$lib/prefs';
 import { clampKey, clampTempo } from '$lib/score';
 import type { PartNameStyle } from '$lib/musicxml';
-import { isDefaultPageLayout, normalizePageLayout, type PageLayout } from '$lib/page-layout';
+import { normalizePageLayout, type PageLayout } from '$lib/page-layout';
 import { nextSyllableNote, setPartVerse } from '$lib/lyrics';
 import {
   type Sheet, type Measure, type Clef, type ChoirVoice, type SharedLyrics,
@@ -38,7 +38,7 @@ const SEGMENT_CLIPBOARD_KIND = 'hangvilla.segment';
 
 const SAVE_DELAY_MS = 400;
 
-type Snapshot = { sheets: Sheet[]; currentSheetId: string; cursor: Cursor };
+type Snapshot = { sheets: Sheet[]; currentSheetId: string; cursor: Cursor; pageLayout: PageLayout };
 
 export interface Notice {
   id: number;
@@ -116,6 +116,8 @@ export class AppState {
     page: readNumber('pageZoom', SCORE_ZOOM_MIN, SCORE_ZOOM_MAX.page, 1),
     flow: readNumber('zoom', SCORE_ZOOM_MIN, SCORE_ZOOM_MAX.flow, 1),
   });
+  /** The page layout chosen last: scores without one of their own are laid out this way. */
+  private lastPageLayout = $state.raw<PageLayout>(normalizePageLayout(readJson('pageLayout')));
   /** How many sheets of paper the score takes (0 when it is not shown as pages). */
   pageCount = $state(0);
   /** Voice names before the staves, on screen and in print. Phones start with letters. */
@@ -169,9 +171,10 @@ export class AppState {
     return this.sheets.find(s => s.id === this.currentSheetId) ?? this.sheets[0];
   }
 
-  /** How the open score sits on paper. */
+  /** How the open score sits on paper: its own layout, or the one chosen last. */
   get pageLayout(): PageLayout {
-    return normalizePageLayout(this.currentSheet.page);
+    const own = this.currentSheet.page;
+    return own ? normalizePageLayout(own) : this.lastPageLayout;
   }
 
   /** Zoom of the view in use. */
@@ -355,7 +358,7 @@ export class AppState {
   }
 
   private snapshot(): Snapshot {
-    return { sheets: this.sheets, currentSheetId: this.currentSheetId, cursor: this.cursor };
+    return { sheets: this.sheets, currentSheetId: this.currentSheetId, cursor: this.cursor, pageLayout: this.lastPageLayout };
   }
 
   /** Replace all sheets; records one undo step when anything changed. */
@@ -419,6 +422,7 @@ export class AppState {
     this.sheets = snapshot.sheets;
     this.currentSheetId = snapshot.currentSheetId;
     this.cursor = normalizeCursor(this.currentSheet, snapshot.cursor);
+    this.rememberPageLayout(snapshot.pageLayout);
     this.scheduleSave();
   }
 
@@ -568,13 +572,17 @@ export class AppState {
     });
   }
 
-  /** Change how the score sits on paper: on screen, in the PDF and in print alike. Kept with the score. */
+  /** Change how the score sits on paper: on screen, in the PDF and in print alike. Kept with the score, and remembered for scores without a layout. */
   setPageLayout(patch: Partial<PageLayout>): void {
-    this.edit(sheet => {
-      const { page: _previous, ...rest } = sheet;
-      const page = normalizePageLayout({ ...this.pageLayout, ...patch });
-      return isDefaultPageLayout(page) ? rest : { ...rest, page };
-    });
+    const page = normalizePageLayout({ ...this.pageLayout, ...patch });
+    this.edit(sheet => ({ ...sheet, page }));
+    this.rememberPageLayout(page);
+  }
+
+  private rememberPageLayout(layout: PageLayout): void {
+    if (layout === this.lastPageLayout) return;
+    this.lastPageLayout = layout;
+    writePref('pageLayout', JSON.stringify(layout));
   }
 
   splitVoices(staffId: string): void {

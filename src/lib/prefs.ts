@@ -8,6 +8,7 @@ export const PREF_KEYS = {
   zoom: 'hangvilla-zoom',
   pageZoom: 'hangvilla-page-zoom',
   scoreView: 'hangvilla-score-view',
+  pageLayout: 'hangvilla-page-layout',
   partNames: 'hangvilla-part-names',
   piano: 'hangvilla-piano',
   keyHints: 'hangvilla-key-hints',
@@ -48,6 +49,15 @@ export function readNumber(name: PrefName, min: number, max: number, fallback: n
   if (text === null || text.trim() === '') return fallback;
   const value = Number(text);
   return Number.isFinite(value) && value >= min && value <= max && (!integer || Number.isInteger(value)) ? value : fallback;
+}
+
+/** A stored object, unchecked (the caller makes it usable), or `null`. */
+export function readJson(name: PrefName): unknown {
+  try {
+    return JSON.parse(stored(name) ?? 'null');
+  } catch {
+    return null;
+  }
 }
 
 export function writePref(name: PrefName, value: string | number): void {

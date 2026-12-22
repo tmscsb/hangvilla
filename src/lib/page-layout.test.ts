@@ -48,10 +48,11 @@ describe('page layout of a score', () => {
     expect(normalizePageLayout({ paper: 'a0', margin: 500, size: 'big', text: NaN, lineGap: 1 })).toEqual(layout({ margin: 30, lineGap: 20 }));
   });
 
-  test('is saved with the score, and only when it is not the usual one', () => {
+  test('is saved with the score once chosen, the usual one too', () => {
     const page = layout({ margin: 18, text: 120 });
     expect(normalizeSheet({ ...createNewSheet('T'), page }).page).toEqual(page);
-    expect('page' in normalizeSheet({ ...createNewSheet('T'), page: DEFAULT_PAGE_LAYOUT })).toBe(false);
+    expect(normalizeSheet({ ...createNewSheet('T'), page: DEFAULT_PAGE_LAYOUT }).page).toEqual(DEFAULT_PAGE_LAYOUT);
+    expect('page' in normalizeSheet(createNewSheet('T'))).toBe(false);
   });
 
   test('a link made before the title gap existed opens with the usual one', () => {

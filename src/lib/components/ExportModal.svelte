@@ -30,7 +30,7 @@
   let previews = $state<string[]>([]);
   let previewing = $state(false);
   // What goes out is what is on the page: parts and verses hidden while reading stay out.
-  const printed = $derived(app.drawnSheet);
+  const printed = $derived({ ...app.drawnSheet, page: app.pageLayout });
   const leftOut = $derived.by(() => {
     if (app.mode !== 'view' || !sheet) return '';
     const hiddenParts = app.hiddenPartKeys;

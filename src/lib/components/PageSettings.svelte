@@ -80,7 +80,7 @@
     </div>
     <p>
       {app.scoreView === 'page' ? 'The PDF and the print look exactly like this page.' : 'Margins and pages show in the Paper view and in print.'}
-      Kept with this score.
+      Kept with this score, and used for scores without a layout of their own.
     </p>
   </aside>
 {/if}

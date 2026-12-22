@@ -4,7 +4,7 @@
  * workspaces, files, share links, clipboard) into a valid score. Every place that reads
  * or edits a score uses these, so a rule or a new field has one home.
  */
-import { isDefaultPageLayout, normalizePageLayout } from './page-layout';
+import { normalizePageLayout } from './page-layout';
 import {
   createEmptyMeasure,
   createEmptyStaff,
@@ -199,11 +199,10 @@ export function normalizeSheet(value: unknown, fallbackTitle = 'Untitled'): Shee
     : createNewSheet(fallbackTitle).staves;
 
   const pickup = finiteNumber(value.pickup, 0);
-  const page = normalizePageLayout(value.page);
   return equalizeMeasureCounts({
     ...(pickup > 0 && pickup < (numerator / denominator) * 4 ? { pickup } : {}),
     ...(value.sharedLyrics === 'between' || value.sharedLyrics === 'between-and-below' ? { sharedLyrics: value.sharedLyrics } : {}),
-    ...(isDefaultPageLayout(page) ? {} : { page }),
+    ...(isRecord(value.page) ? { page: normalizePageLayout(value.page) } : {}),
     id: normalizedId(value.id),
     title: typeof value.title === 'string' && value.title.trim() ? value.title.trim() : fallbackTitle,
     timeSignature: [numerator, denominator],
