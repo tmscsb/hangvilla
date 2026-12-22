@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { SONGS } from './fixtures/songs';
 import { melismaSlurs, partNotes, setPartVerse, verseSyllables, verseText } from './lyrics';
-import { verseCount, type Sheet } from './music';
+import { sheetWithoutVerses, verseCount, type Sheet } from './music';
 import { scoreParts } from './parts';
 import { decodeSheet } from './sheet-url';
 
@@ -49,4 +49,23 @@ describe('the real songs', () => {
     const [first, second, third] = partNotes(next.staves[0], 1);
     expect([first.lyric, second.lyric, third.lyric]).toEqual(['Csen-', undefined, 'des']);
   });
+});
+
+describe('hiding verses on the real songs', () => {
+  for (const [name, sheet] of songs) {
+    test(`${name}: the verses that stay keep their words and move up`, () => {
+      const count = verseCount(sheet);
+      const all = Array.from({ length: count }, (_, index) => index + 1);
+      const text = (of: Sheet, verse: number) => scoreParts(of).map(part => verseText(of.staves.find(staff => staff.id === part.staffId)!, part.voice, verse));
+      const first = sheetWithoutVerses(sheet, all.slice(1));
+      expect(verseCount(first)).toBe(1);
+      expect(text(first, 1)).toEqual(text(sheet, 1));
+      const rest = sheetWithoutVerses(sheet, [1]);
+      expect(verseCount(rest)).toBe(count - 1);
+      expect(text(rest, 1)).toEqual(text(sheet, 2));
+      expect(text(rest, count - 1)).toEqual(text(sheet, count));
+      expect(sheetWithoutVerses(sheet, [])).toBe(sheet);
+      expect(verseCount(sheetWithoutVerses(sheet, all))).toBe(1);
+    });
+  }
 });

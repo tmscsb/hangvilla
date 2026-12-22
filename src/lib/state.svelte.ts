@@ -12,7 +12,7 @@ import type { PartNameStyle } from '$lib/musicxml';
 import { nextSyllableNote, setPartVerse } from '$lib/lyrics';
 import {
   type Sheet, type Measure, type Clef, type ChoirVoice, type SharedLyrics,
-  createNewSheet, createEmptyStaff, genId, choirVoiceClef, CHOIR_VOICES,
+  createNewSheet, sheetWithoutVerses, verseCount, createEmptyStaff, genId, choirVoiceClef, CHOIR_VOICES,
 } from '$lib/music';
 import {
   cloneMeasureContent, deleteMeasure, equalizeMeasureCounts, groupOf, insertMeasure, locateNote, measureCount,
@@ -87,6 +87,8 @@ export class AppState {
   playbackFocus = $state<PlaybackFocus>('all');
   /** Parts hidden while reading (keys from partKey), by score id. Not saved: the score is not changed. */
   private hiddenParts = $state.raw<Record<string, string[]>>({});
+  /** Verses hidden while reading (1-based), by score id. Not saved either. */
+  private hiddenVerses = $state.raw<Record<string, number[]>>({});
   othersLevel = $state<OthersLevel>(readChoice('others', ['mute', 'soft', 'full'] as const, 'soft'));
   tempoFactor = $state(1);
   loopPlayback = $state(false);
@@ -153,9 +155,31 @@ export class AppState {
     return hidden.filter(key => present.has(key));
   }
 
-  /** The score as it is drawn: while reading, without the hidden parts. */
+  /** The verses (1-based) of the open score hidden while reading. */
+  get hiddenVerseNumbers(): number[] {
+    const hidden = this.hiddenVerses[this.currentSheet.id];
+    if (!hidden?.length) return [];
+    const count = verseCount(this.currentSheet);
+    return hidden.filter(verse => verse <= count);
+  }
+
+  /** The score as it is drawn: while reading, without the hidden parts and verses. */
   get drawnSheet(): Sheet {
-    return this.mode === 'view' ? sheetWithoutParts(this.currentSheet, this.hiddenPartKeys) : this.currentSheet;
+    if (this.mode !== 'view') return this.currentSheet;
+    return sheetWithoutVerses(sheetWithoutParts(this.currentSheet, this.hiddenPartKeys), this.hiddenVerseNumbers);
+  }
+
+  /** Show or hide a verse while reading. */
+  toggleVerseHidden(verse: number): void {
+    const hidden = this.hiddenVerseNumbers;
+    const next = hidden.includes(verse) ? hidden.filter(other => other !== verse) : [...hidden, verse];
+    this.hiddenVerses = { ...this.hiddenVerses, [this.currentSheet.id]: next };
+  }
+
+  /** Only this verse stays on the page. */
+  showOnlyVerse(verse: number): void {
+    const all = Array.from({ length: verseCount(this.currentSheet) }, (_, index) => index + 1);
+    this.hiddenVerses = { ...this.hiddenVerses, [this.currentSheet.id]: all.filter(other => other !== verse) };
   }
 
   /** Show or hide a part while reading. The last part on the page stays. */
@@ -166,8 +190,10 @@ export class AppState {
     this.hiddenParts = { ...this.hiddenParts, [this.currentSheet.id]: next };
   }
 
-  showAllParts(): void {
+  /** Every part and verse back on the page. */
+  showEverything(): void {
     this.hiddenParts = { ...this.hiddenParts, [this.currentSheet.id]: [] };
+    this.hiddenVerses = { ...this.hiddenVerses, [this.currentSheet.id]: [] };
   }
 
   get entryState(): EntryState {

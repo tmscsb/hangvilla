@@ -441,6 +441,29 @@ export function withVerseLyric<T extends Pick<Note, 'lyric' | 'verses'>>(note: T
   return next;
 }
 
+/**
+ * The score without some verses (1-based), e.g. to read only the first. The verses that
+ * stay move up to fill the lines. With nothing left out the score comes back unchanged.
+ */
+export function sheetWithoutVerses<T extends Pick<Sheet, 'staves'>>(sheet: T, hidden: readonly number[]): T {
+  if (!hidden.length) return sheet;
+  const hide = new Set(hidden);
+  const staves = sheet.staves.map(staff => ({
+    ...staff,
+    measures: staff.measures.map(measure => ({
+      ...measure,
+      notes: measure.notes.map(note => {
+        if (!note.lyric && !note.verses?.length) return note;
+        const kept = noteLyrics(note).filter((_, index) => !hide.has(index + 1)).map(text => text ?? '');
+        while (kept.length && !kept[kept.length - 1]) kept.pop();
+        const { lyric: _lyric, verses: _verses, ...rest } = note;
+        return { ...rest, ...(kept[0] ? { lyric: kept[0] } : {}), ...(kept.length > 1 ? { verses: kept.slice(1) } : {}) };
+      }),
+    })),
+  }));
+  return { ...sheet, staves };
+}
+
 /** How many verses of lyrics a score has (at least 1). */
 export function verseCount(sheet: Sheet): number {
   let count = 1;

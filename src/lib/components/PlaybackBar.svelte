@@ -3,6 +3,7 @@
   import type { OthersLevel } from '$lib/parts';
   import { startPlayback, stopPlayback } from '$lib/playback';
   import { focusTargets, partKey, scoreParts } from '$lib/parts';
+  import { verseCount } from '$lib/music';
   import Eye from '@lucide/svelte/icons/eye';
   import EyeOff from '@lucide/svelte/icons/eye-off';
   import Play from '@lucide/svelte/icons/play';
@@ -38,6 +39,9 @@
   /** Reading: parts can be taken off the page for a while (the score is not changed). */
   const parts = $derived(app.mode === 'view' ? scoreParts(app.currentSheet) : []);
   const hidden = $derived(app.hiddenPartKeys);
+  const verses = $derived(app.mode === 'view' ? Array.from({ length: verseCount(app.currentSheet) }, (_, index) => index + 1) : []);
+  const hiddenVerses = $derived(app.hiddenVerseNumbers);
+  const anyHidden = $derived(hidden.length > 0 || hiddenVerses.length > 0);
   let choosingParts = $state(false);
 
   const LEVELS: Array<{ value: OthersLevel; label: string }> = [
@@ -85,32 +89,54 @@
     </div>
   {/if}
 
-  {#if parts.length > 1}
+  {#if parts.length > 1 || verses.length > 1}
     <div class="sep"></div>
     <button
       class="icon"
-      class:on={hidden.length > 0}
+      class:on={anyHidden}
       onclick={() => { choosingParts = !choosingParts; }}
-      title={hidden.length ? `Hidden: ${parts.filter(part => hidden.includes(partKey(part))).map(part => part.label).join(', ')}` : 'Show or hide parts on the page'}
-      aria-label="Show or hide parts"
+      title={anyHidden ? 'Some parts or verses are hidden' : 'Show or hide parts and verses on the page'}
+      aria-label="Show or hide parts and verses"
       aria-expanded={choosingParts}
-    >{#if hidden.length}<EyeOff size={16} />{:else}<Eye size={16} />{/if}</button>
+    >{#if anyHidden}<EyeOff size={16} />{:else}<Eye size={16} />{/if}</button>
     {#if choosingParts}
-      <div class="chips" role="group" aria-label="Parts on the page">
-        {#each parts as part (partKey(part))}
-          {@const shown = !hidden.includes(partKey(part))}
-          <button
-            class="chip shows"
-            class:on={shown}
-            onclick={() => app.togglePartHidden(partKey(part))}
-            title={shown ? `Hide ${part.label}` : `Show ${part.label}`}
-            aria-pressed={shown}
-          >{compact ? part.shortLabel : part.label}</button>
-        {/each}
-        {#if hidden.length}
-          <button class="chip small" onclick={() => app.showAllParts()}>Show all</button>
-        {/if}
-      </div>
+      {#if parts.length > 1}
+        <div class="chips" role="group" aria-label="Parts on the page">
+          {#each parts as part (partKey(part))}
+            {@const shown = !hidden.includes(partKey(part))}
+            <button
+              class="chip shows"
+              class:on={shown}
+              onclick={() => app.togglePartHidden(partKey(part))}
+              title={shown ? `Hide ${part.label}` : `Show ${part.label}`}
+              aria-pressed={shown}
+            >{compact ? part.shortLabel : part.label}</button>
+          {/each}
+        </div>
+      {/if}
+      {#if verses.length > 1}
+        <div class="chips" role="group" aria-label="Verses on the page">
+          <span class="muted-label verse-label">verse</span>
+          {#each verses as verse (verse)}
+            {@const shown = !hiddenVerses.includes(verse)}
+            <button
+              class="chip shows"
+              class:on={shown}
+              onclick={() => app.toggleVerseHidden(verse)}
+              ondblclick={() => app.showOnlyVerse(verse)}
+              title={`${shown ? 'Hide' : 'Show'} verse ${verse} (double-click: only this verse)`}
+              aria-label={`Verse ${verse}`}
+              aria-pressed={shown}
+            >{verse}</button>
+          {/each}
+          {#if hiddenVerses.length !== verses.length - 1 || hiddenVerses.includes(1)}
+            <button class="chip small" onclick={() => app.showOnlyVerse(1)} title="Only the first verse">1st only</button>
+          {/if}
+        </div>
+      {/if}
+      {#if anyHidden}
+        <button class="chip small" onclick={() => app.showEverything()}>Show all</button>
+      {/if}
     {/if}
   {/if}
 
@@ -255,7 +281,8 @@
     text-align: right;
   }
 
-  .others .muted-label {
+  .others .muted-label,
+  .muted-label.verse-label {
     min-width: 0;
     margin-right: 2px;
   }
