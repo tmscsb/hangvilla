@@ -4,7 +4,7 @@
   import { findLinkedSheet, scoreFromPageLink, sheetFromLink } from '$lib/interchange';
   import { playMidi } from '$lib/audio';
   import { handleEditorKey, SHORTCUT_HELP } from '$lib/shortcuts';
-  import { KEY_SIGNATURES } from '$lib/music';
+  import { KEY_SIGNATURES, timeSignatureLabel } from '$lib/music';
   import { measureCount } from '$lib/editor';
   import SheetSidebar from '$lib/components/SheetSidebar.svelte';
   import ScoreView from '$lib/components/ScoreView.svelte';
@@ -64,7 +64,7 @@
   let scrollEl = $state<HTMLElement>();
 
   const keyLabel = $derived(KEY_SIGNATURES.find(key => key.value === sheet.keySignature)?.label.split(' — ')[0] ?? 'C');
-  const metaLine = $derived(`${sheet.timeSignature[0]}/${sheet.timeSignature[1]} · ${keyLabel} major · ${sheet.tempo} bpm · ${measureCount(sheet)} bars`);
+  const metaLine = $derived(`${timeSignatureLabel(sheet.timeSignature)} · ${keyLabel} major · ${sheet.tempo} bpm · ${measureCount(sheet)} bars`);
 
   // Switching to another sheet stops the playback of the one before.
   let playedSheetId = app.currentSheetId;

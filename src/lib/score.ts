@@ -189,6 +189,7 @@ function migrateLegacyRows(rawStaves: unknown[], staves: Staff[]): Staff[] {
 export function normalizeSheet(value: unknown, fallbackTitle = 'Untitled'): Sheet {
   if (!isRecord(value)) return createNewSheet(fallbackTitle);
 
+  const free = value.timeSignature === null; // chosen: no time signature. Missing or broken: 4/4.
   const rawSignature = Array.isArray(value.timeSignature) ? value.timeSignature : [];
   const numerator = Math.max(1, Math.min(32, Math.trunc(finiteNumber(rawSignature[0], 4))));
   const denominatorValue = Math.trunc(finiteNumber(rawSignature[1], 4));
@@ -200,12 +201,12 @@ export function normalizeSheet(value: unknown, fallbackTitle = 'Untitled'): Shee
 
   const pickup = finiteNumber(value.pickup, 0);
   return equalizeMeasureCounts({
-    ...(pickup > 0 && pickup < (numerator / denominator) * 4 ? { pickup } : {}),
+    ...(!free && pickup > 0 && pickup < (numerator / denominator) * 4 ? { pickup } : {}),
     ...(value.sharedLyrics === 'between' || value.sharedLyrics === 'between-and-below' ? { sharedLyrics: value.sharedLyrics } : {}),
     ...(isRecord(value.page) ? { page: normalizePageLayout(value.page) } : {}),
     id: normalizedId(value.id),
     title: typeof value.title === 'string' && value.title.trim() ? value.title.trim() : fallbackTitle,
-    timeSignature: [numerator, denominator],
+    timeSignature: free ? null : [numerator, denominator],
     keySignature: clampKey(finiteNumber(value.keySignature, 0)),
     tempo: clampTempo(finiteNumber(value.tempo, DEFAULT_TEMPO)),
     staves,

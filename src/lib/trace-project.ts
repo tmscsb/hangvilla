@@ -12,6 +12,7 @@ import {
   type Duration,
   type Measure,
   type Note,
+  type TimeSignature,
 } from '$lib/music';
 
 /**
@@ -422,7 +423,7 @@ export interface TraceToNotesOptions {
 export function rowMarksToMeasures(
   row: TraceRow,
   marks: TraceMark[],
-  timeSignature: [number, number],
+  timeSignature: TimeSignature,
   options: TraceToNotesOptions = {},
 ): Measure[] {
   const capacity = getMeasureCapacity(timeSignature);
@@ -503,7 +504,7 @@ export function sortedTraceRows(project: TraceProject): TraceRow[] {
 
 export function traceProjectToStaffUpdates(
   project: TraceProject,
-  timeSignature: [number, number],
+  timeSignature: TimeSignature,
   voiceOf: (row: TraceRow) => 1 | 2 = () => 1,
   options: TraceToNotesOptions = {},
 ): TraceStaffUpdate[] {

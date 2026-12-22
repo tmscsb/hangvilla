@@ -43,6 +43,10 @@ written as printed, the key signature applies. See docs/reading-a-page.md.
 **Pickup bar**: a shorter first bar (upbeat), `Sheet.pickup` in quarter beats. Drawn
 as bar 0, played straight into bar 1.
 
+**No time** (`Sheet.timeSignature` is `null`): a score printed without a time signature.
+Each bar is as long as its longest voice (`measureLength`) and holds any number of notes;
+the bar line command (`|`) ends it. There is no pickup: any bar may be short.
+
 **Library** (`library-storage.ts`): all the scores on this device, one file per score in
 the app's own files (OPFS), saved by themselves as you work.
 

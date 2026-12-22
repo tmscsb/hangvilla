@@ -13,6 +13,7 @@ import {
   type ChoirVoice,
   type Clef,
   type Duration,
+  type TimeSignature,
 } from '$lib/music';
 import {
   MAX_STAFF_STEP,
@@ -194,7 +195,7 @@ export interface TraceSession {
 
   // apply
   staffUpdates(
-    timeSignature: [number, number],
+    timeSignature: TimeSignature,
     voiceOf: (row: TraceRow) => 1 | 2,
     staffIds?: ReadonlySet<string>,
     options?: TraceToNotesOptions,
@@ -897,7 +898,7 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
   // --- apply ----------------------------------------------------------------
 
   function staffUpdates(
-    timeSignature: [number, number],
+    timeSignature: TimeSignature,
     voiceOf: (row: TraceRow) => 1 | 2,
     staffIds?: ReadonlySet<string>,
     options: TraceToNotesOptions = {},

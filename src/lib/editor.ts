@@ -23,6 +23,7 @@ import {
   type Note,
   type NoteName,
   type Sheet,
+  type TimeSignature,
   type ChoirVoice,
   type Clef,
   type Staff,
@@ -693,7 +694,7 @@ export function replaceStaffVoices(sheet: Sheet, updates: StaffVoiceUpdate[]): {
  * Re-bar every voice of a staff for a new time signature: notes keep their
  * order and are packed greedily into measures of the new length.
  */
-export function reflowMeasuresForTimeSignature(measures: Measure[], timeSignature: [number, number]): Measure[] {
+export function reflowMeasuresForTimeSignature(measures: Measure[], timeSignature: TimeSignature): Measure[] {
   const capacity = getMeasureCapacity(timeSignature);
   const pack = (voice: Voice) => packIntoMeasures(measures.flatMap(measure => chordGroups(voiceNotes(measure, voice))), groupBeats, capacity);
   const voice1 = pack(1);
@@ -772,8 +773,12 @@ export function copySheet(source: Sheet): Sheet {
   return copy;
 }
 
-/** A new time signature: the pickup goes, and every part is reflowed into the new bars. */
-export function changeTimeSignature(sheet: Sheet, timeSignature: [number, number]): Sheet {
+/**
+ * A new time signature: the pickup goes, and every part is reflowed into the new bars.
+ * Without one (null) the bars stay as they are: from then on each is as long as its notes.
+ */
+export function changeTimeSignature(sheet: Sheet, timeSignature: TimeSignature): Sheet {
+  if (!timeSignature) return { ...withoutPickup(sheet), timeSignature };
   return {
     ...withoutPickup(sheet),
     timeSignature,
@@ -802,6 +807,28 @@ export function changePickup(sheet: Sheet, beats: number): Sheet {
 export function insertStaff(sheet: Sheet, staff: Staff, afterIndex: number): Sheet {
   const staves = [...sheet.staves];
   staves.splice(afterIndex >= 0 && afterIndex < staves.length ? afterIndex + 1 : staves.length, 0, staff);
+  return { ...sheet, staves };
+}
+
+/**
+ * A bar line through every staff, `beat` quarter beats into bar `index`: what comes after
+ * it becomes a bar of its own. Null when a note is held across that point.
+ */
+export function splitMeasure(sheet: Sheet, index: number, beat: number): Sheet | null {
+  const staves: Staff[] = [];
+  for (const staff of sheet.staves) {
+    const measure = staff.measures[index] ?? createEmptyMeasure();
+    const { repeatStart, repeatEnd, ...rest } = measure;
+    let before: Measure = { ...rest, notes: [], ...(repeatStart ? { repeatStart } : {}) };
+    let after: Measure = { ...createEmptyMeasure(), ...(repeatEnd ? { repeatEnd } : {}) };
+    for (const voice of [1, 2] as const) {
+      const entries = onsets(chordGroups(voiceNotes(measure, voice)));
+      if (entries.some(({ onset, group }) => onset < beat - BEAT_EPS && onset + groupBeats(group) > beat + BEAT_EPS)) return null;
+      before = withVoiceNotes(before, voice, entries.filter(({ onset }) => onset < beat - BEAT_EPS).flatMap(({ group }) => group));
+      after = withVoiceNotes(after, voice, entries.filter(({ onset }) => onset >= beat - BEAT_EPS).flatMap(({ group }) => group));
+    }
+    staves.push({ ...staff, measures: [...staff.measures.slice(0, index), before, after, ...staff.measures.slice(index + 1)] });
+  }
   return { ...sheet, staves };
 }
 

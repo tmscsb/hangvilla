@@ -3,7 +3,7 @@
   import { pwa } from '$lib/pwa.svelte';
   import { readChoice, writePref } from '$lib/prefs';
   import { getShareUrl } from '$lib/sheet-url';
-  import { KEY_SIGNATURES, type Sheet } from '$lib/music';
+  import { KEY_SIGNATURES, timeSignatureLabel, type Sheet } from '$lib/music';
   import Copy from '@lucide/svelte/icons/copy';
   import Download from '@lucide/svelte/icons/download';
   import Plus from '@lucide/svelte/icons/plus';
@@ -51,7 +51,7 @@
   function metaOf(sheet: Sheet): string {
     const key = KEY_SIGNATURES.find(entry => entry.value === sheet.keySignature)?.label.split(' — ')[0] ?? 'C';
     const bars = sheet.staves[0]?.measures.length ?? 0;
-    return `${sheet.timeSignature[0]}/${sheet.timeSignature[1]} · ${key} · ${bars} bars`;
+    return `${timeSignatureLabel(sheet.timeSignature)} · ${key} · ${bars} bars`;
   }
 
   function ago(time: number | undefined): string {

@@ -14,6 +14,7 @@ import { nextSyllableNote, setPartVerse } from '$lib/lyrics';
 import {
   type Sheet, type Measure, type Clef, type ChoirVoice, type SharedLyrics,
   createNewSheet, sheetWithoutVerses, verseCount, createEmptyStaff, genId, choirVoiceClef, CHOIR_VOICES,
+  type TimeSignature,
 } from '$lib/music';
 import {
   cloneMeasureContent, deleteMeasure, equalizeMeasureCounts, groupOf, insertMeasure, locateNote, measureCount,
@@ -480,7 +481,7 @@ export class AppState {
 
   // ───────────────────────────── score properties
 
-  setTimeSignature(ts: [number, number]): void {
+  setTimeSignature(ts: TimeSignature): void {
     this.edit(sheet => changeTimeSignature(sheet, ts));
     const location = locateNote(this.currentSheet, this.cursor.selectedNoteId);
     if (location) this.moveCursor({ measureIndex: location.measureIndex });

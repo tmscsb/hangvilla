@@ -79,6 +79,9 @@
     <button class="tool" class:on={focusNote?.accidental === '#'} onclick={() => { app.run({ kind: 'accidental', accidental: '#' }); }} disabled={!hasFocusPitch} title="Sharp (#)" aria-label="Sharp"><NoteIcon kind="sharp" /></button>
     <button class="tool" class:on={focusNote?.accidental === 'b'} onclick={() => { app.run({ kind: 'accidental', accidental: 'b' }); }} disabled={!hasFocusPitch} title="Flat (-)" aria-label="Flat"><NoteIcon kind="flat" /></button>
     <button class="tool" class:on={focusNote?.accidental === 'n'} onclick={() => { app.run({ kind: 'accidental', accidental: 'n' }); }} disabled={!hasFocusPitch} title="Natural (=)" aria-label="Natural"><NoteIcon kind="natural" /></button>
+    {#if !app.currentSheet.timeSignature}
+      <button class="tool wide" onclick={() => app.run({ kind: 'barline' })} title="End the measure here (|)"><span>Bar line</span></button>
+    {/if}
   </div>
 
   <div class="group">

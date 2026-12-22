@@ -7,7 +7,7 @@
  * (parts, measures, notes, chords, two voices with backup/forward, rests, dots,
  * new-system marks). It runs anywhere (no DOM), so the command line can use it.
  */
-import { CHOIR_VOICES, getMeasureCapacity, type ChoirVoice } from './music';
+import { CHOIR_VOICES, getMeasureCapacity, type ChoirVoice, type TimeSignature } from './music';
 import type { BarBox } from './page-read';
 import { VOICE_LETTERS, type BarProblem, type PageText, type PageTextVoiceLine } from './score-text';
 
@@ -189,7 +189,7 @@ export function readOmrMusicXml(xml: string, options: { layout?: 'satb-2' | 'one
  * measure's `newSystem` marking where the page starts a new line.
  */
 export function partsToReading(
-  read: { parts: PartMeasure[][]; keySignature: number; timeSignature: [number, number]; title?: string },
+  read: { parts: PartMeasure[][]; keySignature: number; timeSignature: TimeSignature; title?: string },
   options: { layout?: 'satb-2' | 'one-per-staff'; title?: string; height?: number } = {},
 ): OmrReading {
   const { parts, keySignature, timeSignature, title } = read;
@@ -224,7 +224,7 @@ export function partsToReading(
 
   // A short first bar: a pickup.
   const firstLength = Math.max(0, ...parts.map(part => Math.max(0, ...(part[0]?.events ?? []).filter(event => event.voice === 1).map(event => event.at + event.length)) / (part[0]?.divisions || 1)));
-  if (firstLength > 0 && firstLength < getMeasureCapacity(timeSignature)) page.pickup = firstLength;
+  if (timeSignature && firstLength > 0 && firstLength < getMeasureCapacity(timeSignature)) page.pickup = firstLength;
 
   const boxes: BarBox[] = [];
   systems.forEach((indexes, systemIndex) => {

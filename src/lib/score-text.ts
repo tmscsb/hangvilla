@@ -4,7 +4,7 @@
  *
  *   title: 87. Magasztaljuk Istenünket
  *   key: -5            sharps (+) or flats (−) in the key signature
- *   time: 4/4
+ *   time: 4/4          "none" when no time signature is printed (bars of any length)
  *   pickup: 1          optional: length of a short first bar, in quarter beats
  *   clefs: S=treble A=treble T=bass B=bass
  *
@@ -22,7 +22,7 @@
  */
 import { clampKey } from './score';
 import { layWords, syllableNotes } from './lyrics';
-import { BEAT_EPS, CHOIR_VOICES, choirVoiceClef, genId, getMeasureCapacity, measureCapacity, noteDurationBeats, type ChoirVoice, type Clef, type Measure, type Note, type Sheet } from './music';
+import { BEAT_EPS, CHOIR_VOICES, choirVoiceClef, genId, getMeasureCapacity, measureCapacity, noteDurationBeats, timeSignatureKey, type ChoirVoice, type Clef, type Measure, type Note, type Sheet, type TimeSignature } from './music';
 import { parseNoteText } from './trace-text';
 
 export const VOICE_LETTERS: Record<ChoirVoice, string> = { soprano: 'S', alto: 'A', tenor: 'T', bass: 'B' };
@@ -46,7 +46,7 @@ export interface PageTextVoiceLine {
 export interface PageText {
   title: string;
   keySignature: number;
-  timeSignature: [number, number];
+  timeSignature: TimeSignature;
   pickup?: number;
   /** "staves: 2": soprano+alto on one staff, tenor+bass on the other, as hymn books print. */
   staves?: 2 | 4;
@@ -90,7 +90,7 @@ export function formatPageText(page: PageText, problems: BarProblem[] = []): str
     `# Hangvilla page text. ${PAGE_TEXT_HELP}`,
     `title: ${page.title}`,
     `key: ${page.keySignature}`,
-    `time: ${page.timeSignature[0]}/${page.timeSignature[1]}`,
+    `time: ${timeSignatureKey(page.timeSignature)}`,
   ];
   if (page.pickup) lines.push(`pickup: ${page.pickup}`);
   if (page.staves) lines.push(`staves: ${page.staves}`);
@@ -131,6 +131,7 @@ export function parsePageText(text: string): PageTextResult {
     if ((match = /^title:\s*(.*)$/i.exec(line))) page.title = match[1].trim() || page.title;
     else if ((match = /^key:\s*([+-]?\d+)$/i.exec(line))) page.keySignature = clampKey(Number(match[1]));
     else if ((match = /^time:\s*(\d+)\s*\/\s*(\d+)$/i.exec(line))) page.timeSignature = [Number(match[1]), Number(match[2])];
+    else if (/^time:\s*none$/i.test(line)) page.timeSignature = null;
     else if ((match = /^pickup:\s*([\d.]+)$/i.exec(line))) page.pickup = Number(match[1]) || undefined;
     else if ((match = /^staves:\s*([24])$/i.exec(line))) page.staves = Number(match[1]) as 2 | 4;
     else if ((match = /^clefs:\s*(.*)$/i.exec(line))) {
@@ -196,7 +197,7 @@ export function pageTextToSheet(page: PageText): Sheet {
     timeSignature: page.timeSignature,
     keySignature: page.keySignature,
     tempo: 90,
-    ...(page.pickup ? { pickup: page.pickup } : {}),
+    ...(page.pickup && page.timeSignature ? { pickup: page.pickup } : {}),
     staves,
   };
 }
@@ -254,7 +255,8 @@ export function checkPage(page: PageText): BarProblem[] {
     }
     for (let position = 0; position < count; position++) {
       const index = barIndex + position;
-      const expected = measureCapacity(sheetLike, index);
+      // Without a time signature the voices can only be held against each other.
+      const expected = page.timeSignature ? measureCapacity(sheetLike, index) : Math.max(0, ...system.map(line => barBeats(line.bars[position] ?? '')));
       for (const line of system) {
         const notes = barNotes(line.bars[position] ?? '');
         const beats = notes.filter(note => !note.chord).reduce((sum, note) => sum + noteDurationBeats(note), 0);
@@ -264,7 +266,7 @@ export function checkPage(page: PageText): BarProblem[] {
         if (closing) continue; // A short final bar in every voice: the end completing a pickup.
         if (Math.abs(beats - expected) > BEAT_EPS) {
           const hint = index === 0 && !page.pickup && beats < full ? ' (a pickup bar? add "pickup: ' + beats + '")' : '';
-          problems.push({ ...at, message: `${fmt(beats)} beats, the bar needs ${fmt(expected)}${hint}` });
+          problems.push({ ...at, message: page.timeSignature ? `${fmt(beats)} beats, the bar needs ${fmt(expected)}${hint}` : `${fmt(beats)} beats, another voice has ${fmt(expected)}` });
         }
         const [low, high] = VOICE_RANGE[line.voice];
         for (const note of notes) {

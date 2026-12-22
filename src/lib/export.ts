@@ -178,7 +178,7 @@ export function buildMidiBytes(sheet: Sheet, title: string): Uint8Array {
   };
   write(tempoTrack, 0, metaText(0x03, title));
   write(tempoTrack, 0, [0xff, 0x51, 0x03, ...u24(Math.round(60_000_000 / clampTempo(sheet.tempo)))]);
-  write(tempoTrack, 0, [0xff, 0x58, 0x04, sheet.timeSignature[0], Math.round(Math.log2(sheet.timeSignature[1])), 24, 8]);
+  if (sheet.timeSignature) write(tempoTrack, 0, [0xff, 0x58, 0x04, sheet.timeSignature[0], Math.round(Math.log2(sheet.timeSignature[1])), 24, 8]);
   write(tempoTrack, 0, [0xff, 0x59, 0x02, sheet.keySignature < 0 ? 0x100 + sheet.keySignature : sheet.keySignature, 0x00]);
   write(tempoTrack, 0, [0xff, 0x2f, 0x00]);
   tracks.push(tempoTrack);

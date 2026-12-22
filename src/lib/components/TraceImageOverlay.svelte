@@ -9,6 +9,9 @@
     CLEF_LABELS,
     KEY_SIGNATURES,
     TIME_SIGNATURES,
+    timeSignatureFromKey,
+    timeSignatureKey,
+    timeSignatureLabel,
     choirVoiceClef,
     noteToMidiInKey,
     accidentalSymbol,
@@ -46,7 +49,7 @@
   import OsmdStaffRenderer from '$lib/components/OsmdStaffRenderer.svelte';
   import { playPreview, stopPlayback } from '$lib/playback';
   import { replaceStaffVoices } from '$lib/editor';
-  import type { Sheet } from '$lib/music';
+  import type { Sheet, TimeSignature } from '$lib/music';
   import Play from '@lucide/svelte/icons/play';
   import TypeIcon from '@lucide/svelte/icons/type';
   import { AI_TRACING_GUIDE, ROW_TEXT_HELP } from '$lib/trace-text';
@@ -284,19 +287,13 @@
     return value === 0 ? '♮' : value > 0 ? `${value}♯` : `${-value}♭`;
   }
 
-  function setTimeFromText(text: string): void {
-    const [num, den] = text.split('/').map(Number);
-    if (num && den) app.setTimeSignature([num, den]);
-  }
-
   function stepKey(direction: -1 | 1): void {
     const next = clampKey(app.currentSheet.keySignature + direction);
     if (next !== app.currentSheet.keySignature) app.setKeySignature(next);
   }
 
-  function isTime(ts: [number, number]): boolean {
-    const [num, den] = app.currentSheet.timeSignature;
-    return ts[0] === num && ts[1] === den;
+  function isTime(ts: TimeSignature): boolean {
+    return timeSignatureKey(ts) === timeSignatureKey(app.currentSheet.timeSignature);
   }
 
   // Dashed ledger-line guides drawn above and below every staff row (0–3 each side).
@@ -1619,16 +1616,16 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 
 {#snippet timeChips()}
   <div class="chip-group time-chips" role="group" aria-label="Time signature">
-    {#each TIME_SIGNATURES as ts (ts.join('/'))}
-      <button type="button" class="chip text-chip" class:active={isTime(ts)} aria-pressed={isTime(ts)} onclick={() => app.setTimeSignature(ts)}>{ts[0]}/{ts[1]}</button>
+    {#each TIME_SIGNATURES as ts (timeSignatureKey(ts))}
+      <button type="button" class="chip text-chip" class:active={isTime(ts)} aria-pressed={isTime(ts)} onclick={() => app.setTimeSignature(ts)}>{timeSignatureLabel(ts)}</button>
     {/each}
   </div>
 {/snippet}
 
 {#snippet timeSelect()}
-  <select class="time-select" aria-label="Time signature" value={app.currentSheet.timeSignature.join('/')} onchange={(event) => setTimeFromText(event.currentTarget.value)}>
-    {#each TIME_SIGNATURES as ts (ts.join('/'))}
-      <option value={ts.join('/')}>{ts[0]}/{ts[1]}</option>
+  <select class="time-select" aria-label="Time signature" value={timeSignatureKey(app.currentSheet.timeSignature)} onchange={(event) => app.setTimeSignature(timeSignatureFromKey(event.currentTarget.value))}>
+    {#each TIME_SIGNATURES as ts (timeSignatureKey(ts))}
+      <option value={timeSignatureKey(ts)}>{timeSignatureLabel(ts)}</option>
     {/each}
   </select>
 {/snippet}

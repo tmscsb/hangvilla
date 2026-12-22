@@ -1,9 +1,11 @@
-import type { Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice, Accidental, NoteName } from './music';
+import type { Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice, Accidental, NoteName, TimeSignature } from './music';
 import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures, pickupBeats, withVerseLyric } from './music';
 import { isDefaultPageLayout, normalizePageLayout, type PageLayout, type PageMeasure } from './page-layout';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
-const VERSION = 11;
+const VERSION = 12;
+/** Written unless a score needs what version 12 added, so apps not yet updated still open its link. */
+const VERSION_WITH_TIME = 11;
 const SHARED_LYRICS_CODES = [undefined, 'between', 'between-and-below'] as const;
 const PAGE_LINK_ORDER: PageMeasure[] = ['margin', 'size', 'text', 'lineGap', 'staffGap', 'titleGap'];
 const ACCIDENTAL_CODES: Accidental[] = ['', '#', 'b', 'n'];
@@ -168,6 +170,7 @@ class ByteReader {
 
 // After the staves, any version: the page layout when it is not the usual one (older apps ignore it):
 //   paper (0 A4, 1 Letter), then margin, size, text, line gap, staff gap, title gap (missing in older links)
+// v12 layout (v11, for a score without a time signature: written as 0/0)
 // v11 layout (v10 + per staff, after the name: the upper part's own clef (0 none, else code + 1) and the lower part's name)
 // v10 layout (v9 + shared lyrics byte after the pickup: 0 each part, 1 between, 2 between and below)
 // v9 layout (v8 + lyrics of verse 2, 3… after each measure's lyrics: count, then note index, verse, text)
@@ -177,10 +180,10 @@ class ByteReader {
 //   measure: flags, note count, packed 12-bit notes, one flag byte per note, lyrics
 export function encodeSheet(sheet: Sheet): string {
   const w = new ByteWriter();
-  w.byte(VERSION);
+  w.byte(sheet.timeSignature ? VERSION_WITH_TIME : VERSION);
   w.text(sheet.title);
-  w.byte(sheet.timeSignature[0]);
-  w.byte(sheet.timeSignature[1]);
+  w.byte(sheet.timeSignature?.[0] ?? 0);
+  w.byte(sheet.timeSignature?.[1] ?? 0);
   w.byte(sheet.keySignature + 7);
   w.varint(sheet.tempo);
   w.varint(Math.round(pickupBeats(sheet) * 12));
@@ -225,7 +228,8 @@ export function encodeSheet(sheet: Sheet): string {
 function decodeSheetV6(buf: Uint8Array, version = 6): Sheet {
   const r = new ByteReader(buf, 1);
   const title = r.text();
-  const timeSignature: [number, number] = [r.byte(), r.byte()];
+  const [beats, beatUnit] = [r.byte(), r.byte()];
+  const timeSignature: TimeSignature = version >= 12 && !beats ? null : [beats, beatUnit];
   const keySignature = r.byte() - 7;
   const tempo = r.varint();
   const pickup = version >= 8 ? r.varint() / 12 : 0;

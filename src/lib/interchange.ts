@@ -25,7 +25,7 @@ export function normalizeImported(value: unknown, fallbackTitle = 'Imported scor
  * padded with rests.
  */
 export function withDetectedPickup(sheet: Sheet): Sheet {
-  if (pickupBeats(sheet) || (sheet.staves[0]?.measures.length ?? 0) < 2) return sheet;
+  if (!sheet.timeSignature || pickupBeats(sheet) || (sheet.staves[0]?.measures.length ?? 0) < 2) return sheet;
   const full = getMeasureCapacity(sheet.timeSignature);
   const filled = (measure: Measure | undefined) => Math.max(0, ...[1, 2].map(voice => voiceNotes(measure, voice as 1 | 2).reduce((sum, note) => sum + (note.chord ? 0 : noteDurationBeats(note)), 0)));
   const first = Math.max(...sheet.staves.map(staff => filled(staff.measures[0])));

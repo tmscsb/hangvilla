@@ -50,10 +50,13 @@ export interface Staff {
   voice2Name?: string;
 }
 
+/** Beats and beat unit, or null for music without one (free metre): each bar is as long as its notes. */
+export type TimeSignature = [number, number] | null;
+
 export interface Sheet {
   id: string;
   title: string;
-  timeSignature: [number, number];
+  timeSignature: TimeSignature;
   keySignature: number;
   tempo: number;
   /**
@@ -251,27 +254,45 @@ export function noteDurationBeats(note: Pick<Note, 'duration' | 'dotted'> & { tr
   return note.triplet ? (beats * 2) / 3 : beats;
 }
 
-export function getMeasureCapacity(ts: [number, number]): number {
-  return (ts[0] / ts[1]) * 4;
+/** How many quarter beats a bar can hold: no limit without a time signature. */
+export function getMeasureCapacity(ts: TimeSignature): number {
+  return ts ? (ts[0] / ts[1]) * 4 : Infinity;
 }
 
 /** The pickup length in quarter beats, or 0 when the first bar is a full one. */
 export function pickupBeats(sheet: Pick<Sheet, 'timeSignature' | 'pickup'>): number {
+  if (!sheet.timeSignature) return 0; // Any bar may be short: the first is nothing special.
   const full = getMeasureCapacity(sheet.timeSignature);
   const pickup = sheet.pickup ?? 0;
   return pickup > BEAT_EPS && pickup < full - BEAT_EPS ? pickup : 0;
 }
 
-/** Length in quarter beats of bar `index`: the first bar is shorter when the score starts with a pickup. */
+/** How many quarter beats bar `index` can hold: the first bar holds less when the score starts with a pickup. */
 export function measureCapacity(sheet: Pick<Sheet, 'timeSignature' | 'pickup'>, index: number): number {
   return index === 0 && pickupBeats(sheet) ? pickupBeats(sheet) : getMeasureCapacity(sheet.timeSignature);
 }
 
+/** An empty bar without a time signature is drawn and played as a whole rest. */
+const EMPTY_FREE_BAR_BEATS = 4;
 
+/**
+ * How long bar `index` lasts, in quarter beats: what it can hold, or without a time
+ * signature as long as its longest voice.
+ */
+export function measureLength(sheet: Pick<Sheet, 'timeSignature' | 'pickup' | 'staves'>, index: number): number {
+  if (sheet.timeSignature) return measureCapacity(sheet, index);
+  let longest = 0;
+  for (const staff of sheet.staves) {
+    const beats = { 1: 0, 2: 0 };
+    for (const note of staff.measures[index]?.notes ?? []) if (!note.chord) beats[note.voice === 2 ? 2 : 1] += noteDurationBeats(note);
+    longest = Math.max(longest, beats[1], beats[2]);
+  }
+  return longest > BEAT_EPS ? longest : EMPTY_FREE_BAR_BEATS;
+}
 
-
-/** Length in quarter beats of one counted beat: a dotted quarter in 6/8, 9/8, 12/8; otherwise the denominator. */
-export function countedBeatLength(ts: [number, number]): number {
+/** Length in quarter beats of one counted beat: a dotted quarter in 6/8, 9/8, 12/8; otherwise the denominator (a quarter without a time signature). */
+export function countedBeatLength(ts: TimeSignature): number {
+  if (!ts) return 1;
   const [num, den] = ts;
   const unit = 4 / den;
   return den === 8 && num > 3 && num % 3 === 0 ? unit * 3 : unit;
@@ -335,10 +356,27 @@ export function createNewSheet(title = 'Untitled'): Sheet {
   };
 }
 
-export const TIME_SIGNATURES: [number, number][] = [
+export const TIME_SIGNATURES: TimeSignature[] = [
   [4, 4], [3, 4], [2, 4], [2, 2],
   [3, 2], [6, 8], [9, 8], [12, 8], [3, 8],
+  null,
 ];
+
+/** A time signature as text ("3/4", or "none"): the value of a choice, and how page text writes it. */
+export function timeSignatureKey(ts: TimeSignature): string {
+  return ts ? ts.join('/') : 'none';
+}
+
+export function timeSignatureFromKey(key: string): TimeSignature {
+  if (key === 'none') return null;
+  const [beats, unit] = key.split('/').map(Number);
+  return [beats, unit];
+}
+
+/** A time signature as people read it. */
+export function timeSignatureLabel(ts: TimeSignature): string {
+  return ts ? ts.join('/') : 'No time';
+}
 
 export const KEY_SIGNATURES = [
   { value: -7, label: 'Cb — 7♭' },

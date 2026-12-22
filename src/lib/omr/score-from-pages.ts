@@ -3,7 +3,7 @@
  * joined in order, and every bar remembers where it is on its picture, so the bars worth
  * checking can be shown next to the photo.
  */
-import { BEAT_EPS, getMeasureCapacity, type ChoirVoice } from '../music';
+import { BEAT_EPS, getMeasureCapacity, type ChoirVoice, type TimeSignature } from '../music';
 import type { DetectLayout } from '../page-detect';
 import { barBeats, type PageText } from '../score-text';
 import { buildPageReading, type PageReadingResult, type PageSymbols } from './reader';
@@ -13,7 +13,7 @@ export interface ScoreReadingOptions {
   /** Left out: as the first page looks. */
   layout?: DetectLayout;
   keySignature?: number;
-  timeSignature?: [number, number];
+  timeSignature?: TimeSignature;
 }
 
 /** Something to compare with the picture, on the bar with this index (0-based, pickup included). */
@@ -117,7 +117,7 @@ export function buildScoreReading(pages: PageSymbols[], options: ScoreReadingOpt
       title: options.title,
       layout: options.layout ?? first?.found.layout,
       keySignature: options.keySignature ?? first?.found.keySignature,
-      timeSignature: options.timeSignature ?? first?.found.timeSignature,
+      timeSignature: options.timeSignature === undefined ? first?.found.timeSignature : options.timeSignature,
     });
     first ??= result;
     return { ...size, result };

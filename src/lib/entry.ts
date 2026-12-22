@@ -26,6 +26,7 @@ import {
   chordGroups,
   clearMeasure,
   equalizeMeasureCounts,
+  groupBeats,
   groupOf,
   insertGroup,
   lastGroupBefore,
@@ -39,6 +40,7 @@ import {
   setGroupRhythm,
   setPitch,
   setTie,
+  splitMeasure,
   transposePitch,
   voiceNotes,
   type Pitch,
@@ -103,6 +105,8 @@ export type EntryCommand =
   /** Drag a note head to a staff position. */
   | { kind: 'repitch'; noteId: string; pitch: Pitch }
   | { kind: 'tie' }
+  /** End the bar here, in music without a time signature (elsewhere bars end by counting). */
+  | { kind: 'barline' }
   | { kind: 'delete' }
   | { kind: 'backspace' }
   | { kind: 'select'; noteId: string | null; toggle?: boolean }
@@ -457,6 +461,32 @@ class Draft {
     });
   }
 
+  /**
+   * End the bar after the selected or last entered note. Notes of this part that follow in
+   * the bar go into a new one, with those of the other parts; otherwise entry goes on in the
+   * next bar, made when there is none.
+   */
+  endBar(): void {
+    const { staff, sheet } = this;
+    if (!staff || sheet.timeSignature) return;
+    const focus = locateNote(sheet, this.focusNoteId());
+    const voice = focus?.voice ?? this.cursor.voice;
+    const measureIndex = focus?.measureIndex ?? this.cursor.measureIndex;
+    if (focus) {
+      const groups = chordGroups(voiceNotes(focus.measure, voice));
+      const at = groups.findIndex(group => group.some(note => note.id === focus.note.id));
+      if (at < groups.length - 1) {
+        const beat = groups.slice(0, at + 1).reduce((sum, group) => sum + groupBeats(group), 0);
+        if (!this.edit(current => splitMeasure(current, measureIndex, beat))) {
+          this.warn('Another part holds a note over this point');
+          return;
+        }
+      }
+    }
+    this.edit(current => equalizeMeasureCounts(current, measureIndex + 2));
+    this.placeCursor(focus?.staff.id ?? staff.id, measureIndex + 1, { voice });
+  }
+
   deleteSelection(): void {
     const selected = locateNote(this.sheet, this.cursor.selectedNoteId);
     if (this.cursor.selectedNoteId) {
@@ -608,6 +638,9 @@ function run(d: Draft, command: EntryCommand): void {
       return;
     case 'tie':
       d.toggleTie();
+      return;
+    case 'barline':
+      d.endBar();
       return;
     case 'delete':
       d.deleteSelection();

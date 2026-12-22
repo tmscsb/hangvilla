@@ -36,7 +36,8 @@ B: E3:q. E3:e E3:q E3:q | A3:h. r:q
 
 lyrics S: Ma- gasz- tal- juk Is- te- nün- ket
 
-- key: number of sharps (positive) or flats (negative) in the key signature. time: as printed.
+- key: number of sharps (positive) or flats (negative) in the key signature. time: as printed, or
+  "time: none" when the page prints no time signature (bars may then differ in length).
 - pickup: 1 (only when the piece starts with a short upbeat bar: its length in quarter notes).
 - staves: 2 when the page prints soprano+alto on the upper staff and tenor+bass on the
   lower one (hymn books); leave it out when every voice has its own staff.
@@ -63,7 +64,7 @@ lyrics S: Ma- gasz- tal- juk Is- te- nün- ket
 3. Go one system at a time, one bar at a time, one voice at a time. Read the pitch from
    the line or space the note head sits on, not from what the harmony suggests.
 4. Count every bar: its lengths must add up to the time signature (4 quarters in 4/4,
-   6 eighths in 6/8). The first bar may be a short upbeat (then give "pickup:"), and the
+   6 eighths in 6/8; with "time: none", all voices must agree). The first bar may be a short upbeat (then give "pickup:"), and the
    last bar is then short by the same amount. A bar that does not add up is misread: look
    again before going on.
 5. All voices of a system must have the same number of bars.

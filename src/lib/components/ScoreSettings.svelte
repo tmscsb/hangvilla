@@ -2,14 +2,15 @@
   import type { PartNameStyle } from '$lib/musicxml';
   import { app } from '$lib/state.svelte';
   import {
-    CHOIR_VOICES, CHOIR_VOICE_LABELS, CLEF_LABELS, KEY_SIGNATURES, TIME_SIGNATURES, staffLabel,
-    type ChoirVoice, type Clef,
+    CHOIR_VOICES, CHOIR_VOICE_LABELS, CLEF_LABELS, KEY_SIGNATURES, TIME_SIGNATURES, staffLabel, timeSignatureFromKey, timeSignatureKey, timeSignatureLabel,
+    type ChoirVoice, type Clef, type TimeSignature,
   } from '$lib/music';
   import { measureCount } from '$lib/editor';
   import { pickupBeats, type SharedLyrics } from '$lib/music';
 
   /** Upbeat lengths that fit a bar: 1 … (n−1) of the time signature's beat unit. */
-  function pickupOptions(ts: [number, number]): Array<{ beats: number; label: string }> {
+  function pickupOptions(ts: TimeSignature): Array<{ beats: number; label: string }> {
+    if (!ts) return [];
     const unit = 4 / ts[1];
     const name = ts[1] === 8 ? 'eighth' : ts[1] === 2 ? 'half' : ts[1] === 16 ? 'sixteenth' : 'beat';
     return Array.from({ length: Math.max(0, ts[0] - 1) }, (_, index) => {
@@ -51,10 +52,6 @@
   function voiceValue(value: string): ChoirVoice | null {
     return (CHOIR_VOICES as string[]).includes(value) ? value as ChoirVoice : null;
   }
-
-  function tsKey(ts: [number, number]): string {
-    return `${ts[0]}/${ts[1]}`;
-  }
 </script>
 
 <dialog
@@ -83,14 +80,11 @@
           <label class="field">
             <span>Time</span>
             <select
-              value={tsKey(sheet.timeSignature)}
-              onchange={(event) => {
-                const [a, b] = (event.currentTarget as HTMLSelectElement).value.split('/').map(Number);
-                app.setTimeSignature([a, b]);
-              }}
+              value={timeSignatureKey(sheet.timeSignature)}
+              onchange={(event) => app.setTimeSignature(timeSignatureFromKey((event.currentTarget as HTMLSelectElement).value))}
             >
-              {#each TIME_SIGNATURES as ts (tsKey(ts))}
-                <option value={tsKey(ts)}>{tsKey(ts)}</option>
+              {#each TIME_SIGNATURES as ts (timeSignatureKey(ts))}
+                <option value={timeSignatureKey(ts)}>{timeSignatureLabel(ts)}</option>
               {/each}
             </select>
           </label>
@@ -104,7 +98,7 @@
           </label>
           <label class="field">
             <span>Pickup bar</span>
-            <select value={String(pickupBeats(sheet))} onchange={(event) => app.setPickup(Number((event.currentTarget as HTMLSelectElement).value))}>
+            <select disabled={!sheet.timeSignature} value={String(pickupBeats(sheet))} onchange={(event) => app.setPickup(Number((event.currentTarget as HTMLSelectElement).value))}>
               <option value="0">None</option>
               {#each pickupOptions(sheet.timeSignature) as option (option.beats)}
                 <option value={String(option.beats)}>{option.label}</option>

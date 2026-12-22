@@ -1,5 +1,5 @@
 import { clampKey, clampTempo } from './score';
-import { createEmptyMeasure, createEmptyStaff, createNewSheet, durationToBeats, genId, measureCapacity, pickupBeats, keySignatureAccidentalFor, normalizeAccidentalForKey, normalizeChordFlags, noteDurationBeats, CHOIR_VOICES, type Accidental, type ChoirVoice, type Clef, type Duration, type Measure, type Note, type NoteName, type Sheet, type Staff, withVerseLyric } from './music';
+import { createEmptyMeasure, createEmptyStaff, createNewSheet, durationToBeats, genId, measureLength, pickupBeats, keySignatureAccidentalFor, normalizeAccidentalForKey, normalizeChordFlags, noteDurationBeats, CHOIR_VOICES, type Accidental, type ChoirVoice, type Clef, type Duration, type Measure, type Note, type NoteName, type Sheet, type Staff, type TimeSignature, withVerseLyric } from './music';
 import { voiceNotes, type Voice } from './editor';
 import { planScore, planVoiceMeasure, REST_SPLIT, type PlannedNote, type ScorePlan } from './notation';
 import { drawnClef, staffPartsLabel } from './parts';
@@ -116,7 +116,7 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
           '      <attributes>',
           `        <divisions>${DIVISIONS}</divisions>`,
           `        <key><fifths>${sheet.keySignature}</fifths></key>`,
-          `        <time><beats>${sheet.timeSignature[0]}</beats><beat-type>${sheet.timeSignature[1]}</beat-type></time>`,
+          `        ${timeXml(sheet, 0)}`,
           `        ${formatClefXml(drawnClef(staff))}`,
           '      </attributes>',
         );
@@ -129,6 +129,8 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
             '      </direction>',
           );
         }
+      } else if (!sheet.timeSignature && timeXml(sheet, measureIndex) !== timeXml(sheet, measureIndex - 1)) {
+        xml.push(`      <attributes>${timeXml(sheet, measureIndex)}</attributes>`);
       }
       if (repeatSource?.repeatStart) {
         xml.push('      <barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>');
@@ -137,7 +139,7 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
       const hasVoice2 = voiceNotes(measure, 2).length > 0;
       xml.push(...buildVoiceXml(sheet, staff, measureIndex, 1, measureGroups, score, options.forDrawing));
       if (hasVoice2) {
-        xml.push(`      <backup><duration>${beatsToDivisions(measureCapacity(sheet, measureIndex))}</duration></backup>`);
+        xml.push(`      <backup><duration>${beatsToDivisions(measureLength(sheet, measureIndex))}</duration></backup>`);
         xml.push(...buildVoiceXml(sheet, staff, measureIndex, 2, measureGroups, score, options.forDrawing));
       }
       groups[staffIndex].push(measureGroups);
@@ -153,6 +155,18 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
 
   xml.push('</score-partwise>');
   return { xml: xml.join('\n'), groups, measureCount: measureTotal };
+}
+
+/**
+ * The <time> of a bar. Without a time signature every bar says how long it is, but the sign
+ * is not printed: programs that count bars (the engraver too) get the right length.
+ */
+function timeXml(sheet: Sheet, measureIndex: number): string {
+  const time = ([beats, unit]: [number, number]) => `<beats>${beats}</beats><beat-type>${unit}</beat-type></time>`;
+  if (sheet.timeSignature) return `<time>${time(sheet.timeSignature)}`;
+  const quarters = measureLength(sheet, measureIndex);
+  const unit = [4, 8, 16, 32].find(candidate => Math.abs(quarters * candidate / 4 - Math.round(quarters * candidate / 4)) < 1e-6) ?? 32;
+  return `<time print-object="no">${time([Math.ceil(quarters * unit / 4 - 1e-6), unit])}`;
 }
 
 /** Print one voice of one bar as planned by the notation module. */
@@ -264,7 +278,10 @@ export function parseMusicXml(xmlText: string): Sheet {
 
   let globalTempo = imported.tempo;
   let globalKey = imported.keySignature;
-  let globalTime: [number, number] = imported.timeSignature;
+  let globalTime: TimeSignature = imported.timeSignature;
+  // Times that are all hidden, or "senza misura": the page shows none, and bars are as long as their notes.
+  let hiddenTimes = 0;
+  let shownTimes = 0;
   const partNames = new Map<string, string>();
   for (const part of Array.from(score.querySelectorAll('part-list > score-part'))) {
     partNames.set(part.getAttribute('id') ?? '', textContent(part.querySelector('part-name')));
@@ -285,6 +302,10 @@ export function parseMusicXml(xmlText: string): Sheet {
         const fifthsText = textContent(attributes.querySelector('key > fifths'));
         const beatsText = textContent(attributes.querySelector('time > beats'));
         const beatTypeText = textContent(attributes.querySelector('time > beat-type'));
+        for (const time of Array.from(attributes.querySelectorAll('time'))) {
+          if (time.getAttribute('print-object') === 'no' || time.querySelector('senza-misura')) hiddenTimes++;
+          else shownTimes++;
+        }
         if (divisionsText) divisions = Math.max(1, parseInt(divisionsText, 10) || divisions);
         if (stavesText) staffCount = Math.max(1, Math.min(4, parseInt(stavesText, 10) || staffCount));
         if (fifthsText) key = globalKey = clampKey(parseInt(fifthsText, 10) || 0);
@@ -346,7 +367,7 @@ export function parseMusicXml(xmlText: string): Sheet {
 
   if (imported.staves.length === 0) imported.staves = [createEmptyStaff('treble')];
   imported.keySignature = globalKey;
-  imported.timeSignature = globalTime;
+  imported.timeSignature = hiddenTimes && !shownTimes ? null : globalTime;
   imported.tempo = globalTempo;
   return imported;
 }

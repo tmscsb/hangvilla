@@ -13,7 +13,7 @@
  * Step 2 is the slow part (a second or two per staff on a laptop, more on a phone), so it
  * is separate from step 3: choosing another layout or key afterwards re-does only 3 and 4.
  */
-import { getMeasureCapacity, type Clef } from '../music';
+import { getMeasureCapacity, type Clef, type TimeSignature } from '../music';
 import { keyAlter, partsToReading, type PartMeasure } from '../omr-musicxml';
 import { detectPage, type DetectLayout, type PageDetection } from '../page-detect';
 import { compareReadings, readDetection, type BarBox } from '../page-read';
@@ -38,7 +38,7 @@ export interface PageReadingOptions {
   /** Sharps (+) or flats (−); read from the page when left out. */
   keySignature?: number;
   /** Read from the page (from how long the bars are) when left out. */
-  timeSignature?: [number, number];
+  timeSignature?: TimeSignature;
 }
 
 export interface PageReadingResult {
@@ -192,7 +192,7 @@ export function buildPageReading(read: PageSymbols, options: PageReadingOptions 
     const beats = typical * unit;
     if (Number.isInteger(beats) && beats >= 1 && beats <= 12 && [2, 4, 8, 16].includes(unit)) { foundTime = [beats, unit]; break; }
   }
-  const timeSignature = options.timeSignature ?? foundTime;
+  const timeSignature = options.timeSignature === undefined ? foundTime : options.timeSignature;
 
   const reading = partsToReading({ parts, keySignature, timeSignature, title: options.title }, { layout, title: options.title, height: read.height });
   const clefOf = (part: number) => staffs[part]?.clef;

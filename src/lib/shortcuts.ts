@@ -49,6 +49,7 @@ export const SHORTCUT_HELP: Array<{ group: string; items: ShortcutHelp[] }> = [
     group: 'Measures & playback',
     items: [
       { keys: 'Ctrl + B', action: 'Add a measure at the end' },
+      { keys: '|', action: 'End the measure here (when there is no time signature)' },
       { keys: 'Insert', action: 'Insert a measure before the cursor' },
       { keys: 'Ctrl + Delete', action: 'Delete the selected measure' },
       { keys: 'Ctrl + C / Ctrl + V', action: 'Copy / paste a measure' },
@@ -186,6 +187,9 @@ export function handleEditorKey(event: KeyboardEvent, host: ShortcutHost): boole
       return true;
     case '.':
       app.run({ kind: 'dot' });
+      return true;
+    case '|':
+      app.run({ kind: 'barline' });
       return true;
     case '+':
       app.run({ kind: 'tie' });

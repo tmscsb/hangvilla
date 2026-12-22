@@ -6,7 +6,7 @@
   import { untrack } from 'svelte';
   import { app } from '$lib/state.svelte';
   import { choirOnTwoStaves } from '$lib/editor';
-  import { KEY_SIGNATURES, TIME_SIGNATURES } from '$lib/music';
+  import { KEY_SIGNATURES, TIME_SIGNATURES, timeSignatureFromKey, timeSignatureKey, timeSignatureLabel } from '$lib/music';
   import type { DetectLayout } from '$lib/page-detect';
   import { pageTextToSheet } from '$lib/score-text';
   import { AI_PAGE_GUIDE, APP_ADDRESS } from '$lib/assistant-guide';
@@ -84,7 +84,7 @@
       title: title.trim() || 'Untitled',
       ...(layoutChoice === 'auto' ? {} : { layout: layoutChoice }),
       ...(keyChoice === 'auto' ? {} : { keySignature: keyChoice }),
-      ...(timeChoice === 'auto' ? {} : { timeSignature: timeChoice.split('/').map(Number) as [number, number] }),
+      ...(timeChoice === 'auto' ? {} : { timeSignature: timeSignatureFromKey(timeChoice) }),
     });
   });
   const barsToCheck = $derived(new Set(reading?.checks.map(check => check.measure)).size);
@@ -409,8 +409,8 @@
             <span>Time</span>
             <select bind:value={timeChoice}>
               <option value="auto">Auto ({reading.found.timeSignature.join('/')})</option>
-              {#each TIME_SIGNATURES as time (time.join('/'))}
-                <option value={time.join('/')}>{time.join('/')}</option>
+              {#each TIME_SIGNATURES as time (timeSignatureKey(time))}
+                <option value={timeSignatureKey(time)}>{timeSignatureLabel(time)}</option>
               {/each}
             </select>
           </label>

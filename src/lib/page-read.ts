@@ -2,7 +2,7 @@
  * Reading a page: Auto-detect's findings (page-detect) as page text (score-text), with
  * where each bar sits on the picture so the bars worth checking can be cut out and shown.
  */
-import { getMeasureCapacity, noteDurationBeats, staffStepToNote, type ChoirVoice, type Duration } from './music';
+import { getMeasureCapacity, noteDurationBeats, staffStepToNote, type ChoirVoice, type Duration, type TimeSignature } from './music';
 import { detectionToRows, type DetectLayout, type DetectedRowPlan, type PageDetection } from './page-detect';
 import { checkPage, type BarProblem, type PageText, type PageTextVoiceLine } from './score-text';
 
@@ -27,7 +27,7 @@ export interface PageReading {
 export interface ReadOptions {
   title?: string;
   keySignature?: number;
-  timeSignature?: [number, number];
+  timeSignature?: TimeSignature;
   layout?: DetectLayout;
 }
 
@@ -35,7 +35,7 @@ const LETTER: Record<Duration, string> = { '1': 'w', '2': 'h', '4': 'q', '8': 'e
 
 export function readDetection(detection: PageDetection, options: ReadOptions = {}): PageReading {
   const layout = options.layout ?? 'satb-2';
-  const timeSignature = options.timeSignature ?? [4, 4];
+  const timeSignature = options.timeSignature === undefined ? [4, 4] as TimeSignature : options.timeSignature;
   // The clef a photographed page most likely prints, which can differ from the app's default
   // (choirVoiceClef): a tenor on a staff of its own is usually written in treble 8vb.
   const plans = detectionToRows(detection, layout, voice => (voice === 'tenor' ? 'treble8' : voice === 'bass' ? 'bass' : 'treble'));
@@ -102,7 +102,7 @@ export function readDetection(detection: PageDetection, options: ReadOptions = {
   const full = getMeasureCapacity(timeSignature);
   const firstBeats = (page.systems[0] ?? []).map(line => beatsOf(line.bars[0] ?? ''));
   const longest = Math.max(0, ...firstBeats);
-  if (firstBeats.length && longest > 0 && longest < full && firstBeats.every(beats => beats <= longest)) page.pickup = longest;
+  if (timeSignature && firstBeats.length && longest > 0 && longest < full && firstBeats.every(beats => beats <= longest)) page.pickup = longest;
 
   const boxes = rawBoxes.map((box, index) => ({ ...box, bar: page.pickup ? index : index + 1 }));
   return { page, problems: checkPage(page), boxes };

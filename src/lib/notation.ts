@@ -12,7 +12,7 @@ import {
   countedBeatLength,
   getMeasureCapacity,
   keySignatureAccidentalFor,
-  measureCapacity,
+  measureLength,
   noteDurationBeats,
   noteLyrics,
   type Accidental,
@@ -21,6 +21,7 @@ import {
   type Note,
   type Sheet,
   type Staff,
+  type TimeSignature,
 } from './music';
 import { drawnClef, staffHasVoice2, type Voice } from './parts';
 
@@ -138,7 +139,8 @@ export function staffStep(note: Pick<Note, 'noteName' | 'octave'>, clef: Clef): 
  * Eighths and sixteenths are beamed by the counted beat (a dotted quarter in 6/8, 9/8,
  * 12/8); in 3/8 the whole bar is one group, in other x/8 times a quarter.
  */
-export function beamUnit(timeSignature: [number, number]): number {
+export function beamUnit(timeSignature: TimeSignature): number {
+  if (!timeSignature) return countedBeatLength(timeSignature);
   const [count, unit] = timeSignature;
   if (unit === 8) return count % 3 === 0 ? 1.5 : 1;
   return countedBeatLength(timeSignature);
@@ -148,7 +150,7 @@ export function beamUnit(timeSignature: [number, number]): number {
 function beamRuns(sheet: Sheet, measureIndex: number, roots: Note[]): Note[][] {
   const unit = beamUnit(sheet.timeSignature);
   // A pickup bar is the end of a full bar: its beats sit on the full bar's grid.
-  const gridOffset = getMeasureCapacity(sheet.timeSignature) - measureCapacity(sheet, measureIndex);
+  const gridOffset = sheet.timeSignature ? getMeasureCapacity(sheet.timeSignature) - measureLength(sheet, measureIndex) : 0;
   const runs: Note[][] = [];
   let run: Note[] = [];
   let runBeat = -1;
@@ -320,11 +322,11 @@ export function planVoiceMeasure(sheet: Sheet, staff: Staff, measureIndex: numbe
     });
   });
 
-  const capacity = measureCapacity(sheet, measureIndex);
-  const remaining = Math.max(0, capacity - used);
+  const length = measureLength(sheet, measureIndex);
+  const remaining = Math.max(0, length - used);
   const padding = splitRest(remaining).map(rest => ({
     ...rest,
-    wholeBar: groups.length === 0 && voice === 1 && Math.abs(remaining - capacity) < 1e-6,
+    wholeBar: groups.length === 0 && voice === 1 && Math.abs(remaining - length) < 1e-6,
   }));
   return { groups: planned, padding };
 }

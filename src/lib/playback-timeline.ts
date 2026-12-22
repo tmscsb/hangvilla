@@ -1,4 +1,4 @@
-import { countedBeatLength, getMeasureCapacity, measureCapacity, noteDurationBeats, type Measure, type Note, type Sheet } from '$lib/music';
+import { countedBeatLength, getMeasureCapacity, measureLength, noteDurationBeats, type Measure, type Note, type Sheet, type TimeSignature } from '$lib/music';
 import { chordGroups, contentMeasureCount, midiOf, tieLandsOn, voiceNotes, type Voice } from '$lib/editor';
 
 export interface TimelineNote {
@@ -24,6 +24,8 @@ export interface PlaybackTimeline {
   totalBeats: number;
   /** Beats of a bar already gone when playback starts (a pickup starts late in its bar), for accents. */
   barOffset: number;
+  /** Where each bar played starts: what the accents follow when there is no time signature. */
+  barStarts: number[];
 }
 
 /** Written measure order with simple repeats (each repeat played twice). */
@@ -60,7 +62,7 @@ export function buildPlaybackTimeline(
   let totalBeats = 0;
   for (const measureIndex of order) {
     starts.push(totalBeats);
-    totalBeats += measureCapacity(sheet, measureIndex);
+    totalBeats += measureLength(sheet, measureIndex);
   }
 
   const staffFilter = options.staffIds ? new Set(options.staffIds) : null;
@@ -127,13 +129,19 @@ export function buildPlaybackTimeline(
   const click = countedBeatLength(sheet.timeSignature);
   const beats: TimelineBeat[] = [];
   // Clicks keep counting the bar's beats: a pickup's clicks are the last beats of a bar.
-  const offset = order[0] === 0 ? capacity - measureCapacity(sheet, 0) : 0;
-  for (let beat = 0; beat < totalBeats - 1e-6; beat += click) {
+  const offset = sheet.timeSignature && order[0] === 0 ? capacity - measureLength(sheet, 0) : 0;
+  if (!sheet.timeSignature) {
+    // Bars of any length: every bar is counted from its own start.
+    starts.forEach((barStart, position) => {
+      const barEnd = starts[position + 1] ?? totalBeats;
+      for (let beat = barStart; beat < barEnd - 1e-6; beat += click) beats.push({ beat, accent: beat === barStart });
+    });
+  } else for (let beat = 0; beat < totalBeats - 1e-6; beat += click) {
     const inBar = (beat + offset) % capacity;
     beats.push({ beat, accent: Math.abs(inBar) < 1e-6 || Math.abs(inBar - capacity) < 1e-6 });
   }
 
-  return { notes, frames, beats, totalBeats, barOffset: offset };
+  return { notes, frames, beats, totalBeats, barOffset: offset, barStarts: starts };
 }
 
 /** Index of the bar (in play order) that contains `beat`. */
@@ -179,9 +187,9 @@ export function gate(durationSec: number): number {
 }
 
 /** Accent: the first beat of a bar loudest, other beats a little, offbeats least. */
-export function velocity(beat: number, timeSignature: [number, number]): number {
+export function velocity(beat: number, timeSignature: TimeSignature): number {
   const capacity = getMeasureCapacity(timeSignature);
-  const inMeasure = ((beat % capacity) + capacity) % capacity;
+  const inMeasure = timeSignature ? ((beat % capacity) + capacity) % capacity : beat;
   if (inMeasure < 0.001) return 0.84;
   return Math.abs(inMeasure - Math.round(inMeasure)) < 0.001 ? 0.76 : 0.68;
 }
@@ -189,7 +197,7 @@ export function velocity(beat: number, timeSignature: [number, number]): number 
 /** A timeline's notes as sounds in seconds (as live playback plays them), with their part. */
 export function timelineSounds(
   timeline: PlaybackTimeline,
-  timeSignature: [number, number],
+  timeSignature: TimeSignature,
   secPerBeat: number,
 ): Array<{ staffId: string; voice: Voice; midi: number; time: number; duration: number; velocity: number }> {
   return timeline.notes.map(note => ({
@@ -198,7 +206,7 @@ export function timelineSounds(
     midi: note.midi,
     time: note.beat * secPerBeat,
     duration: gate(note.beats * secPerBeat),
-    velocity: velocity(note.beat + timeline.barOffset, timeSignature),
+    velocity: velocity(timeSignature ? note.beat + timeline.barOffset : note.beat - (timeline.barStarts[positionAt(timeline.barStarts, note.beat)] ?? 0), timeSignature),
   }));
 }
 
@@ -211,7 +219,7 @@ export type TimedSound = ReturnType<typeof timelineSounds>[number];
  * round starts exactly where the last one ends: the next round is booked as soon as its
  * start comes within the look-ahead, not after the previous one has finished.
  */
-export function createRoundScheduler(timeline: PlaybackTimeline, timeSignature: [number, number], secPerBeat: number, start: number, loop: boolean) {
+export function createRoundScheduler(timeline: PlaybackTimeline, timeSignature: TimeSignature, secPerBeat: number, start: number, loop: boolean) {
   const sounds = timelineSounds(timeline, timeSignature, secPerBeat);
   const clicks = timeline.beats.map(beat => ({ time: beat.beat * secPerBeat, accent: beat.accent }));
   const roundSec = timeline.totalBeats * secPerBeat;

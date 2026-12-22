@@ -6,7 +6,7 @@
  * Lyric strings: a syllable that a word continues after ends in "-" ("Csen-"); verse 1 is
  * `note.lyric`, verse 2… `note.verses` (see noteLyrics / withVerseLyric in music.ts).
  */
-import { getMeasureCapacity, measureCapacity, noteDurationBeats, noteLyrics, withVerseLyric, type Measure, type Note, type Sheet, type Staff } from './music';
+import { getMeasureCapacity, measureLength, noteDurationBeats, noteLyrics, withVerseLyric, type Measure, type Note, type Sheet, type Staff } from './music';
 import { noteVoice, staffHasVoice2, type Voice } from './parts';
 
 export { noteLyrics, withVerseLyric };
@@ -110,12 +110,13 @@ interface SungSyllable {
  * part's words go above the staff and the lower part's below it, for the whole phrase and
  * never from the middle of a word.
  */
-export function lyricPlaces(sheet: Pick<Sheet, 'timeSignature' | 'pickup'>, staff: Staff): Map<string, LyricPlace> {
+export function lyricPlaces(sheet: Pick<Sheet, 'timeSignature' | 'pickup' | 'staves'>, staff: Staff): Map<string, LyricPlace> {
   const places = new Map<string, LyricPlace>();
   if (!staffHasVoice2(staff)) return places;
   const barStarts: number[] = [];
-  staff.measures.reduce((at, _, index) => (barStarts.push(at), at + measureCapacity(sheet, index)), 0);
-  const bar = getMeasureCapacity(sheet.timeSignature);
+  staff.measures.reduce((at, _, index) => (barStarts.push(at), at + measureLength(sheet, index)), 0);
+  // How far "nearby" reaches: a bar, or a whole note where bars have no fixed length.
+  const bar = getMeasureCapacity(sheet.timeSignature ?? [4, 4]);
 
   const [upper, lower] = ([1, 2] as Voice[]).map(voice => sungSyllables(staff, voice, barStarts));
   if (!upper.sung.length || !lower.sung.length) return places;
