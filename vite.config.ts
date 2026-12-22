@@ -80,6 +80,20 @@ function assistantGuide(): Plugin {
 }
 
 /**
+ * Which build this is, shown at the foot of the scores drawer: the date and time of its
+ * commit and the commit's short hash (from git, or from the host's build environment).
+ */
+function buildStamp(): { date: string; commit: string } {
+  const git = (...args: string[]) => {
+    try { return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
+  };
+  const commit = git('rev-parse', '--short=7', 'HEAD') || (process.env.CF_PAGES_COMMIT_SHA ?? '').slice(0, 7) || 'unknown';
+  const committed = git('log', '-1', '--format=%cI');
+  const when = committed ? new Date(committed) : new Date();
+  return { date: when.toISOString().slice(0, 16).replace('T', ' '), commit };
+}
+
+/**
  * Lets the note reader use several processor cores (shared memory between its threads),
  * which browsers only allow on pages shut off from other sites like this. The same headers
  * are in public/_headers for the published site.
@@ -90,6 +104,7 @@ const isolation = {
 };
 
 export default defineConfig({
+  define: { __BUILD__: JSON.stringify(buildStamp()) },
   server: { headers: isolation },
   preview: { headers: isolation },
   plugins: [

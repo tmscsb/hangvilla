@@ -251,6 +251,7 @@
     {#if !pwa.online}
       <p class="sheet-offline">No connection: everything here still works.</p>
     {/if}
+    <p class="sheet-version" title="The version of Hangvilla you are using: date (UTC) and commit">Version {__BUILD__.date} · {__BUILD__.commit}</p>
   </div>
 </aside>
 
@@ -431,6 +432,14 @@
     margin: 18px 10px;
     color: var(--ink-3);
     font: 500 13px Inter, ui-sans-serif, system-ui, sans-serif;
+  }
+
+  .sheet-version {
+    margin: 10px 0 0;
+    color: var(--ink-3);
+    font: 500 10.5px 'JetBrains Mono', ui-monospace, monospace;
+    text-align: center;
+    user-select: text;
   }
 
   .sheet-install {
