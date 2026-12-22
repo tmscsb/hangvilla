@@ -9,8 +9,6 @@ export interface TimelineNote {
   /** Start and length in quarter-note beats from the start of playback. */
   beat: number;
   beats: number;
-  /** Notes highlighted while this event sounds (tie continuations included). */
-  highlightIds: string[];
 }
 
 export interface TimelineBeat {
@@ -91,7 +89,6 @@ export function buildPlaybackTimeline(
                 midi: midiOf(note, sheet.keySignature),
                 beat: measureStart + beat,
                 beats: length + chain.reduce((sum, entry) => sum + entry.beats, 0),
-                highlightIds: [note.id, ...chain.map(entry => entry.id)],
               });
             }
           }
@@ -103,39 +100,29 @@ export function buildPlaybackTimeline(
 
   notes.sort((a, b) => a.beat - b.beat || a.midi - b.midi);
 
-  // Highlight frames: every onset of any note (including tie continuations) in any staff.
-  const onsets = new Map<number, Set<string>>();
+  // Highlight frames: one at every onset (rests too) in any staff. Each written note is lit for its
+  // own length, however the other parts move; in a tie the light passes to the next written note.
+  const onsets = new Set<number>();
+  const spans: Array<{ noteId: string; beat: number; end: number }> = [];
   for (const staff of sheet.staves) {
     if (staffFilter && !staffFilter.has(staff.id)) continue;
     for (const voice of [1, 2] as const) {
       order.forEach((measureIndex, position) => {
-        let beat = 0;
+        let beat = starts[position];
         for (const group of chordGroups(voiceNotes(staff.measures[measureIndex], voice))) {
-          const key = round(starts[position] + beat);
-          const set = onsets.get(key) ?? new Set<string>();
-          if (!group[0].isRest) group.forEach(note => set.add(note.id));
-          onsets.set(key, set);
-          beat += noteDurationBeats(group[0]);
+          const end = beat + noteDurationBeats(group[0]);
+          onsets.add(round(beat));
+          if (!group[0].isRest) for (const note of group) spans.push({ noteId: note.id, beat, end });
+          beat = end;
         }
       });
     }
   }
-  const frameBeats = [...onsets.keys()].sort((a, b) => a - b);
-  const frames = frameBeats.map(frameBeat => {
-    const sounding = notes
-      .filter(note => note.beat <= frameBeat + 1e-6 && note.beat + note.beats > frameBeat + 1e-6)
-      .flatMap(note => {
-        // Show only the currently sounding written note of a tie chain.
-        const onsetIds = onsets.get(frameBeat)!;
-        const current = note.highlightIds.filter(id => onsetIds.has(id));
-        return current.length ? current : [];
-      });
-    return {
-      beat: frameBeat,
-      noteIds: [...new Set([...sounding, ...onsets.get(frameBeat)!])],
-      measureIndex: order[positionAt(starts, frameBeat)] ?? 0,
-    };
-  });
+  const frames = [...onsets].sort((a, b) => a - b).map(frameBeat => ({
+    beat: frameBeat,
+    noteIds: spans.filter(span => span.beat <= frameBeat + 1e-4 && span.end > frameBeat + 1e-4).map(span => span.noteId),
+    measureIndex: order[positionAt(starts, frameBeat)] ?? 0,
+  }));
 
   const click = countedBeatLength(sheet.timeSignature);
   const beats: TimelineBeat[] = [];
