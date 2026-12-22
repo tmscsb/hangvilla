@@ -1,13 +1,10 @@
 <script lang="ts">
-  import { readNumber, writePref } from '$lib/prefs';
-  import { untrack } from 'svelte';
+    import { untrack } from 'svelte';
   import { app } from '$lib/state.svelte';
-  import { PRINT_SCALE_DEFAULT, PRINT_SCALE_MAX, PRINT_SCALE_MIN, clearPrintPages, downloadBlob, exportSheet, sanitizeFilename, printSheet, renderPrintPages, svgObjectUrl, type ExportFormat, type PaperSize } from '$lib/export';
+  import { PRINT_SCALE_PER_ZOOM, clearPrintPages, downloadBlob, exportSheet, sanitizeFilename, printSheet, renderPrintPages, svgObjectUrl, type ExportFormat, type PaperSize } from '$lib/export';
   import { renderPiano } from '$lib/audio';
   import Printer from '@lucide/svelte/icons/printer';
-  import Minus from '@lucide/svelte/icons/minus';
-  import Plus from '@lucide/svelte/icons/plus';
-  import X from '@lucide/svelte/icons/x';
+      import X from '@lucide/svelte/icons/x';
   import FileDown from '@lucide/svelte/icons/file-down';
   import FileImage from '@lucide/svelte/icons/file-image';
   import FileCode from '@lucide/svelte/icons/file-code';
@@ -31,38 +28,31 @@
   let title = $state('');
   let composer = $state('');
   let busy = $state(false);
-  // Print size: remembered between visits.
-  let scale = $state(readScale());
+  // Print size follows the size of the score on the page.
+  const scale = $derived(app.scoreZoom * PRINT_SCALE_PER_ZOOM);
   let previews = $state<string[]>([]);
   let previewing = $state(false);
-  // Parts left out of the printout (all printed when the dialog opens).
-  let hiddenParts = $state<string[]>([]);
-  const parts = $derived(sheet ? scoreParts(sheet) : []);
-
-  function togglePart(key: string): void {
-    if (hiddenParts.includes(key)) hiddenParts = hiddenParts.filter(other => other !== key);
-    else if (hiddenParts.length < parts.length - 1) hiddenParts = [...hiddenParts, key];
-  }
-
-  function readScale(): number {
-    return readNumber('printSize', PRINT_SCALE_MIN, PRINT_SCALE_MAX, PRINT_SCALE_DEFAULT);
-  }
-
-  function setScale(value: number) {
-    scale = Math.max(PRINT_SCALE_MIN, Math.min(PRINT_SCALE_MAX, Math.round(value * 20) / 20));
-    writePref('printSize', scale);
-  }
+  // What goes out is what is on the page: parts and verses hidden while reading stay out.
+  const printed = $derived(app.drawnSheet);
+  const leftOut = $derived.by(() => {
+    if (app.mode !== 'view' || !sheet) return '';
+    const hiddenParts = app.hiddenPartKeys;
+    const names = scoreParts(sheet).filter(part => hiddenParts.includes(partKey(part))).map(part => part.label);
+    const verses = [...app.hiddenVerseNumbers].sort((a, b) => a - b).map(verse => `verse ${verse}`);
+    return [...names, ...verses].join(', ');
+  });
 
   // Live preview of the printed pages: redrawn (shortly after the last change) when the size, paper or title change.
   let previewVersion = 0;
   $effect(() => {
     if (!open || !sheet || format !== 'pdf') return;
-    const options = { paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames, hiddenParts: [...hiddenParts] };
+    const options = { paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames };
+    const page = printed;
     const version = ++previewVersion;
     previewing = true;
     const timer = setTimeout(async () => {
       try {
-        const pages = await renderPrintPages(sheet, options);
+        const pages = await renderPrintPages(page, options);
         if (version !== previewVersion) return;
         previews.forEach(url => URL.revokeObjectURL(url));
         previews = pages.map(svgObjectUrl);
@@ -89,7 +79,7 @@
     busy = true;
     error = null;
     try {
-      await printSheet(sheet, { paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames, hiddenParts });
+      await printSheet(printed, { paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames });
     } catch (e) {
       error = (e as Error).message ?? 'Printing failed';
     } finally {
@@ -108,7 +98,6 @@
   $effect(() => {
     if (open && sheet) {
       title = sheet.title;
-      hiddenParts = [];
       error = null;
       audioFiles = [];
       chosenMixes = audioMixes(sheet).map(mix => mix.key);
@@ -180,7 +169,7 @@
     busy = true;
     error = null;
     try {
-      await exportSheet(sheet, { format, paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames, hiddenParts });
+      await exportSheet(printed, { format, paper, scale, title: title.trim() || sheet.title, composer: composer.trim() || undefined, partNames: app.partNames });
       onClose();
     } catch (e) {
       error = (e as Error).message ?? 'Export failed';
@@ -198,12 +187,12 @@
   ></button>
 
   <div
-    class="fixed left-1/2 top-1/2 z-[61] w-[min(92vw,460px)] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5 shadow-[0_24px_60px_rgb(18_24_29/0.18)]"
+    class="fixed left-1/2 top-1/2 z-[61] flex max-h-[calc(100dvh-16px)] w-[min(94vw,460px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-[var(--line)] bg-[var(--surface)] shadow-[0_24px_60px_rgb(18_24_29/0.18)]"
     role="dialog"
     aria-labelledby="export-title"
     aria-modal="true"
   >
-    <div class="flex items-center justify-between gap-3 mb-4">
+    <div class="flex flex-none items-center justify-between gap-3 px-4 pt-3 pb-2">
       <h2 id="export-title" class="font-serif text-[18px] font-semibold text-[var(--ink)]">Export sheet</h2>
       <button
         class="grid h-8 w-8 place-items-center rounded-md text-[var(--ink-3)] hover:bg-[var(--surface-2)] hover:text-[var(--ink-2)] focus-visible:outline-2 focus-visible:outline-[color:color-mix(in_oklch,_var(--accent)_60%,_transparent)]"
@@ -214,7 +203,7 @@
       </button>
     </div>
 
-    <div class="flex flex-col gap-4">
+    <div class="flex min-h-0 flex-col gap-3 overflow-y-auto px-4 pb-3">
       <!-- Title -->
       <label class="flex flex-col gap-1.5">
         <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Title</span>
@@ -240,7 +229,7 @@
       <!-- Format -->
       <div class="flex flex-col gap-1.5">
         <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Format</span>
-        <div class="grid grid-cols-3 gap-2">
+        <div class="grid grid-cols-6 gap-1.5">
           {#each [
             { v: 'pdf' as const, label: 'PDF', Icon: FileDown },
             { v: 'png' as const, label: 'PNG', Icon: FileImage },
@@ -251,7 +240,7 @@
           ] as opt}
             {@const active = format === opt.v}
             <button
-              class="flex flex-col items-center justify-center gap-1.5 rounded-lg border px-2 py-3 transition-all
+              class="flex flex-col items-center justify-center gap-1 rounded-lg border px-1 py-2 transition-all
                 {active
                   ? 'border-[color:color-mix(in_oklch,_var(--accent)_70%,_black)] bg-[var(--accent)] text-[var(--key-white)] shadow-[0_3px_12px_color-mix(in_oklch,_var(--accent)_28%,_transparent)]'
                   : 'border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[color:color-mix(in_oklch,_var(--muted)_55%,_var(--line))] hover:bg-[color:color-mix(in_oklch,_var(--surface-2)_54%,_white)]'}"
@@ -259,30 +248,14 @@
               aria-pressed={active}
             >
               <opt.Icon size={18} strokeWidth={1.8} />
-              <span class="text-[12px] font-semibold">{opt.label}</span>
+              <span class="text-[11px] font-semibold">{opt.label}</span>
             </button>
           {/each}
         </div>
       </div>
 
-      {#if format !== 'audio' && parts.length > 1}
-        <div class="flex flex-col gap-1.5">
-          <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Parts</span>
-          <div class="flex flex-wrap gap-1.5">
-            {#each parts as part (partKey(part))}
-              {@const on = !hiddenParts.includes(partKey(part))}
-              <button
-                class="h-8 rounded-full border px-3 text-[12px] font-semibold transition-colors {on ? 'border-[var(--accent)] bg-[color:color-mix(in_oklch,_var(--accent)_12%,_var(--surface))] text-[var(--ink)]' : 'border-[var(--line)] text-[var(--ink-3)] line-through'}"
-                onclick={() => togglePart(partKey(part))}
-                aria-pressed={on}
-                title={on ? `Leave ${part.label} out` : `Print ${part.label}`}
-              >{part.label}</button>
-            {/each}
-          </div>
-          {#if hiddenParts.length}
-            <span class="text-[11px] text-[var(--ink-3)]">Left out: {parts.filter(part => hiddenParts.includes(partKey(part))).map(part => part.label).join(', ')}. The score itself is not changed.</span>
-          {/if}
-        </div>
+      {#if format !== 'audio' && leftOut}
+        <p class="text-[11px] text-[var(--ink-3)]">As on the page, without: {leftOut}.</p>
       {/if}
 
       <!-- Paper size (only for PDF) -->
@@ -302,25 +275,16 @@
         </div>
       {/if}
 
-      {#if format === 'pdf' || format === 'png' || format === 'svg'}
+      {#if format === 'pdf'}
         <div class="flex flex-col gap-1.5">
-          <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Size of notes and lyrics</span>
-          <div class="flex items-center gap-2">
-            <button class="grid h-9 w-9 place-items-center rounded-lg border border-[var(--line)] text-[var(--ink-2)] hover:bg-[var(--surface-2)] disabled:opacity-40" onclick={() => setScale(scale - 0.05)} disabled={scale <= PRINT_SCALE_MIN} aria-label="Smaller"><Minus size={15} strokeWidth={1.8} /></button>
-            <input class="flex-1 accent-[var(--accent)]" type="range" min={PRINT_SCALE_MIN} max={PRINT_SCALE_MAX} step="0.05" value={scale} oninput={event => setScale(Number(event.currentTarget.value))} aria-label="Size of notes and lyrics" />
-            <button class="grid h-9 w-9 place-items-center rounded-lg border border-[var(--line)] text-[var(--ink-2)] hover:bg-[var(--surface-2)] disabled:opacity-40" onclick={() => setScale(scale + 0.05)} disabled={scale >= PRINT_SCALE_MAX} aria-label="Larger"><Plus size={15} strokeWidth={1.8} /></button>
-            <span class="w-11 text-right text-[12px] font-semibold tabular-nums text-[var(--ink-2)]">{Math.round(scale * 100)}%</span>
-          </div>
-          {#if format === 'pdf'}
             <div class="flex items-start gap-2 overflow-x-auto rounded-lg bg-[var(--surface-2)] p-2" class:opacity-60={previewing}>
               {#each previews as url, index (url)}
-                <img src={url} alt="Page {index + 1}" class="h-[150px] w-auto flex-none rounded-sm bg-white shadow-[0_1px_4px_rgb(18_24_29/0.18)]" />
+                <img src={url} alt="Page {index + 1}" class="h-[120px] w-auto flex-none rounded-sm bg-white shadow-[0_1px_4px_rgb(18_24_29/0.18)]" />
               {:else}
-                <span class="h-[150px] text-[12px] text-[var(--ink-3)]">Laying out pages…</span>
+                <span class="h-[120px] text-[12px] text-[var(--ink-3)]">Laying out pages…</span>
               {/each}
             </div>
-            <span class="text-[11px] text-[var(--ink-3)]">{previews.length} {previews.length === 1 ? 'page' : 'pages'}. Bigger notes fit fewer bars on a line.</span>
-          {/if}
+            <span class="text-[11px] text-[var(--ink-3)]">{previews.length} {previews.length === 1 ? 'page' : 'pages'}, at the score size set on the page ({Math.round(app.scoreZoom * 100)}%).</span>
         </div>
       {/if}
 
@@ -365,7 +329,9 @@
         <p class="text-[12px] text-[var(--accent)]">{error}</p>
       {/if}
 
-      <div class="flex items-center justify-end gap-2 pt-2">
+    </div>
+
+    <div class="flex flex-none flex-wrap items-center justify-end gap-2 border-t border-[var(--line)] px-4 py-3">
         <button class="btn btn-ghost" onclick={onClose} disabled={busy}>Cancel</button>
         {#if format === 'pdf'}
           <button class="btn" onclick={handlePrint} disabled={busy}><Printer size={14} strokeWidth={1.8} />Print</button>
@@ -384,7 +350,6 @@
           {busy ? 'Exporting…' : format === 'audio' ? 'Make audio' : format === 'pdf' ? 'Download PDF' : 'Download'}
         </button>
         {/if}
-      </div>
     </div>
   </div>
 {/if}

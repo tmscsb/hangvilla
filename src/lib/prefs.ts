@@ -11,7 +11,6 @@ export const PREF_KEYS = {
   keyHints: 'hangvilla-key-hints',
   others: 'hangvilla-others',
   entry: 'hangvilla-entry',
-  printSize: 'hangvilla-print-size',
   traceGuides: 'hangvilla-trace-guides',
   traceView: 'hangvilla-trace-view',
   traceDarkness: 'hangvilla-trace-darkness',

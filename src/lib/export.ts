@@ -30,10 +30,8 @@ export interface ExportOptions {
   hiddenParts?: string[];
 }
 
-/** Print size steps offered in the export dialog. */
-export const PRINT_SCALE_MIN = 0.5;
-export const PRINT_SCALE_MAX = 1.5;
-export const PRINT_SCALE_DEFAULT = 0.8;
+/** Print size for a page zoom of 100%: the printout follows the size of the score on the page. */
+export const PRINT_SCALE_PER_ZOOM = 0.8;
 
 /** The score without trailing empty bars (at least one bar). */
 export function trimmedSheet(sheet: Sheet): Sheet {
