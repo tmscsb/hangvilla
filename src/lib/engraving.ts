@@ -161,6 +161,8 @@ export interface NoteGeo {
   cx: number;
   cy: number;
   box: Box;
+  /** The drawn notehead (the whole rest for a rest), when read from a live drawing. */
+  el?: Element;
 }
 
 export interface ScoreLayout {
@@ -181,7 +183,7 @@ export interface DrawnMeasure {
   /** Width of clef/key/time at the start of the measure. */
   beginWidth: number;
   /** Drawn events in DOM order; `heads` empty for rests. */
-  events: Array<{ box: Box; heads: Box[] }>;
+  events: Array<{ box: Box; heads: Box[]; el?: Element; headEls?: Element[] }>;
 }
 
 /**
@@ -215,13 +217,16 @@ export function buildLayout(drawn: DrawnMeasure[], groups: RenderedGroup[][][], 
       const event = raw.events[index];
       const base = { staffIndex: raw.staffIndex, measureIndex: raw.measureIndex, voice: group.voice };
       if (group.isRest) {
-        notes.push({ ...base, noteId: group.noteIds[0], isRest: true, ...centre(event.box), box: event.box });
+        notes.push({ ...base, noteId: group.noteIds[0], isRest: true, ...centre(event.box), box: event.box, el: event.el });
         continue;
       }
-      const heads = event.heads.filter(box => box.width > 0).sort((a, b) => b.top - a.top);
+      const heads = event.heads
+        .map((box, i) => ({ box, el: event.headEls?.[i] }))
+        .filter(head => head.box.width > 0)
+        .sort((a, b) => b.box.top - a.box.top);
       group.noteIds.forEach((noteId, headIndex) => {
-        const box = heads[headIndex] ?? heads[heads.length - 1];
-        if (box) notes.push({ ...base, noteId, isRest: false, ...centre(box), box });
+        const head = heads[headIndex] ?? heads[heads.length - 1];
+        if (head) notes.push({ ...base, noteId, isRest: false, ...centre(head.box), box: head.box, el: head.el });
       });
     }
   }
@@ -284,10 +289,10 @@ export function readDrawnMeasures(display: ScoreDisplay, svg: SVGSVGElement, ori
         spacing: unit,
         beginWidth: (gm.beginInstructionsWidth ?? 0) * unit,
         events: el
-          ? Array.from(el.querySelectorAll('.vf-stavenote')).map(node => ({
-              box: rel(node.getBoundingClientRect()),
-              heads: Array.from(node.querySelectorAll('.vf-notehead')).map(head => rel(head.getBoundingClientRect())),
-            }))
+          ? Array.from(el.querySelectorAll('.vf-stavenote')).map(node => {
+              const headEls = Array.from(node.querySelectorAll('.vf-notehead'));
+              return { box: rel(node.getBoundingClientRect()), heads: headEls.map(head => rel(head.getBoundingClientRect())), el: node, headEls };
+            })
           : [],
       });
     }

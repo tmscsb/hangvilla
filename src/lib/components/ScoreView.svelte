@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { SCORE_ZOOM_MAX, SCORE_ZOOM_MIN, app } from '$lib/state.svelte';
-  import { locateNote } from '$lib/editor';
+  import { locateNote, midiOf } from '$lib/editor';
   import { staffHasVoice2 } from '$lib/parts';
   import {
     EMPTY_LAYOUT,
@@ -244,9 +244,21 @@
     if (press?.id === event.pointerId) press = null;
   }
 
+  /** Sound a tapped note. */
+  function sound(note: NoteGeo): void {
+    const found = note.isRest ? null : locateNote(sheet, note.noteId);
+    if (found) app.onAudition([midiOf(found.note, sheet.keySignature)]);
+  }
+
   function handleTap(x: number, y: number, note: NoteGeo | null): void {
     if (reading) {
-      // Reading: a tap only chooses the bar to listen from (tap it again for the beginning).
+      // Reading: a tap on a note sounds it and changes nothing.
+      const tapped = noteAt(layout, x, y, hitRadius);
+      if (tapped && !tapped.isRest) {
+        sound(tapped);
+        return;
+      }
+      // Anywhere else it chooses the bar to listen from (tap it again for the beginning).
       const bar = measureAt(layout, x, y);
       if (!bar) return;
       const again = app.cursorMeasureIndex === bar.measureIndex && bar.measureIndex > 0;
@@ -254,7 +266,9 @@
       return;
     }
     if (note && !(app.inputMode && note.isRest)) {
-      app.run({ kind: 'select', noteId: note.noteId, toggle: !app.inputMode });
+      // Sounded here, so that tapping a selected note (which unselects it) is heard too.
+      sound(note);
+      app.run({ kind: 'select', noteId: note.noteId, toggle: !app.inputMode }, { silent: true });
       return;
     }
     const geo = measureAt(layout, x, y);
@@ -344,6 +358,15 @@
     const top = Math.min(...rows.map(m => m.topLine)) - 8;
     const bottom = Math.max(...rows.map(m => m.topLine + m.spacing * 4)) + 8;
     return { x, top, height: bottom - top };
+  });
+
+  // The sounding notes are coloured in the drawing itself.
+  $effect(() => {
+    const els = playing.map(note => note.el).filter(el => el !== undefined);
+    for (const el of els) el.classList.add('note-sounding');
+    return () => {
+      for (const el of els) el.classList.remove('note-sounding');
+    };
   });
 
   // Keep the playing system in view.
@@ -458,9 +481,6 @@
     {#each selectedNotes as note (note.noteId)}
       <div class="note-ring selected" class:voice2={note.voice === 2} style={ringStyle(note)}></div>
     {/each}
-    {#each playing as note (note.noteId)}
-      <div class="note-ring playing" style={ringStyle(note)}></div>
-    {/each}
     {#if playLine}
       <div class="play-line" style={`left:${playLine.x}px;top:${playLine.top}px;height:${playLine.height}px;`}></div>
     {/if}
@@ -549,9 +569,9 @@
     box-shadow: 0 0 0 1.5px color-mix(in oklch, var(--accent) 55%, transparent);
   }
 
-  .note-ring.playing {
-    background: rgb(245 158 11 / 0.28);
-    box-shadow: 0 0 0 2px rgb(217 119 6 / 0.9);
+  .score-wrapper :global(.note-sounding),
+  .score-wrapper :global(.note-sounding *) {
+    fill: rgb(217 119 6);
   }
 
   .input-cursor {
