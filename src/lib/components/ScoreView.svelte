@@ -38,12 +38,14 @@
   let pending: number | null = null;
 
   const sheet = $derived(app.currentSheet);
+  /** What is on the page: while reading, the score without the parts hidden for now. */
+  const drawn = $derived(app.drawnSheet);
   const isNarrow = $derived(width > 0 && width < 640);
   const zoom = $derived(app.scoreZoom * (isNarrow ? 0.6 : 0.95));
   const musicSignature = $derived(JSON.stringify({
     k: sheet.keySignature,
     t: sheet.timeSignature,
-    s: sheet.staves,
+    s: drawn.staves,
   }));
 
   $effect(() => {
@@ -81,7 +83,7 @@
     renderError = null;
     try {
       display ??= await createScoreDisplay(hostEl, 'screen');
-      const drawnSheet = sheet;
+      const drawnSheet = drawn;
       const groups = await display.draw(drawnSheet, { includeTempoMarking: false, partNames: app.partNames, zoom });
       const svg = hostEl.querySelector('svg');
       svg?.setAttribute('aria-label', `Score: ${drawnSheet.title}`);

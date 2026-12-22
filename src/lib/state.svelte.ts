@@ -24,7 +24,7 @@ import {
   type Cursor, type EntryCommand, type EntryResult, type EntryState, type InsertionPoint, type Palette,
 } from '$lib/entry';
 import { beginGesture, createHistory, endGesture, record, redo, undo, type History } from '$lib/history';
-import { scoreParts, unusedRoles, type OthersLevel, type PlaybackFocus, type Voice } from '$lib/parts';
+import { partKey, scoreParts, sheetWithoutParts, unusedRoles, type OthersLevel, type PlaybackFocus, type Voice } from '$lib/parts';
 import { normalizeSheet } from '$lib/score';
 import { normalizeWorkspace, type StoredWorkspace } from '$lib/workspace-storage';
 import type { LibraryStore } from '$lib/library-storage';
@@ -85,6 +85,8 @@ export class AppState {
   playingNoteIds = $state.raw<string[]>([]);
   playingMeasureIndex = $state<number | null>(null);
   playbackFocus = $state<PlaybackFocus>('all');
+  /** Parts hidden while reading (keys from partKey), by score id. Not saved: the score is not changed. */
+  private hiddenParts = $state.raw<Record<string, string[]>>({});
   othersLevel = $state<OthersLevel>(readChoice('others', ['mute', 'soft', 'full'] as const, 'soft'));
   tempoFactor = $state(1);
   loopPlayback = $state(false);
@@ -141,6 +143,31 @@ export class AppState {
 
   get currentSheet(): Sheet {
     return this.sheets.find(s => s.id === this.currentSheetId) ?? this.sheets[0];
+  }
+
+  /** The parts of the open score hidden while reading. */
+  get hiddenPartKeys(): string[] {
+    const hidden = this.hiddenParts[this.currentSheet.id];
+    if (!hidden?.length) return [];
+    const present = new Set(scoreParts(this.currentSheet).map(partKey));
+    return hidden.filter(key => present.has(key));
+  }
+
+  /** The score as it is drawn: while reading, without the hidden parts. */
+  get drawnSheet(): Sheet {
+    return this.mode === 'view' ? sheetWithoutParts(this.currentSheet, this.hiddenPartKeys) : this.currentSheet;
+  }
+
+  /** Show or hide a part while reading. The last part on the page stays. */
+  togglePartHidden(key: string): void {
+    const hidden = this.hiddenPartKeys;
+    const next = hidden.includes(key) ? hidden.filter(other => other !== key) : [...hidden, key];
+    if (next.length >= scoreParts(this.currentSheet).length) return;
+    this.hiddenParts = { ...this.hiddenParts, [this.currentSheet.id]: next };
+  }
+
+  showAllParts(): void {
+    this.hiddenParts = { ...this.hiddenParts, [this.currentSheet.id]: [] };
   }
 
   get entryState(): EntryState {
