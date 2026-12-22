@@ -112,7 +112,17 @@
     {#if effectiveMode !== 'hidden'}
       <button class:on={app.keyHints} onclick={() => app.setKeyHints(!app.keyHints)} title="Show where each key is written on the staff" aria-label="Staff hints on keys" aria-pressed={app.keyHints}><Music size={15} /></button>
     {/if}
-    {#if midiInput.connected}<span class="midi" title={midiInput.deviceName ?? ''}>MIDI</span>{/if}
+    {#if midiInput.supported}
+      <button
+        class="midi"
+        class:on={midiInput.enabled}
+        class:live={midiInput.connected}
+        onclick={() => midiInput.setEnabled(!midiInput.enabled)}
+        title={midiInput.connected ? `MIDI keyboard: ${midiInput.deviceName}` : midiInput.enabled ? 'MIDI is on: no keyboard found' : 'Enter notes from a MIDI keyboard'}
+        aria-label="MIDI keyboard"
+        aria-pressed={midiInput.enabled}
+      >MIDI</button>
+    {/if}
   </div>
 </div>
 
@@ -216,10 +226,14 @@
     color: var(--ink);
   }
 
-  .midi {
-    color: #15803d;
+  .switcher button.midi {
+    padding: 0;
     font: 700 9px Inter, sans-serif;
-    text-align: center;
+  }
+
+  .switcher button.midi.live {
+    border-color: #15803d;
+    color: #15803d;
   }
 
   .phone .switcher button {

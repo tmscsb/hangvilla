@@ -1,3 +1,5 @@
+import { readChoice, writePref } from '$lib/prefs';
+
 type NoteOnCb = (midi: number, velocity: number) => void;
 type NoteOffCb = (midi: number) => void;
 
@@ -10,18 +12,43 @@ class MidiManager {
   private noteOnCbs = new Set<NoteOnCb>();
   private noteOffCbs = new Set<NoteOffCb>();
   private access: MIDIAccess | null = null;
-  private initialized = false;
+  private asking = false;
 
+  /**
+   * Whether a MIDI keyboard is listened to. Off until asked for: the browser's
+   * permission question appears only for someone who turned this on.
+   */
+  enabled = $state(readChoice('midi', ['on', 'off'] as const, 'off') === 'on');
+
+  /** Start listening if MIDI was turned on earlier on this device. */
   async init(): Promise<void> {
-    if (this.initialized || !this.supported) return;
-    this.initialized = true;
+    if (this.enabled) await this.connect();
+  }
+
+  async setEnabled(on: boolean): Promise<void> {
+    this.enabled = on;
+    writePref('midi', on ? 'on' : 'off');
+    if (on) await this.connect();
+    else this.setupInputs();
+  }
+
+  private async connect(): Promise<void> {
+    if (!this.supported || this.asking) return;
+    if (this.access) return this.setupInputs();
+    this.asking = true;
+    this.error = null;
     try {
       this.access = await navigator.requestMIDIAccess();
-      this.setupInputs();
       this.access.onstatechange = () => this.setupInputs();
+      this.setupInputs();
     } catch (e) {
+      // Refused or unavailable: off again, so the next press asks anew.
       this.error = e instanceof Error ? e.message : String(e);
       this.connected = false;
+      this.enabled = false;
+      writePref('midi', 'off');
+    } finally {
+      this.asking = false;
     }
   }
 
@@ -29,8 +56,8 @@ class MidiManager {
     if (!this.access) return;
     let name: string | null = null;
     for (const input of this.access.inputs.values()) {
-      input.onmidimessage = (e) => this.handle(e);
-      if (!name) name = input.name;
+      input.onmidimessage = this.enabled ? (e) => this.handle(e) : null;
+      if (this.enabled && !name) name = input.name;
     }
     this.deviceName = name;
     this.connected = name !== null;

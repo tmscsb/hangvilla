@@ -18,6 +18,7 @@ export const PREF_KEYS = {
   detectLayout: 'hangvilla-detect-layout',
   mode: 'hangvilla-mode',
   libraryOrder: 'hangvilla-library-order',
+  midi: 'hangvilla-midi',
 } as const;
 
 export type PrefName = keyof typeof PREF_KEYS;
