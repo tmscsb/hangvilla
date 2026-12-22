@@ -7,7 +7,7 @@
  */
 import { pageTextToSheet, parsePageText } from './score-text';
 import { BEAT_EPS, getMeasureCapacity, noteDurationBeats, pickupBeats, type Measure, type Sheet } from './music';
-import { voiceNotes } from './editor';
+import { choirOnTwoStaves, voiceNotes } from './editor';
 import { parseMusicXml } from './musicxml';
 import { decodeSheet, encodeSheet } from './sheet-url';
 import { normalizeSheet } from './score';
@@ -51,7 +51,10 @@ export function importScore(text: string): ImportResult {
     if (/^\s*[SATB]\s*:/im.test(trimmed)) {
       const page = parsePageText(trimmed);
       if (!page.ok) return { ok: false, error: `Page text: ${page.error}` };
-      if (page.page.systems.length) return { ok: true, sheet: normalizeImported(pageTextToSheet(page.page), page.page.title) };
+      if (page.page.systems.length) {
+        const sheet = normalizeImported(pageTextToSheet(page.page), page.page.title);
+        return { ok: true, sheet: (page.page.staves === 2 ? choirOnTwoStaves(sheet) : null) ?? sheet };
+      }
     }
     return { ok: false, error: 'Paste a share link, a saved score, MusicXML or page text' };
   } catch (error) {
@@ -65,6 +68,21 @@ export function sheetFromLink(link: string): Sheet | null {
   if (!code) return null;
   const decoded = decodeSheet(code);
   return decoded ? normalizeImported(decoded, decoded.title || 'Shared score') : null;
+}
+
+/**
+ * A link that carries a score as page text, as a chat assistant writes it
+ * (assistant-guide.ts): `…/#page=title:%20X;key:%200;S:%20C5:q…`, lines separated
+ * by ";" (or real line breaks, percent-encoded). Null when the link is not one of these.
+ */
+export function scoreFromPageLink(link: string): ImportResult | null {
+  const at = link.indexOf('#page=');
+  if (at < 0) return null;
+  const decode = (piece: string) => {
+    try { return decodeURIComponent(piece); } catch { return piece.replace(/%20/g, ' ').replace(/%0A/gi, '\n').replace(/%23/g, '#').replace(/%7C/gi, '|'); }
+  };
+  const text = link.slice(at + '#page='.length).split(';').map(decode).join('\n');
+  return importScore(text);
 }
 
 /** Identity of a score's content for links: equal for the same music, whatever the ids or link version. */

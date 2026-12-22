@@ -9,6 +9,7 @@
   import { KEY_SIGNATURES, TIME_SIGNATURES } from '$lib/music';
   import type { DetectLayout } from '$lib/page-detect';
   import { pageTextToSheet } from '$lib/score-text';
+  import { AI_PAGE_GUIDE, APP_ADDRESS } from '$lib/assistant-guide';
   import { importSourceFile, rotatePageBlob } from '$lib/source-import';
   import { createTraceProject } from '$lib/trace-project';
   import { traceStorage } from '$lib/trace-storage';
@@ -58,6 +59,19 @@
 
   let cameraInput = $state<HTMLInputElement | null>(null);
   let filesInput = $state<HTMLInputElement | null>(null);
+
+  let guideCopied = $state(false);
+
+  /** For reading the photo in a chat assistant instead: everything it needs to know, ready to paste. */
+  async function copyGuide(): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(`${AI_PAGE_GUIDE}\nPlease write the attached photo of a choir score as a Hangvilla score, following the instructions above.\n`);
+      guideCopied = true;
+      setTimeout(() => { guideCopied = false; }, 2500);
+    } catch {
+      error = `Copying is not allowed here. The instructions are at ${APP_ADDRESS}/llms.txt`;
+    }
+  }
 
   const megabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / 1e6))} MB`;
   const keyLabel = (value: number) => KEY_SIGNATURES.find(key => key.value === value)?.label ?? String(value);
@@ -297,6 +311,11 @@
             <li>Worn or photocopied pages are fine. Notes, rests, ties, key and time are read; you type the words afterwards.</li>
           </ul>
         {/if}
+        <p class="rp-note rp-assistant">
+          Prefer a chat assistant (ChatGPT, Claude, Gemini)?
+          <button class="rp-link" onclick={copyGuide}>{guideCopied ? 'Copied: paste it into the chat with your photo' : 'Copy the instructions for it'}</button>
+          It answers with a link that opens the score here.
+        </p>
       </div>
       <footer class="rp-foot">
         <p class="rp-note">
@@ -633,6 +652,16 @@
   }
 
   .rp-warn :global(svg) { flex: none; margin-top: 1px; color: var(--accent); }
+
+  .rp-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+  }
 
   .rp-note :global(a) { color: inherit; text-decoration: underline; }
 

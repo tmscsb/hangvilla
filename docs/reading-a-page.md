@@ -12,6 +12,14 @@ typed afterwards (Lyrics).
 
 How it works: `src/lib/omr/reader.ts`. The models: `omr-models/README.md`.
 
+## With a chat assistant (ChatGPT, Claude, Gemini… in the browser)
+
+Give the assistant the photo and the instructions: either the address
+https://hangvilla.pages.dev/llms.txt, or, for one that cannot open web pages, the text
+itself (in the app: From a photo → *Copy the instructions for it*). It reads the photo,
+writes the score as page text and answers with a link (`…/#page=…`) that opens the score in
+Hangvilla. The instructions are `src/lib/assistant-guide.ts`.
+
 ## From the command line
 
 `scripts/read-page.ts` does the same for one photo and writes the result as text, built so

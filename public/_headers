@@ -6,3 +6,6 @@
   Cache-Control: public, max-age=31536000, immutable
 /omr/models.json
   Cache-Control: no-cache
+/llms.txt
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=3600

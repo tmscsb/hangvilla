@@ -12,6 +12,7 @@ bun run dev
 bun test
 ```
 
+- For chat assistants (how to write a score Hangvilla opens): https://hangvilla.pages.dev/llms.txt
 - Words used in the code: `GLOSSARY.md`
 - Reading scores from photos: `docs/reading-a-page.md`, `omr-models/README.md`
 

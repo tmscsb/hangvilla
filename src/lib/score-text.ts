@@ -48,6 +48,8 @@ export interface PageText {
   keySignature: number;
   timeSignature: [number, number];
   pickup?: number;
+  /** "staves: 2": soprano+alto on one staff, tenor+bass on the other, as hymn books print. */
+  staves?: 2 | 4;
   clefs: Partial<Record<ChoirVoice, Clef>>;
   systems: PageTextVoiceLine[][];
   lyrics: Partial<Record<ChoirVoice, string>>;
@@ -91,6 +93,7 @@ export function formatPageText(page: PageText, problems: BarProblem[] = []): str
     `time: ${page.timeSignature[0]}/${page.timeSignature[1]}`,
   ];
   if (page.pickup) lines.push(`pickup: ${page.pickup}`);
+  if (page.staves) lines.push(`staves: ${page.staves}`);
   const clefs = Object.entries(page.clefs).map(([voice, clef]) => `${VOICE_LETTERS[voice as ChoirVoice]}=${clef}`);
   if (clefs.length) lines.push(`clefs: ${clefs.join(' ')}`);
   let bar = page.pickup ? 0 : 1;
@@ -129,6 +132,7 @@ export function parsePageText(text: string): PageTextResult {
     else if ((match = /^key:\s*([+-]?\d+)$/i.exec(line))) page.keySignature = clampKey(Number(match[1]));
     else if ((match = /^time:\s*(\d+)\s*\/\s*(\d+)$/i.exec(line))) page.timeSignature = [Number(match[1]), Number(match[2])];
     else if ((match = /^pickup:\s*([\d.]+)$/i.exec(line))) page.pickup = Number(match[1]) || undefined;
+    else if ((match = /^staves:\s*([24])$/i.exec(line))) page.staves = Number(match[1]) as 2 | 4;
     else if ((match = /^clefs:\s*(.*)$/i.exec(line))) {
       for (const part of match[1].split(/\s+/).filter(Boolean)) {
         const [letter, clef] = part.split('=');

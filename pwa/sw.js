@@ -118,7 +118,8 @@ self.addEventListener('fetch', event => {
   }
   if (url.pathname.startsWith('/omr/')) return; // the app stores the models itself
 
-  if (request.mode === 'navigate') {
+  // Opening the app (any address without a file name); a file such as /llms.txt is itself.
+  if (request.mode === 'navigate' && !/\.[a-z0-9]+$/i.test(url.pathname)) {
     event.respondWith((async () => (await fromPrecache('/index.html')) ?? fetch(request))());
     return;
   }

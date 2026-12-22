@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from '$lib/state.svelte';
-  import { findLinkedSheet, sheetFromLink } from '$lib/interchange';
+  import { findLinkedSheet, scoreFromPageLink, sheetFromLink } from '$lib/interchange';
   import { playMidi } from '$lib/audio';
   import { handleEditorKey, SHORTCUT_HELP } from '$lib/shortcuts';
   import { KEY_SIGNATURES } from '$lib/music';
@@ -44,7 +44,9 @@
   import { readingCheck } from '$lib/reading-check.svelte';
   import ScanSearch from '@lucide/svelte/icons/scan-search';
 
-  const urlSheet = typeof window !== 'undefined' ? sheetFromLink(window.location.href) : null;
+  // A score in the address: a share link, or page text written by a chat assistant.
+  const pageLink = typeof window !== 'undefined' ? scoreFromPageLink(window.location.href) : null;
+  const urlSheet = typeof window === 'undefined' ? null : pageLink?.ok ? pageLink.sheet : sheetFromLink(window.location.href);
 
   app.onAudition = midis => { for (const midi of midis) playMidi(midi, 0.5); };
 
@@ -161,6 +163,10 @@
       const existing = findLinkedSheet(app.sheets, urlSheet);
       if (existing) app.selectSheet(existing.id);
       else app.addImportedSheet(urlSheet);
+      history.replaceState(null, '', window.location.pathname);
+      if (pageLink) app.setMode('edit');
+    } else if (pageLink && !pageLink.ok) {
+      app.notify(`The link's score could not be read. ${pageLink.error}`, 'warn');
       history.replaceState(null, '', window.location.pathname);
     }
     return () => {

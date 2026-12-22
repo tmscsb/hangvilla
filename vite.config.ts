@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'path';
+import { AI_PAGE_GUIDE } from './src/lib/assistant-guide';
 
 /** Every file under `dir`, as paths relative to it. */
 function filesIn(dir: string, prefix = ''): string[] {
@@ -60,6 +61,25 @@ function noteReaderModels(): Plugin {
 }
 
 /**
+ * /llms.txt: how a chat assistant writes a Hangvilla score from a photo. The text is the
+ * one the app itself copies (score-text.ts AI_PAGE_GUIDE), so the two cannot drift apart.
+ */
+function assistantGuide(): Plugin {
+  return {
+    name: 'hangvilla-assistant-guide',
+    configureServer(server) {
+      server.middlewares.use('/llms.txt', (_request, response) => {
+        response.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        response.end(AI_PAGE_GUIDE);
+      });
+    },
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: 'llms.txt', source: AI_PAGE_GUIDE });
+    },
+  };
+}
+
+/**
  * Lets the note reader use several processor cores (shared memory between its threads),
  * which browsers only allow on pages shut off from other sites like this. The same headers
  * are in public/_headers for the published site.
@@ -74,6 +94,7 @@ export default defineConfig({
   preview: { headers: isolation },
   plugins: [
     noteReaderModels(),
+    assistantGuide(),
     tailwindcss(),
     svelte(),
     serviceWorker(),

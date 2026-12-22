@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { createNewSheet, type Sheet } from './music';
 import { encodeSheet } from './sheet-url';
-import { findLinkedSheet, importScore, sheetFromLink } from './interchange';
+import { findLinkedSheet, importScore, scoreFromPageLink, sheetFromLink } from './interchange';
+import { AI_PAGE_GUIDE, APP_ADDRESS } from './assistant-guide';
 
 function withNotes(): Sheet {
   const sheet = createNewSheet('Hymn');
@@ -57,5 +58,46 @@ describe('score interchange', () => {
     const linked = sheetFromLink(encodeSheet(withNotes()))!;
     expect(findLinkedSheet([createNewSheet('Other'), saved.sheet], linked)).toBe(saved.sheet);
     expect(findLinkedSheet([createNewSheet('Other')], linked)).toBeUndefined();
+  });
+});
+
+describe('a link written by a chat assistant', () => {
+  const link = `${APP_ADDRESS}/#page=title:%20Example;key:%20-1;time:%204/4;staves:%202;S:%20C5:q%20C5:q%20D5:h%20|%20C5:w;A:%20A4:q%20A4:q%20B4:h%20|%20A4:w;T:%20F4:q%20F4:q%20F4:h%20|%20F4:w;B:%20F3:q%20F3:q%20B2:h%20|%20F3:w`;
+
+  test('opens as a score, on two staves when asked', () => {
+    const result = scoreFromPageLink(link)!;
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.sheet.title).toBe('Example');
+    expect(result.sheet.keySignature).toBe(-1);
+    expect(result.sheet.staves).toHaveLength(2);
+    expect(result.sheet.staves[0].measures).toHaveLength(2);
+  });
+
+  test('the example in the guide for assistants is a link that works', () => {
+    const example = AI_PAGE_GUIDE.split('\n').map(line => line.trim()).find(line => line.startsWith(`${APP_ADDRESS}/#page=title`))!;
+    expect(scoreFromPageLink(example)?.ok).toBe(true);
+  });
+
+  test('the page text example in the guide imports', () => {
+    const text = AI_PAGE_GUIDE.slice(AI_PAGE_GUIDE.indexOf('title: 87.'), AI_PAGE_GUIDE.indexOf('- key: number'));
+    const result = importScore(text);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.sheet.staves).toHaveLength(2);
+  });
+
+  test('sharps, real line breaks and fully encoded links are understood too', () => {
+    const encoded = `${APP_ADDRESS}/#page=${encodeURIComponent('title: Sharp\nkey: 1\nS: F#4:h G4:h\nA: D4:w')}`;
+    const result = scoreFromPageLink(encoded)!;
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.sheet.staves[0].measures[0].notes[0].accidental).toBe('#');
+    const literal = scoreFromPageLink(`${APP_ADDRESS}/#page=key:%201;S:%20F#4:h%20G4:h;A:%20D4:w`)!;
+    expect(literal.ok).toBe(true);
+  });
+
+  test('other links are left alone, broken ones say why', () => {
+    expect(scoreFromPageLink(`${APP_ADDRESS}/?s=abc`)).toBeNull();
+    const broken = scoreFromPageLink(`${APP_ADDRESS}/#page=S:%20X9:q`)!;
+    expect(broken.ok).toBe(false);
   });
 });
