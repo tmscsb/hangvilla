@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { choirOnTwoStaves } from './editor';
 import { SONGS } from './fixtures/songs';
-import { melismaSlurs, partNotes, setPartVerse, verseSyllables, verseText } from './lyrics';
+import { lyricPlaces, lyricText, melismaSlurs, partNotes, setPartVerse, verseSyllables, verseText } from './lyrics';
 import { sheetWithoutVerses, verseCount, type Sheet } from './music';
 import { scoreParts } from './parts';
 import { decodeSheet } from './sheet-url';
@@ -49,6 +50,36 @@ describe('the real songs', () => {
     const [first, second, third] = partNotes(next.staves[0], 1);
     expect([first.lyric, second.lyric, third.lyric]).toEqual(['Csen-', undefined, 'des']);
   });
+});
+
+describe('the real songs on two staves', () => {
+  /** The first-verse syllables of one voice of a staff that are printed in a place. */
+  function printed(sheet: Sheet, staffIndex: number, voice: 1 | 2, place: string): string {
+    const places = lyricPlaces(sheet, sheet.staves[staffIndex]);
+    return partNotes(sheet.staves[staffIndex], voice).filter(note => note.lyric && places.get(note.id) === place).map(note => note.lyric).join(' ').replace(/- /g, '-');
+  }
+
+  test('Magasztaljuk: where the voices part, the upper one goes above, by whole phrases', () => {
+    const sheet = choirOnTwoStaves(songs.find(([name]) => name === 'magasz')![1])!;
+    expect(sheet.sharedLyrics).toBeUndefined();
+    expect(printed(sheet, 0, 1, 'above')).toBe('Di-cső-ség le-gyen Is-ten-nek ott fenn! Halld az é-jen át, an-gya-lok hang-ját:');
+    expect(printed(sheet, 1, 1, 'above')).toBe('di-cső-ség le-gyen Is-te-nünk-nek o-da-fenn, zeng az é-jen át: Le-jött a Mes-si-ás, Halld, zeng az é-jen át: Le-jött a Mes-si-ás!');
+  });
+
+  for (const [name, sheet] of songs) {
+    test(`${name}: every syllable is printed, and a repeated one is under the staff at the same moment`, () => {
+      const merged = { ...choirOnTwoStaves(sheet)!, sharedLyrics: undefined };
+      merged.staves.forEach((staff, index) => {
+        const places = lyricPlaces(merged, staff);
+        const words = (voice: 1 | 2, wanted: string) => partNotes(staff, voice).filter(note => note.lyric && places.get(note.id) === wanted);
+        for (const voice of [1, 2] as const) for (const note of partNotes(staff, voice)) if (note.lyric) expect(places.has(note.id)).toBe(true);
+        expect(words(2, 'above').length + words(2, 'repeated').length).toBe(0);
+        const below = words(2, 'below').map(note => lyricText(note.lyric));
+        for (const note of words(1, 'repeated')) expect(below).toContain(lyricText(note.lyric));
+        expect(printed(merged, index, 2, 'below')).toBe(partNotes(staff, 2).map(note => note.lyric).filter(Boolean).join(' ').replace(/- /g, '-'));
+      });
+    });
+  }
 });
 
 describe('hiding verses on the real songs', () => {

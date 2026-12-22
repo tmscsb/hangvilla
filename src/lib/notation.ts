@@ -7,7 +7,7 @@
  * on the notehead side.
  */
 import { chordGroups, midiOf, tieTargets, voiceNotes } from './editor';
-import { lyricContinues, lyricsShown, lyricText, melismas, partNotes } from './lyrics';
+import { lyricContinues, lyricPlaces, lyricsShown, lyricText, melismas, partNotes, type LyricPlace } from './lyrics';
 import {
   countedBeatLength,
   getMeasureCapacity,
@@ -43,7 +43,7 @@ export interface PlannedNote {
   stem?: Stem;
   beams: Array<{ level: 1 | 2; kind: BeamKind }>;
   slur?: { type: 'start' | 'stop'; placement: 'above' | 'below' };
-  lyrics: Array<{ verse: number; text: string; syllabic: Syllabic }>;
+  lyrics: Array<{ verse: number; text: string; syllabic: Syllabic; place: LyricPlace }>;
 }
 
 /** A rest that fills the rest of a bar. */
@@ -60,10 +60,12 @@ export interface VoiceMeasurePlan {
   padding: PaddingRest[];
 }
 
-/** Score-wide decisions that cross bar lines: stems (for slur sides) and held-syllable slurs. */
+/** Score-wide decisions that cross bar lines: stems (for slur sides), held-syllable slurs and where the words go. */
 export interface ScorePlan {
   stems: Map<string, Stem>;
   slurs: Map<string, { type: 'start' | 'stop'; placement: 'above' | 'below' }>;
+  /** By note id, for staves with two parts that print their own words; elsewhere `below`. */
+  lyricPlaces: Map<string, LyricPlace>;
 }
 
 // ─────────────────────────────────────────────── score-wide
@@ -90,7 +92,9 @@ export function planScore(sheet: Sheet): ScorePlan {
       }
     }
   }
-  return { stems, slurs };
+  // Shared lyrics are one part's words: nothing to tell apart.
+  const places = new Map(sheet.sharedLyrics ? [] : sheet.staves.flatMap(staff => [...lyricPlaces(sheet, staff)]));
+  return { stems, slurs, lyricPlaces: places };
 }
 
 /**
@@ -282,7 +286,7 @@ export function planVoiceMeasure(sheet: Sheet, staff: Staff, measureIndex: numbe
     const sorted = root.isRest ? [root] : [...group].sort((a, b) => midiOf(a, sheet.keySignature) - midiOf(b, sheet.keySignature));
     const lyrics = !root.isRest && showLyrics
       ? noteLyrics(root).flatMap((lyric, index) => lyric && lyricText(lyric)
-        ? [{ verse: index + 1, text: lyricText(lyric), syllabic: syllabicOf(previousLyrics[index], lyric) }]
+        ? [{ verse: index + 1, text: lyricText(lyric), syllabic: syllabicOf(previousLyrics[index], lyric), place: score.lyricPlaces.get(root.id) ?? 'below' }]
         : [])
       : [];
     if (!root.isRest) previousLyrics = noteLyrics(root);

@@ -36,6 +36,11 @@ export interface MusicXmlOptions {
   shortNames?: boolean;
   /** Voice names before the staves: full (Soprano…), letters (S…) or none (drawn without names). Wins over shortNames. */
   partNames?: PartNameStyle;
+  /**
+   * For our own drawing rather than a file: words both parts of a staff sing are written
+   * once, and lines above the staff are numbered "above-1"… (see engraving.ts).
+   */
+  forDrawing?: boolean;
   /** Restrict to these staves (default: all). */
   staffIds?: string[];
 }
@@ -130,10 +135,10 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
       }
       const measureGroups: RenderedGroup[] = [];
       const hasVoice2 = voiceNotes(measure, 2).length > 0;
-      xml.push(...buildVoiceXml(sheet, staff, measureIndex, 1, measureGroups, score));
+      xml.push(...buildVoiceXml(sheet, staff, measureIndex, 1, measureGroups, score, options.forDrawing));
       if (hasVoice2) {
         xml.push(`      <backup><duration>${beatsToDivisions(measureCapacity(sheet, measureIndex))}</duration></backup>`);
-        xml.push(...buildVoiceXml(sheet, staff, measureIndex, 2, measureGroups, score));
+        xml.push(...buildVoiceXml(sheet, staff, measureIndex, 2, measureGroups, score, options.forDrawing));
       }
       groups[staffIndex].push(measureGroups);
       if (repeatSource?.repeatEnd) {
@@ -158,11 +163,12 @@ function buildVoiceXml(
   voice: Voice,
   rendered: RenderedGroup[],
   score: ScorePlan,
+  forDrawing = false,
 ): string[] {
   const plan = planVoiceMeasure(sheet, staff, measureIndex, voice, score);
   const out: string[] = [];
   for (const group of plan.groups) {
-    for (const planned of group) out.push(...noteXml(planned, voice));
+    for (const planned of group) out.push(...noteXml(planned, voice, forDrawing));
     rendered.push({ voice, noteIds: group.map(planned => planned.note.id), isRest: group[0].note.isRest, padding: false });
   }
   for (const rest of plan.padding) {
@@ -180,7 +186,10 @@ function buildVoiceXml(
   return out;
 }
 
-function noteXml(planned: PlannedNote, voice: Voice): string[] {
+/** The lyric line number of a verse printed above the staff, in the XML we draw from. */
+export const ABOVE_LINE = 'above-';
+
+function noteXml(planned: PlannedNote, voice: Voice, forDrawing: boolean): string[] {
   const { note } = planned;
   const lines: string[] = ['      <note>'];
   if (planned.chord) lines.push('        <chord/>');
@@ -211,7 +220,10 @@ function noteXml(planned: PlannedNote, voice: Voice): string[] {
   if (planned.tuplet === 'stop' || planned.tuplet === 'both') notations.push('<tuplet type="stop"/>');
   if (notations.length) lines.push(`        <notations>${notations.join('')}</notations>`);
   for (const lyric of planned.lyrics) {
-    lines.push(`        <lyric number="${lyric.verse}"><syllabic>${lyric.syllabic}</syllabic><text>${escapeXml(lyric.text)}</text></lyric>`);
+    if (forDrawing && lyric.place === 'repeated') continue;
+    const above = lyric.place === 'above';
+    const number = forDrawing && above ? `${ABOVE_LINE}${lyric.verse}` : `${lyric.verse}`;
+    lines.push(`        <lyric number="${number}"${above ? ' placement="above"' : ''}><syllabic>${lyric.syllabic}</syllabic><text>${escapeXml(lyric.text)}</text></lyric>`);
   }
   lines.push('      </note>');
   return lines;

@@ -15,7 +15,7 @@
  * appear voice 1 then voice 2, padding rests included; chord heads lowest
  * first) is private to this module and pinned by its tests.
  */
-import { buildScoreMusicXml, type MusicXmlOptions, type RenderedGroup } from './musicxml';
+import { ABOVE_LINE, buildScoreMusicXml, type MusicXmlOptions, type RenderedGroup } from './musicxml';
 import { midiToNoteInKey, notePitchLabel, noteToMidiInKey, staffStepToNote, type NoteName, type Sheet } from './music';
 import { pageRules, pageZoom, type PageLayout, type PaperSize } from './page-layout';
 import { drawnClef, type Voice } from './parts';
@@ -112,17 +112,80 @@ export async function createScoreDisplay(host: HTMLElement, profile: EngravingPr
         drawPartNames: hideNames ? false : options.drawPartNames,
         drawPartAbbreviations: hideNames ? false : options.drawPartAbbreviations,
       });
-      const data = buildScoreMusicXml(sheet, xmlOptions);
+      const data = buildScoreMusicXml(sheet, { ...xmlOptions, forDrawing: true });
       // Before load: OSMD measures the words while loading.
       if (drawRules) Object.assign(osmd.EngravingRules, drawRules);
       await osmd.load(data.xml);
       if (current !== version) throw new SupersededDraw();
       // After load: OSMD's load() resets the zoom to 1.
       if (zoom !== undefined) osmd.Zoom = zoom;
+      placeLyricLines(osmd);
       osmd.render();
       return data.groups;
     },
   };
+}
+
+/**
+ * OSMD prints every lyric line below its staff. Take the lines numbered "above-…" out of
+ * its way while it places the others, and set them above the staff, clear of whatever is
+ * drawn there. Hyphens follow their syllables. The calculator is new after every load.
+ */
+function placeLyricLines(osmd: any): void {
+  const calculator = osmd.GraphicSheet?.GetCalculator;
+  if (!calculator) return;
+  const rules = osmd.EngravingRules;
+  const placeBelow = calculator.calculateSingleStaffLineLyricsPosition.bind(calculator);
+  const isAbove = (entry: any): boolean => entry.LyricsEntry.VerseNumber.startsWith(ABOVE_LINE);
+  calculator.calculateSingleStaffLineLyricsPosition = (staffLine: any, verses: string[]): any[] => {
+    const withWords = staffLine.Measures.flatMap((measure: any) => measure.staffEntries).filter((entry: any) => entry.LyricsEntries.length);
+    const lifted: Array<{ staffEntry: any; all: any[]; above: any[] }> = [];
+    for (const staffEntry of withWords) {
+      const all = [...staffEntry.LyricsEntries];
+      const above = all.filter(isAbove);
+      if (!above.length) continue;
+      lifted.push({ staffEntry, all, above });
+      staffEntry.LyricsEntries.splice(0, all.length, ...all.filter(entry => !isAbove(entry)));
+    }
+    const skyline = staffLine.SkyBottomLineCalculator;
+    // OSMD draws a word one unit left of where it looks for room: a stem there would cross the word.
+    const lowestDrawn = skyline.getBottomLineMaxInRange;
+    skyline.getBottomLineMaxInRange = (left: number, right: number) => lowestDrawn.call(skyline, Math.max(0, left - 1), right);
+    placeBelow(staffLine, verses.filter(verse => !verse.startsWith(ABOVE_LINE)));
+    delete skyline.getBottomLineMaxInRange;
+    if (!lifted.length) return withWords;
+
+    const lineHeight = rules.LyricsHeight + rules.VerticalBetweenLyricsDistance;
+    let top = 0; // the top staff line
+    let from = Infinity;
+    let to = 0;
+    for (const { staffEntry, above } of lifted) {
+      const x = staffEntry.parentMeasure.PositionAndShape.RelativePosition.x + staffEntry.PositionAndShape.RelativePosition.x;
+      for (const { GraphicalLabel: label } of above) {
+        const shape = label.PositionAndShape;
+        const left = Math.max(0, x + shape.RelativePosition.x + shape.BorderMarginLeft);
+        const right = Math.min(staffLine.PositionAndShape.Size.width, x + shape.RelativePosition.x + shape.BorderMarginRight);
+        top = Math.min(top, skyline.getSkyLineMinInRange(left, right));
+        from = Math.min(from, left);
+        to = Math.max(to, right);
+      }
+    }
+    // Verse 1 on top, the last verse next to the staff.
+    const lines = verses.filter(verse => verse.startsWith(ABOVE_LINE)).sort((a, b) => verseOf(a) - verseOf(b));
+    const lowest = top - rules.LyricsYMarginToBottomLine - rules.VerticalBetweenLyricsDistance;
+    for (const { staffEntry, all, above } of lifted) {
+      for (const entry of above) {
+        entry.GraphicalLabel.PositionAndShape.RelativePosition.y = lowest - lineHeight * (lines.length - 1 - lines.indexOf(entry.LyricsEntry.VerseNumber));
+      }
+      staffEntry.LyricsEntries.splice(0, staffEntry.LyricsEntries.length, ...all);
+    }
+    skyline.updateSkyLineInRange(from, to, lowest - lineHeight * (lines.length - 1) - rules.LyricsHeight);
+    return withWords;
+  };
+}
+
+function verseOf(line: string): number {
+  return Number(line.slice(ABOVE_LINE.length));
 }
 
 /**

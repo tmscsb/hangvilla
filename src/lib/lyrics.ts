@@ -6,8 +6,8 @@
  * Lyric strings: a syllable that a word continues after ends in "-" ("Csen-"); verse 1 is
  * `note.lyric`, verse 2… `note.verses` (see noteLyrics / withVerseLyric in music.ts).
  */
-import { noteLyrics, withVerseLyric, type Measure, type Note, type Sheet, type Staff } from './music';
-import { noteVoice, type Voice } from './parts';
+import { getMeasureCapacity, measureCapacity, noteDurationBeats, noteLyrics, withVerseLyric, type Measure, type Note, type Sheet, type Staff } from './music';
+import { noteVoice, staffHasVoice2, type Voice } from './parts';
 
 export { noteLyrics, withVerseLyric };
 
@@ -84,6 +84,125 @@ export function lyricsShown(sheet: Pick<Sheet, 'sharedLyrics' | 'staves'>, staff
   if (!sheet.sharedLyrics) return true;
   if (voice !== 1) return false;
   return staffIndex === 0 || (sheet.sharedLyrics === 'between-and-below' && staffIndex === sheet.staves.length - 1);
+}
+
+/** Where a syllable is printed; `repeated`: the lower part's words under the staff already say it. */
+export type LyricPlace = 'above' | 'below' | 'repeated';
+
+/** A stretch of shared words between two passages of different words is printed twice when it is this short (bars). */
+const MAX_SHARED_GAP = 2;
+/** How far (bars) a passage of different words reaches out to begin and end with the phrase. */
+const MAX_PHRASE_REACH = 1;
+
+interface SungSyllable {
+  note: Note;
+  /** Quarter beats from the start of the score. */
+  at: number;
+  lyrics: string;
+  /** The word goes on to the next syllable. */
+  continues: boolean;
+  endsPhrase: boolean;
+}
+
+/**
+ * Where the syllables of a staff with two parts go, by note id. Where the parts sing the
+ * same words together these are printed once, below the staff. Where they do not, the upper
+ * part's words go above the staff and the lower part's below it, for the whole phrase and
+ * never from the middle of a word.
+ */
+export function lyricPlaces(sheet: Pick<Sheet, 'timeSignature' | 'pickup'>, staff: Staff): Map<string, LyricPlace> {
+  const places = new Map<string, LyricPlace>();
+  if (!staffHasVoice2(staff)) return places;
+  const barStarts: number[] = [];
+  staff.measures.reduce((at, _, index) => (barStarts.push(at), at + measureCapacity(sheet, index)), 0);
+  const bar = getMeasureCapacity(sheet.timeSignature);
+
+  const [upper, lower] = ([1, 2] as Voice[]).map(voice => sungSyllables(staff, voice, barStarts));
+  if (!upper.sung.length || !lower.sung.length) return places;
+
+  // Every moment a syllable starts, and whether the parts agree there.
+  const keyOf = (at: number) => at.toFixed(3);
+  const upperAt = new Map(upper.sung.map(syllable => [keyOf(syllable.at), syllable]));
+  const lowerAt = new Map(lower.sung.map(syllable => [keyOf(syllable.at), syllable]));
+  const moments = [...new Map([...upper.sung, ...lower.sung].map(syllable => [keyOf(syllable.at), syllable.at]))]
+    .sort((a, b) => a[1] - b[1])
+    .map(([key, at]) => {
+      const [high, low] = [upperAt.get(key), lowerAt.get(key)];
+      // Words typed under one part only, over notes the other has no words for: they are for both.
+      const untyped = (!high && upper.untyped(at)) || (!low && lower.untyped(at));
+      return { at, high, low, own: !untyped && high?.lyrics !== low?.lyrics };
+    });
+
+  // A short stretch of shared words inside a passage stays with it.
+  for (let index = 0, last = -1; index < moments.length; index++) {
+    if (!moments[index].own) continue;
+    if (last >= 0 && index - last > 1 && moments[index].at - moments[last + 1].at <= MAX_SHARED_GAP * bar) {
+      for (let between = last + 1; between < index; between++) moments[between].own = true;
+    }
+    last = index;
+  }
+
+  // Whole phrases, when they begin and end nearby; whole words always.
+  const phraseEnds = (index: number) => !!(moments[index].high?.endsPhrase || moments[index].low?.endsPhrase);
+  const wordGoesOn = (index: number, part: 'high' | 'low') => {
+    while (index >= 0 && !moments[index][part]) index--;
+    return index >= 0 && moments[index][part]!.continues;
+  };
+  const insideWord = (index: number) => wordGoesOn(index - 1, 'high') || wordGoesOn(index - 1, 'low');
+  const passages: Array<[first: number, last: number]> = [];
+  moments.forEach(({ own }, index) => {
+    if (!own) return;
+    if (index && moments[index - 1].own) passages[passages.length - 1][1] = index;
+    else passages.push([index, index]);
+  });
+  for (const [first, last] of passages) {
+    let from = first;
+    while (from > 0 && !phraseEnds(from - 1)) from--;
+    if (moments[first].at - moments[from].at > MAX_PHRASE_REACH * bar) from = first;
+    while (from > 0 && insideWord(from)) from--;
+    let to = last;
+    while (to < moments.length - 1 && !phraseEnds(to)) to++;
+    if (moments[to].at - moments[last].at > MAX_PHRASE_REACH * bar) to = last;
+    while (to < moments.length - 1 && insideWord(to + 1)) to++;
+    for (let index = from; index <= to; index++) moments[index].own = true;
+  }
+
+  for (const { high, low, own } of moments) {
+    if (high) places.set(high.note.id, own ? 'above' : low ? 'repeated' : 'below');
+    if (low) places.set(low.note.id, 'below');
+  }
+  return places;
+}
+
+/** The syllables of a part with their time, and whether a moment is in a bar whose notes were left without words. */
+function sungSyllables(staff: Staff, voice: Voice, barStarts: number[]): { sung: SungSyllable[]; untyped: (at: number) => boolean } {
+  const notes = partNotes(staff, voice);
+  const held = new Set(melismas(notes).flatMap(run => run.held.map(note => note.id)));
+  const singable = new Set(syllableNotes(notes).map(note => note.id));
+  const sung: SungSyllable[] = [];
+  const untypedBars = staff.measures.map((measure, index) => {
+    let at = barStarts[index];
+    let missing = false;
+    let typed = false;
+    for (const note of partNotes(staff, voice, [measure])) {
+      const lyrics = noteLyrics(note).map(text => text ?? '');
+      if (!note.isRest && lyrics.some(Boolean)) {
+        typed = true;
+        sung.push({
+          note,
+          at,
+          lyrics: lyrics.join('|'),
+          continues: lyrics.some(lyricContinues),
+          endsPhrase: lyrics.some(text => /[.,;:!?…]["”»’)]*$/.test(text)),
+        });
+      } else if (singable.has(note.id) && !held.has(note.id)) {
+        missing = true;
+      }
+      at += noteDurationBeats(note);
+    }
+    return missing && !typed;
+  });
+  return { sung, untyped: at => untypedBars[barStarts.filter(start => start <= at + 1e-6).length - 1] ?? false };
 }
 
 /**
