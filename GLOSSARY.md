@@ -38,3 +38,17 @@ written as printed, the key signature applies. See docs/reading-a-page.md.
 
 **Pickup bar**: a shorter first bar (upbeat), `Sheet.pickup` in quarter beats. Drawn
 as bar 0, played straight into bar 1.
+
+**Library** (`library-storage.ts`): all the scores on this device, one file per score in
+the app's own files (OPFS), saved by themselves as you work.
+
+**Read / Edit mode** (`AppState.mode`): Read shows and plays a score and changes nothing;
+Edit adds the note keys, undo and everything that changes it.
+
+**Note reader** (`src/lib/omr`): reads the notes off a photographed page on the device
+itself, with homr's model (`omr-models/README.md`). Its result per page is **page
+symbols**; they become a score in a chosen layout, key and time without reading again.
+
+**Reading check** (`reading-check.svelte.ts`): for a score read from photos, where each
+bar is on the photos and what the reader was unsure about there. The **Compare** strip
+shows the photo of the bar the cursor is in.

@@ -12,3 +12,7 @@ package-lock.json
 .mcp.json
 .playwright-mcp
 .playwright-cli
+
+# The note reader's models: built by scripts/omr-models.ts (see omr-models/README.md)
+public/omr/
+omr-models/decoder.onnx

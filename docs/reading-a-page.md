@@ -1,22 +1,25 @@
 # Reading a page of sheet music into Hangvilla
 
-`scripts/read-page.ts` turns a photo or scan of a choir score into a Hangvilla score.
-It is built so that a person, or an AI with vision (a small open-source one is enough),
-only has to look at the few bars that need it.
+## In the app
 
-## Setup (once)
+☰ → **From a photo** (or share a photo or PDF to Hangvilla from another app). Take or choose
+one picture per page, press **Read**. The notes are read on the device itself; the first
+time, the note reader is downloaded (about 65 MB, once), after that it works offline.
 
-- [Bun](https://bun.sh) and ImageMagick (`magick`).
-- Recommended: [homr](https://github.com/liebharc/homr) (open-source optical music
-  recognition, AGPL-3.0), which reads photos very well. Without it, Hangvilla's own
-  Auto-detect is used alone (weaker on rhythm).
+The score opens with the photo of the bar you are in above it. Bars the reader was unsure
+about are listed (**Compare**): look, fix with the usual keys, press **Compared**. Words are
+typed afterwards (Lyrics).
 
-```bash
-uv venv --python 3.12 ~/.local/share/hangvilla-omr/venv
-uv pip install --python ~/.local/share/hangvilla-omr/venv/bin/python homr onnxruntime
-```
+How it works: `src/lib/omr/reader.ts`. The models: `omr-models/README.md`.
 
-homr downloads its models on the first run. Elsewhere: `--homr PATH` or `HANGVILLA_HOMR=PATH`.
+## From the command line
+
+`scripts/read-page.ts` does the same for one photo and writes the result as text, built so
+that a person, or an AI with vision (a small open-source one is enough), only has to look
+at the few bars that need it.
+
+Setup (once): [Bun](https://bun.sh) and ImageMagick (`magick`). The note reader's models
+are fetched on the first run (`bun scripts/omr-models.ts`).
 
 ## 1. Read
 
@@ -24,9 +27,10 @@ homr downloads its models on the first run. Elsewhere: `--homr PATH` or `HANGVIL
 bun scripts/read-page.ts photo.jpg --title "87. Magasztaljuk Istenünket" --out page87
 ```
 
-Options: `--key -5` (flats −, sharps +; homr reads it itself), `--time 3/4`,
-`--layout one-per-staff` (default `satb-2`: soprano+alto on the upper staff, tenor+bass on
-the lower), `--no-homr`.
+Options: `--key -5` (flats −, sharps +; read from the page when left out), `--time 3/4`,
+`--layout one-per-staff` (default: as the page looks; `satb-2` is soprano+alto on the upper
+staff, tenor+bass on the lower), `--no-reader` (Hangvilla's own Auto-detect alone, weaker
+on rhythm).
 
 It writes into the folder:
 
@@ -66,7 +70,7 @@ A syllable is held over several notes where the print slurs or beams them under 
 syllable (often the first beamed pair of a bar, as in "Csen-" of *Csendes éj*): write `_`
 for each extra note, and the score draws the slur. A tie is part of the notes, not the
 lyrics: write `~` after the first note (`B3:q.~ B3:q`), and the tied note takes no
-syllable. The OMR reading already writes homr's ties as `~`, and lists its slurs among the
+syllable. The note reader already writes ties as `~`, and lists the slurs it saw among the
 bars to check.
 
 ## 4. Apply

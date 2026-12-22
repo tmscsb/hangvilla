@@ -1,0 +1,8 @@
+# Lets the note reader use several processor cores (see vite.config.ts).
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: credentialless
+/omr/*
+  Cache-Control: public, max-age=31536000, immutable
+/omr/models.json
+  Cache-Control: no-cache

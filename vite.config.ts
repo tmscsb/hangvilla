@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'path';
@@ -20,7 +21,7 @@ function filesIn(dir: string, prefix = ''): string[] {
  * models, see pwa/sw.js).
  */
 function serviceWorker(): Plugin {
-  const lazy = (file: string) => file.endsWith('.wasm') || file.endsWith('.map') || file.startsWith('omr/') || /(^|\/)ort[.-]/.test(file);
+  const lazy = (file: string) => file.startsWith('_') || file.endsWith('.wasm') || file.endsWith('.map') || file.startsWith('omr/') || /(^|\/)ort[.-]/.test(file);
   return {
     name: 'hangvilla-service-worker',
     apply: 'build',
@@ -42,8 +43,37 @@ function serviceWorker(): Plugin {
   };
 }
 
+/**
+ * Puts the note reader's engine and models into public/omr before the app is served or
+ * built (scripts/omr-models.ts, omr-models/README.md). Without them the app still works;
+ * only "New score from a photo" says it is not available.
+ */
+function noteReaderModels(): Plugin {
+  const prepare = () => {
+    try {
+      execFileSync('bun', ['scripts/omr-models.ts'], { stdio: 'inherit' });
+    } catch (error) {
+      console.warn(`Note reader models were not prepared: ${error instanceof Error ? error.message : error}`);
+    }
+  };
+  return { name: 'hangvilla-note-reader-models', config: prepare };
+}
+
+/**
+ * Lets the note reader use several processor cores (shared memory between its threads),
+ * which browsers only allow on pages shut off from other sites like this. The same headers
+ * are in public/_headers for the published site.
+ */
+const isolation = {
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Embedder-Policy': 'credentialless',
+};
+
 export default defineConfig({
+  server: { headers: isolation },
+  preview: { headers: isolation },
   plugins: [
+    noteReaderModels(),
     tailwindcss(),
     svelte(),
     serviceWorker(),

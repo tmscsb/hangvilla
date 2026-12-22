@@ -2,9 +2,9 @@
 /**
  * Read a photographed or scanned page of a choir score into Hangvilla, cheaply.
  *
- *   bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|one-per-staff] [--title "…"] [--out DIR] [--no-homr]
- *     Reads the page with homr (open-source OMR, if installed: see docs/reading-a-page.md),
- *     cross-checked by Hangvilla's own Auto-detect (or Auto-detect alone), and writes to DIR:
+ *   bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|one-per-staff] [--title "…"] [--out DIR] [--no-reader]
+ *     Reads the page with the app's note reader (src/lib/omr: homr's model, see
+ *     omr-models/README.md), cross-checked by Hangvilla's own Auto-detect, and writes to DIR:
  *       page.txt     every voice as short note text, bar by bar, plus the bars to check
  *       bar-N.png    a small picture of each bar to check, detected notes boxed in red
  *       score.json   the score, ready for Hangvilla's Import
@@ -23,8 +23,8 @@ import { mkdirSync, existsSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { detectPage } from '../src/lib/page-detect';
 import { compareReadings, readDetection, type BarBox } from '../src/lib/page-read';
-import { readOmrMusicXml } from '../src/lib/omr-musicxml';
-import { homedir } from 'node:os';
+import { buildPageReading, readPageSymbols, type PageSymbols } from '../src/lib/omr/reader';
+import type { StaffReader } from '../src/lib/omr/tromr';
 import { checkPage, formatPageText, pageTextToSheet, parsePageText, type BarProblem } from '../src/lib/score-text';
 import { encodeSheet } from '../src/lib/sheet-url';
 import { flattenLighting } from '../src/lib/page-enhance';
@@ -66,6 +66,7 @@ async function read(args: string[]): Promise<void> {
   if (!photo) fail('Usage: bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|one-per-staff] [--title "…"] [--out DIR]');
   const key = Number(arg(args, 'key') ?? 0);
   const [beats, unit] = (arg(args, 'time') ?? '4/4').split('/').map(Number);
+  const time: [number, number] = [beats || 4, unit || 4];
   const layout = arg(args, 'layout') === 'one-per-staff' ? 'one-per-staff' : 'satb-2';
   const out = resolve(arg(args, 'out') ?? join(dirname(photo), `${basename(photo).replace(/\.[^.]+$/, '')}-read`));
   mkdirSync(out, { recursive: true });
@@ -74,29 +75,33 @@ async function read(args: string[]): Promise<void> {
   const detection = detectPage(gray, width, height, { keyAccidentals: Math.abs(key) });
   if (!detection.staffs.length) fail('No staffs found. Try a straighter, sharper photo with even light.');
   const title = arg(args, 'title') ?? basename(photo).replace(/\.[^.]+$/, '');
-  const auto = readDetection(detection, { title, keySignature: key, timeSignature: [beats || 4, unit || 4], layout });
+  const auto = readDetection(detection, { title, keySignature: key, timeSignature: time, layout });
   let reading: { page: typeof auto.page; problems: typeof auto.problems; boxes: BarBox[] } = auto;
   let reader = 'Auto-detect';
 
-  const homr = args.includes('--no-homr') ? null : homrPath(arg(args, 'homr'));
-  if (homr) {
-    const picture = join(out, 'page.png');
-    if (!existsSync(join(out, 'page.musicxml'))) {
-      console.log('Reading with homr (about half a minute)…');
-      Bun.spawnSync(['magick', photo, '-auto-orient', picture]);
-    }
-    const xmlPath = join(out, 'page.musicxml');
-    // Same photo read before into this folder: reuse homr's reading (it takes half a minute).
-    const fresh = existsSync(xmlPath) && statSync(xmlPath).mtimeMs > statSync(photo).mtimeMs && !args.includes('--fresh');
-    const run = fresh ? { exitCode: 0, stderr: Buffer.from('') } : Bun.spawnSync([homr, picture], { cwd: out });
-    if (fresh) console.log('Reusing homr\'s earlier reading (--fresh to read again).');
-    if (run.exitCode === 0 && existsSync(xmlPath)) {
-      const omr = readOmrMusicXml(await Bun.file(xmlPath).text(), { layout, title, height });
-      if (args.includes('--key') && omr.page.keySignature !== key) console.log(`Note: homr read key ${omr.page.keySignature}, you gave ${key}; using homr's (correct "key:" in page.txt if needed).`);
-      reading = { page: omr.page, problems: [...checkPage(omr.page), ...compareReadings(omr.page, auto.page, 'Auto-detect'), ...omr.slurs], boxes: omr.boxes.length ? omr.boxes : auto.boxes };
-      reader = 'homr, checked by Auto-detect';
-    } else {
-      console.log(`homr failed, using Auto-detect alone: ${run.stderr.toString().trim().split('\n').pop()}`);
+  if (!args.includes('--no-reader')) {
+    const symbolsPath = join(out, 'symbols.json');
+    // Same photo read before into this folder: reuse the reading.
+    const fresh = existsSync(symbolsPath) && statSync(symbolsPath).mtimeMs > statSync(photo).mtimeMs && !args.includes('--fresh');
+    try {
+      let symbols: PageSymbols;
+      if (fresh) {
+        console.log('Reusing the earlier reading (--fresh to read again).');
+        symbols = await Bun.file(symbolsPath).json();
+      } else {
+        console.log('Reading the notes (some seconds per staff)…');
+        symbols = await readPageSymbols(await staffReader(), gray, width, height);
+        await Bun.write(symbolsPath, JSON.stringify(symbols));
+      }
+      const result = buildPageReading(symbols, {
+        title, layout: arg(args, 'layout') ? layout : undefined,
+        keySignature: args.includes('--key') ? key : undefined,
+        timeSignature: args.includes('--time') ? time : undefined,
+      });
+      reading = { page: result.page, problems: [...result.problems, ...result.slurs], boxes: result.boxes };
+      reader = 'the note reader (homr\'s model), checked by Auto-detect';
+    } catch (error) {
+      console.log(`The note reader is not available, using Auto-detect alone: ${error instanceof Error ? error.message : error}`);
     }
   }
   await Bun.write(join(out, 'page.txt'), formatPageText(reading.page, reading.problems));
@@ -145,12 +150,15 @@ function cropPng(flat: Uint8Array, width: number, box: { left: number; right: nu
   return encodePngRgb(rgb, w, h);
 }
 
-/** homr's command: --homr PATH, $HANGVILLA_HOMR, or the install from docs/reading-a-page.md. */
-function homrPath(given?: string): string | null {
-  for (const candidate of [given, process.env.HANGVILLA_HOMR, join(homedir(), '.local/share/hangvilla-omr/venv/bin/homr')]) {
-    if (candidate && existsSync(candidate)) return candidate;
-  }
-  return null;
+/** The note reader's models, as scripts/omr-models.ts keeps them (omr-models/README.md). */
+async function staffReader(): Promise<StaffReader> {
+  const models = join(import.meta.dir, '..', 'omr-models');
+  if (!existsSync(join(models, 'decoder.onnx'))) Bun.spawnSync(['bun', join(import.meta.dir, 'omr-models.ts'), '--force'], { stdout: 'inherit', stderr: 'inherit' });
+  if (!existsSync(join(models, 'decoder.onnx'))) throw new Error('its models could not be downloaded');
+  const ort = await import('onnxruntime-node');
+  const encoder = await ort.InferenceSession.create(join(models, 'encoder-q8.onnx'));
+  const decoder = await ort.InferenceSession.create(join(models, 'decoder.onnx'));
+  return { ort: ort as never, encoder: encoder as never, decoder: decoder as never };
 }
 
 async function apply(args: string[]): Promise<void> {

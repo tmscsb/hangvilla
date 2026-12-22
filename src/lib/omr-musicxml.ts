@@ -11,7 +11,7 @@ import { CHOIR_VOICES, getMeasureCapacity, type ChoirVoice } from './music';
 import type { BarBox } from './page-read';
 import { VOICE_LETTERS, type BarProblem, type PageText, type PageTextVoiceLine } from './score-text';
 
-interface Event {
+export interface OmrEvent {
   voice: number;
   /** Start within the measure, in divisions. */
   at: number;
@@ -27,8 +27,8 @@ interface Event {
   y?: number;
 }
 
-interface PartMeasure {
-  events: Event[];
+export interface PartMeasure {
+  events: OmrEvent[];
   newSystem: boolean;
   divisions: number;
 }
@@ -62,7 +62,7 @@ function parseParts(xml: string): { parts: PartMeasure[][]; keySignature: number
         firstClef ??= clef;
         shift = firstClef - clef;
       }
-      const events: Event[] = [];
+      const events: OmrEvent[] = [];
       let time = 0;
       let lastStart = 0;
       const tokens = measureXml.match(/<note>[\s\S]*?<\/note>(?:\s*<!--[^>]*-->)?|<backup>[\s\S]*?<\/backup>|<forward>[\s\S]*?<\/forward>/g) ?? [];
@@ -73,7 +73,7 @@ function parseParts(xml: string): { parts: PartMeasure[][]; keySignature: number
         const chord = token.includes('<chord');
         const position = /imgpos:\s*([\d.]+),\s*([\d.]+)/.exec(token);
         const tie = /<tied[^>]*type="start"/.test(token) || /<tie[^>]*type="start"/.test(token);
-        let pitch: Event['pitches'][number] | null = token.includes('<pitch>')
+        let pitch: OmrEvent['pitches'][number] | null = token.includes('<pitch>')
           ? { step: tag(token, 'step') ?? 'C', alter: Number(tag(token, 'alter') ?? 0), octave: Number(tag(token, 'octave') ?? 4), ...(tie ? { tie } : {}) }
           : null;
         if (pitch && shift) {
@@ -87,7 +87,7 @@ function parseParts(xml: string): { parts: PartMeasure[][]; keySignature: number
           if (/<slur[^>]*type="start"/.test(token)) previous.slur = true;
           continue;
         }
-        const event: Event = {
+        const event: OmrEvent = {
           voice: Number(tag(token, 'voice') ?? 1),
           at: time,
           length: duration,
@@ -126,7 +126,7 @@ function midiOf(pitch: { step: string; alter: number; octave: number }): number 
 }
 
 /** How the key signature alters a step: −1, 0 or +1. */
-function keyAlter(step: string, keySignature: number): number {
+export function keyAlter(step: string, keySignature: number): number {
   if (keySignature > 0) return SHARP_ORDER.slice(0, keySignature).includes(step) ? 1 : 0;
   if (keySignature < 0) return [...SHARP_ORDER].reverse().join('').slice(0, -keySignature).includes(step) ? -1 : 0;
   return 0;
@@ -137,7 +137,7 @@ function pitchText(pitch: { step: string; alter: number; octave: number }, keySi
   return `${pitch.step}${printed}${pitch.octave}`;
 }
 
-function length(event: Pick<Event, 'type' | 'dotted'>): string {
+function length(event: Pick<OmrEvent, 'type' | 'dotted'>): string {
   return `:${TYPE_LETTER[event.type] ?? 'q'}${event.dotted ? '.' : ''}`;
 }
 
@@ -155,7 +155,7 @@ function voiceBar(measure: PartMeasure | undefined, which: 'upper' | 'lower' | '
   if (!measure) return '';
   const one = measure.events.filter(event => event.voice === 1);
   const two = measure.events.filter(event => event.voice !== 1);
-  const take = (event: Event, top: boolean) => {
+  const take = (event: OmrEvent, top: boolean) => {
     if (event.rest || !event.pitches.length) return `r${length(event)}`;
     const pitch = top ? event.pitches[event.pitches.length - 1] : event.pitches[0];
     return `${pitchText(pitch, keySignature)}${length(event)}${tieMark([pitch])}`;
@@ -163,7 +163,7 @@ function voiceBar(measure: PartMeasure | undefined, which: 'upper' | 'lower' | '
   if (which === 'only') return one.map(event => event.rest ? `r${length(event)}` : `${event.pitches.map(p => pitchText(p, keySignature)).join('+')}${length(event)}${tieMark(event.pitches)}`).join(' ');
   if (which === 'upper' || !two.length) return one.map(event => take(event, which === 'upper')).join(' ');
   // Lower voice: voice 2 where it sounds, voice 1's bottom notes in the gaps.
-  const merged: Event[] = [...two];
+  const merged: OmrEvent[] = [...two];
   for (const event of one) {
     const covered = two.some(other => other.at < event.at + event.length && other.at + other.length > event.at);
     if (!covered) merged.push(event);
@@ -180,7 +180,19 @@ export interface OmrReading {
 
 /** Read OMR MusicXML (homr) into page text. `layout` as in Auto-detect. */
 export function readOmrMusicXml(xml: string, options: { layout?: 'satb-2' | 'one-per-staff'; title?: string; height?: number } = {}): OmrReading {
-  const { parts, keySignature, timeSignature, title } = parseParts(xml);
+  return partsToReading(parseParts(xml), options);
+}
+
+/**
+ * Page text from what an OMR reader found: for each staff of the score (`parts`: two for a
+ * hymn, S+A over T+B, or one per voice) its measures, all parts the same length, a
+ * measure's `newSystem` marking where the page starts a new line.
+ */
+export function partsToReading(
+  read: { parts: PartMeasure[][]; keySignature: number; timeSignature: [number, number]; title?: string },
+  options: { layout?: 'satb-2' | 'one-per-staff'; title?: string; height?: number } = {},
+): OmrReading {
+  const { parts, keySignature, timeSignature, title } = read;
   const layout = options.layout ?? (parts.length === 2 ? 'satb-2' : 'one-per-staff');
   const voices: Array<{ voice: ChoirVoice; part: number; which: 'upper' | 'lower' | 'only' }> = layout === 'satb-2'
     ? [

@@ -40,6 +40,9 @@
   import { importScore } from '$lib/interchange';
   import { onFilesOpened, pwa, takeSharedFiles } from '$lib/pwa.svelte';
   import ReadPageModal from '$lib/components/ReadPageModal.svelte';
+  import CheckStrip from '$lib/components/CheckStrip.svelte';
+  import { readingCheck } from '$lib/reading-check.svelte';
+  import ScanSearch from '@lucide/svelte/icons/scan-search';
 
   const urlSheet = typeof window !== 'undefined' ? sheetFromLink(window.location.href) : null;
 
@@ -115,6 +118,9 @@
     }
     if (pictures.length) app.openReader(pictures);
   }
+
+  // A score read from photos brings its photos and its list of bars to compare.
+  $effect(() => { void readingCheck.load(app.currentSheetId); });
 
   // Reading a score: keep the screen on (a phone on a music stand must not go dark).
   $effect(() => {
@@ -209,6 +215,9 @@
               <button role="menuitem" onclick={() => { moreOpen = false; app.scoreSettingsOpen = true; }}><SlidersHorizontal size={16} /> Score settings & staves</button>
               <button role="menuitem" onclick={() => { moreOpen = false; app.appendMeasure(); }}><Plus size={16} /> Add measure</button>
             {/if}
+            {#if editing && readingCheck.current}
+              <button role="menuitem" onclick={() => { moreOpen = false; readingCheck.open = !readingCheck.open; }}><ScanSearch size={16} /> {readingCheck.open ? 'Hide the photo' : `Compare with the photo${readingCheck.remaining ? ` (${readingCheck.remaining})` : ''}`}</button>
+            {/if}
             <button role="menuitem" onclick={() => { moreOpen = false; app.openReader(); }}><ScanLine size={16} /> New score from a photo</button>
             <button role="menuitem" onclick={() => { moreOpen = false; exportOpen = true; }}><Download size={16} /> Export / print</button>
             <div class="more-menu-zoom">
@@ -223,6 +232,11 @@
     {:else}
       <div class="hsep"></div>
       {#if editing}
+        {#if readingCheck.current}
+          <button class="hbtn wide" class:on={readingCheck.open} onclick={() => { readingCheck.open = !readingCheck.open; }} aria-pressed={readingCheck.open} title="Show the photo of the bar you are in">
+            <ScanSearch size={17} /> Compare{readingCheck.remaining ? ` (${readingCheck.remaining})` : ''}
+          </button>
+        {/if}
         <button class="hbtn wide" onclick={openTrace} title="Type in notes over a photo or PDF"><Camera size={17} /> From picture</button>
         <button class="hbtn" onclick={() => { app.scoreSettingsOpen = true; }} aria-label="Score settings" title="Score settings & staves"><SlidersHorizontal size={17} /></button>
       {/if}
@@ -233,6 +247,9 @@
 
   <div class="practice">
     <PlaybackBar compact={phone} />
+    {#if editing && readingCheck.current && readingCheck.open}
+      <CheckStrip />
+    {/if}
   </div>
 
   <main class="score-scroll" data-score-scroll>
@@ -472,6 +489,7 @@
     display: flex;
     align-items: center;
     gap: 12px;
+    width: max-content;
     max-width: calc(100vw - 24px);
     padding: 8px 8px 8px 14px;
     transform: translateX(-50%);
@@ -538,6 +556,12 @@
   .hbtn.wide {
     padding: 0 12px;
     border: 1px solid var(--line);
+  }
+
+  .hbtn.on {
+    border-color: color-mix(in oklch, var(--accent) 35%, var(--line));
+    background: color-mix(in oklch, var(--accent) 9%, var(--surface));
+    color: var(--accent);
   }
 
   .more {

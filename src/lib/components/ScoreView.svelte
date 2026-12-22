@@ -359,8 +359,10 @@
   });
 
   // Keep the selection/cursor visible after keyboard navigation.
+  // Also once the score has been drawn again (another score opened, a bar added): only then is the place known.
   $effect(() => {
     app.cursor;
+    cursor;
     queueMicrotask(scrollFocusIntoView);
   });
 
@@ -377,6 +379,14 @@
     } else if (cursor) {
       top = cursor.top - 20;
       bottom = cursor.top + cursor.height + 20;
+      if (app.measureSelected) {
+        // A selected bar: show it on every staff of its line, as far as that fits.
+        const rows = layout.measures.filter(m => m.measureIndex === app.cursorMeasureIndex);
+        if (rows.length) {
+          top = Math.min(top, ...rows.map(m => m.topLine - 30));
+          bottom = Math.min(top + scroller.clientHeight, Math.max(bottom, ...rows.map(m => m.topLine + m.spacing * 4 + 30)));
+        }
+      }
     }
     if (top === null || bottom === null) return;
     const wrapperTop = wrapperEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;

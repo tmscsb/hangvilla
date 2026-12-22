@@ -29,6 +29,7 @@ import { normalizeSheet } from '$lib/score';
 import { normalizeWorkspace, type StoredWorkspace } from '$lib/workspace-storage';
 import type { LibraryStore } from '$lib/library-storage';
 import { deleteTraceProject } from '$lib/trace-storage';
+import { deleteReadingCheck } from '$lib/reading-check.svelte';
 
 export type { PlaybackFocus, OthersLevel };
 
@@ -367,6 +368,7 @@ export class AppState {
     this.setSheets(this.sheets.filter(sheet => sheet.id !== id));
     if (this.currentSheetId === id) this.selectSheet(nextId);
     void deleteTraceProject(id).catch(() => { /* score deletion must still succeed without browser storage */ });
+    void deleteReadingCheck(id);
   }
 
   renameSheet(id: string, title: string): void {
@@ -376,10 +378,11 @@ export class AppState {
   }
 
   /** Add a normalised score (from interchange.ts) under a fresh id and open it. */
-  addImportedSheet(sheet: Sheet): void {
+  addImportedSheet(sheet: Sheet): Sheet {
     const imported = { ...sheet, id: genId() };
     this.setSheets([...this.sheets, imported]);
     this.selectSheet(imported.id);
+    return imported;
   }
 
   exportSheet(id: string): string {
@@ -490,6 +493,11 @@ export class AppState {
   insertMeasureAt(index: number): void {
     this.edit(sheet => insertMeasure(sheet, index));
     this.moveCursor({ measureIndex: index, selectedNoteId: null, lastInputNoteId: null });
+  }
+
+  /** Put the cursor in a bar and show it as selected (e.g. while comparing with the photo). */
+  goToMeasure(index: number): void {
+    this.moveCursor({ measureIndex: index, selectedNoteId: null, lastInputNoteId: null, measureSelected: true });
   }
 
   appendMeasure(): void {

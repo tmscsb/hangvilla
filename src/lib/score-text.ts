@@ -197,6 +197,11 @@ export function pageTextToSheet(page: PageText): Sheet {
   };
 }
 
+/** How many beats a bar of page text holds (a chord counts once). */
+export function barBeats(text: string): number {
+  return barNotes(text).filter(note => !note.chord).reduce((sum, note) => sum + noteDurationBeats(note), 0);
+}
+
 function barNotes(text: string): Note[] {
   const parsed = parseNoteText(text);
   if (!parsed.ok) return [];

@@ -30,6 +30,11 @@ self.addEventListener('activate', event => {
     for (const name of await caches.keys()) {
       if (name.startsWith('hangvilla-app-') && name !== PRECACHE) await caches.delete(name);
     }
+    // Build files of earlier versions kept on first use: this version will not ask for them.
+    const runtime = await caches.open(RUNTIME);
+    for (const request of await runtime.keys()) {
+      if (new URL(request.url).pathname.startsWith('/assets/')) await runtime.delete(request);
+    }
     await self.clients.claim();
   })());
 });
@@ -38,17 +43,23 @@ self.addEventListener('message', event => {
   if (event.data === 'skip-waiting') self.skipWaiting();
 });
 
+// A file is found by its address alone: servers that answer with "Vary" (Origin, encoding)
+// must not make the copy kept here invisible to a request with other headers.
+const BY_ADDRESS = { ignoreSearch: true, ignoreVary: true };
+
 async function fromPrecache(request) {
   const cache = await caches.open(PRECACHE);
-  return cache.match(request, { ignoreSearch: true });
+  return cache.match(request, BY_ADDRESS);
 }
 
 async function keepFirstFetch(request) {
   const cache = await caches.open(RUNTIME);
-  const hit = await cache.match(request);
+  const hit = await cache.match(request, BY_ADDRESS);
   if (hit) return hit;
   const response = await fetch(request);
-  if (response.ok) cache.put(request, response.clone()).catch(() => {});
+  // A build file that no longer exists is answered with the app's page: never keep that as a script.
+  const page = (response.headers.get('Content-Type') || '').includes('text/html');
+  if (response.ok && !page) cache.put(request, response.clone()).catch(() => {});
   return response;
 }
 
@@ -100,6 +111,11 @@ self.addEventListener('fetch', event => {
     return;
   }
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/omr/ort-')) {
+    // The note reader's engine: its folder is named after its version, so a kept copy is never stale.
+    event.respondWith(keepFirstFetch(request));
+    return;
+  }
   if (url.pathname.startsWith('/omr/')) return; // the app stores the models itself
 
   if (request.mode === 'navigate') {
