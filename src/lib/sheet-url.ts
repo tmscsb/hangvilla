@@ -5,7 +5,7 @@ import { isDefaultPageLayout, normalizePageLayout, type PageLayout, type PageMea
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
 const VERSION = 11;
 const SHARED_LYRICS_CODES = [undefined, 'between', 'between-and-below'] as const;
-const PAGE_LINK_ORDER: PageMeasure[] = ['margin', 'size', 'text', 'lineGap', 'staffGap'];
+const PAGE_LINK_ORDER: PageMeasure[] = ['margin', 'size', 'text', 'lineGap', 'staffGap', 'titleGap'];
 const ACCIDENTAL_CODES: Accidental[] = ['', '#', 'b', 'n'];
 
 // 12 bits per note:
@@ -167,7 +167,7 @@ class ByteReader {
 }
 
 // After the staves, any version: the page layout when it is not the usual one (older apps ignore it):
-//   paper (0 A4, 1 Letter), then margin, size, text, line gap, staff gap
+//   paper (0 A4, 1 Letter), then margin, size, text, line gap, staff gap, title gap (missing in older links)
 // v11 layout (v10 + per staff, after the name: the upper part's own clef (0 none, else code + 1) and the lower part's name)
 // v10 layout (v9 + shared lyrics byte after the pickup: 0 each part, 1 between, 2 between and below)
 // v9 layout (v8 + lyrics of verse 2, 3… after each measure's lyrics: count, then note index, verse, text)
@@ -298,7 +298,7 @@ function decodeSheetV6(buf: Uint8Array, version = 6): Sheet {
   let page: PageLayout | undefined;
   if (version >= 11 && !r.done) {
     const paper = r.byte() === 1 ? 'letter' : 'a4';
-    page = normalizePageLayout({ paper, ...Object.fromEntries(PAGE_LINK_ORDER.map(key => [key, r.varint()])) });
+    page = normalizePageLayout({ paper, ...Object.fromEntries(PAGE_LINK_ORDER.map(key => [key, r.done ? undefined : r.varint()])) });
   }
   return { id: genId(), title, timeSignature, keySignature, tempo, ...(page ? { page } : {}), ...(pickup ? { pickup } : {}), ...(sharedLyrics ? { sharedLyrics } : {}), staves };
 }

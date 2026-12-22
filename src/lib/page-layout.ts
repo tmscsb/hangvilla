@@ -15,13 +15,15 @@ export interface PageLayout {
   size: number;
   /** Size of the words (lyrics, title, voice names) next to the notes, in percent. */
   text: number;
+  /** Space between the title and the first line of music, in percent. */
+  titleGap: number;
   /** Space between one line of music and the next, in percent. */
   lineGap: number;
   /** Space between the staves of a line, in percent. */
   staffGap: number;
 }
 
-export const DEFAULT_PAGE_LAYOUT: PageLayout = { paper: 'a4', margin: 10, size: 100, text: 100, lineGap: 100, staffGap: 100 };
+export const DEFAULT_PAGE_LAYOUT: PageLayout = { paper: 'a4', margin: 10, size: 100, text: 100, titleGap: 100, lineGap: 100, staffGap: 100 };
 
 export type PageMeasure = Exclude<keyof PageLayout, 'paper'>;
 
@@ -29,6 +31,7 @@ export const PAGE_LIMITS: Record<PageMeasure, { min: number; max: number; step: 
   margin: { min: 5, max: 30, step: 1 },
   size: { min: 50, max: 180, step: 5 },
   text: { min: 60, max: 180, step: 5 },
+  titleGap: { min: 0, max: 300, step: 10 },
   lineGap: { min: 20, max: 300, step: 10 },
   staffGap: { min: 50, max: 250, step: 10 },
 };
@@ -95,7 +98,7 @@ export function pageRules(layout: PageLayout): Record<string, number> {
   const margin = layout.margin * PX_PER_MM / (PX_PER_UNIT * pageZoom(layout));
   // Room above a page's first staff for bar numbers and high notes.
   const headroom = 2;
-  const titleGap = 6;
+  const titleGap = 6 * layout.titleGap / 100;
   const top = margin + headroom;
   return {
     ...spacing,

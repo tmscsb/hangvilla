@@ -16,6 +16,7 @@
     { key: 'size', label: 'Size of everything', unit: '%' },
     { key: 'text', label: 'Text (lyrics, title)', unit: '%' },
     { key: 'margin', label: 'Margin', unit: ' mm' },
+    { key: 'titleGap', label: 'Gap under the title', unit: '%' },
     { key: 'lineGap', label: 'Gap between lines', unit: '%' },
     { key: 'staffGap', label: 'Gap between staves', unit: '%' },
   ];

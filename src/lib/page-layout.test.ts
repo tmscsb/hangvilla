@@ -34,6 +34,14 @@ describe('page rules', () => {
   });
 });
 
+test('the gap under the title is adjustable', () => {
+  const gap = (titleGap: number) => {
+    const rules = pageRules(layout({ titleGap }));
+    return rules.PageTopMargin + rules.TitleBottomDistance;
+  };
+  expect([0, 50, 100, 300].map(gap).map(Math.round)).toEqual([0, 3, 6, 18]);
+});
+
 describe('page layout of a score', () => {
   test('odd values become usable ones', () => {
     expect(normalizePageLayout(undefined)).toEqual(DEFAULT_PAGE_LAYOUT);
@@ -46,11 +54,18 @@ describe('page layout of a score', () => {
     expect('page' in normalizeSheet({ ...createNewSheet('T'), page: DEFAULT_PAGE_LAYOUT })).toBe(false);
   });
 
+  test('a link made before the title gap existed opens with the usual one', () => {
+    const page = layout({ margin: 22, staffGap: 50 });
+    const bytes = Buffer.from(encodeSheet({ ...createNewSheet('T'), page }), 'base64url');
+    const older = bytes.subarray(0, -1).toString('base64url'); // the title gap is the last byte
+    expect(decodeSheet(older)?.page).toEqual(page);
+  });
+
   for (const [name, code] of Object.entries(SONGS)) {
     test(`${name}: goes along in a share link, which still finds the same song`, () => {
       const song = decodeSheet(code) as Sheet;
       expect(song.page).toBeUndefined();
-      const page = layout({ paper: 'letter', margin: 22, size: 85, text: 130, lineGap: 300, staffGap: 50 });
+      const page = layout({ paper: 'letter', margin: 22, size: 85, text: 130, titleGap: 0, lineGap: 300, staffGap: 50 });
       const shared = decodeSheet(encodeSheet({ ...song, page })) as Sheet;
       expect(shared.page).toEqual(page);
       expect(shared.staves.map(staff => staff.measures.length)).toEqual(song.staves.map(staff => staff.measures.length));
