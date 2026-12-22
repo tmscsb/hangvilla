@@ -6,7 +6,7 @@
  *
  * - The app's files are fetched once when the worker installs, and served from there.
  * - A new version installs beside the running one and takes over when the app asks
- *   (the "Update" button) or when every Hangvilla tab has been closed.
+ *   (at the first pause, see src/lib/pwa.svelte.ts) or when every Hangvilla tab has been closed.
  * - Big files only some people need (the note reader's engine) are kept the first time
  *   they are fetched. The reader's models are not cached here: the app keeps them in its
  *   own files (see src/lib/omr/models.ts).

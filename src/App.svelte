@@ -36,11 +36,10 @@
   import Eye from '@lucide/svelte/icons/eye';
   import Pencil from '@lucide/svelte/icons/pencil';
   import ScanLine from '@lucide/svelte/icons/scan-line';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { stopPlayback } from '$lib/playback';
   import { untrack } from 'svelte';
   import { importScore } from '$lib/interchange';
-  import { onFilesOpened, pwa, takeSharedFiles } from '$lib/pwa.svelte';
+  import { onFilesOpened, pwa, restoreScroll, takeSharedFiles } from '$lib/pwa.svelte';
   import ReadPageModal from '$lib/components/ReadPageModal.svelte';
   import CheckStrip from '$lib/components/CheckStrip.svelte';
   import { readingCheck } from '$lib/reading-check.svelte';
@@ -62,6 +61,7 @@
   let helpOpen = $state(false);
   let moreOpen = $state(false);
   let helpDialog = $state<HTMLDialogElement | null>(null);
+  let scrollEl = $state<HTMLElement>();
 
   const keyLabel = $derived(KEY_SIGNATURES.find(key => key.value === sheet.keySignature)?.label.split(' — ')[0] ?? 'C');
   const metaLine = $derived(`${sheet.timeSignature[0]}/${sheet.timeSignature[1]} · ${keyLabel} major · ${sheet.tempo} bpm · ${measureCount(sheet)} bars`);
@@ -151,6 +151,7 @@
   onMount(() => {
     pwa.busy = () => app.isPlaying || app.traceOpen || app.readerOpen || app.lyricEditing || app.importOpen || app.scoreSettingsOpen || exportOpen;
     pwa.start();
+    if (scrollEl) restoreScroll(scrollEl);
     onFilesOpened(files => { void receiveFiles(files); });
     if (new URLSearchParams(window.location.search).has('shared')) {
       history.replaceState(null, '', window.location.pathname);
@@ -264,7 +265,7 @@
     {/if}
   </div>
 
-  <main class="score-scroll" data-score-scroll>
+  <main class="score-scroll" data-score-scroll bind:this={scrollEl}>
     <div class="paper" class:sheets={app.scoreView === 'page'}>
       <div class="paper-head">
         {#if app.scoreView !== 'page'}<h1>{sheet.title}</h1>{/if}
@@ -304,13 +305,6 @@
   </footer>
   {/if}
 </div>
-
-{#if pwa.updateReady}
-  <div class="update-bar" role="status">
-    <span>A new version switches on at your next pause.</span>
-    <button onclick={() => pwa.applyUpdate()}><RefreshCw size={14} /> Now</button>
-  </div>
-{/if}
 
 {#if app.sidebarOpen}
   <button class="side-drawer-scrim" aria-label="Close scores" onclick={() => { app.sidebarOpen = false; }}></button>
@@ -492,40 +486,6 @@
   .read-hint {
     color: var(--ink-3);
     font: 500 12px Inter, sans-serif;
-  }
-
-  .update-bar {
-    position: fixed;
-    top: calc(env(safe-area-inset-top) + 58px);
-    left: 50%;
-    z-index: 65;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    width: max-content;
-    max-width: calc(100vw - 24px);
-    padding: 8px 8px 8px 14px;
-    transform: translateX(-50%);
-    border-radius: 12px;
-    background: var(--ink);
-    color: white;
-    font: 500 13px Inter, sans-serif;
-    box-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
-  }
-
-  .update-bar button {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 6px;
-    height: 32px;
-    padding: 0 12px;
-    border: 0;
-    border-radius: 8px;
-    background: white;
-    color: var(--ink);
-    font: 600 13px Inter, sans-serif;
-    cursor: pointer;
   }
 
   .spacer {
