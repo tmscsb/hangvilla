@@ -146,6 +146,7 @@
   });
 
   onMount(() => {
+    pwa.busy = () => app.isPlaying || app.traceOpen || app.readerOpen || app.lyricEditing || app.importOpen || app.scoreSettingsOpen || exportOpen;
     pwa.start();
     onFilesOpened(files => { void receiveFiles(files); });
     if (new URLSearchParams(window.location.search).has('shared')) {
@@ -301,8 +302,8 @@
 
 {#if pwa.updateReady}
   <div class="update-bar" role="status">
-    <span>A new version of Hangvilla is ready.</span>
-    <button onclick={() => pwa.applyUpdate()}><RefreshCw size={14} /> Update</button>
+    <span>A new version switches on at your next pause.</span>
+    <button onclick={() => pwa.applyUpdate()}><RefreshCw size={14} /> Now</button>
   </div>
 {/if}
 

@@ -19,7 +19,14 @@ class Pwa {
   installed = $state(false);
   online = $state(true);
 
+  /**
+   * Set by the app: true while a reload would interrupt (music playing, a dialog at work,
+   * words being typed). A new version then waits for a pause.
+   */
+  busy: () => boolean = () => false;
+
   private waiting: ServiceWorker | null = null;
+  private lastInput = 0;
   private installEvent: InstallPromptEvent | null = null;
 
   start(): void {
@@ -51,6 +58,7 @@ class Pwa {
           if (worker.state === 'installed' && navigator.serviceWorker.controller) {
             this.waiting = worker;
             this.updateReady = true;
+            this.applyWhenQuiet();
           }
         };
         ready();
@@ -69,6 +77,31 @@ class Pwa {
       });
     } catch (error) {
       console.warn('Offline use is not available', error);
+    }
+  }
+
+  /**
+   * A new version switches on by itself: at once when the app was just opened or is in
+   * the background, otherwise at the first pause, so nobody is interrupted mid-work.
+   * The page saves as it closes (App.svelte), so the reload loses nothing.
+   */
+  private applyWhenQuiet(): void {
+    if (this.lastInput) return; // already waiting for a pause
+    this.lastInput = 1;
+    const touched = () => { this.lastInput = Date.now(); };
+    window.addEventListener('pointerdown', touched, true);
+    window.addEventListener('keydown', touched, true);
+    const QUIET_MS = 12_000;
+    const attempt = () => {
+      const quiet = document.visibilityState === 'hidden' || (!this.busy() && Date.now() - this.lastInput > QUIET_MS);
+      if (quiet) this.applyUpdate();
+      else setTimeout(attempt, 2000);
+    };
+    // Untouched since it opened: nothing to interrupt.
+    if (!navigator.userActivation?.hasBeenActive && !this.busy()) this.applyUpdate();
+    else {
+      touched();
+      attempt();
     }
   }
 
