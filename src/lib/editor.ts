@@ -9,16 +9,21 @@
  */
 import {
   BEAT_EPS,
+  barSigns,
   createEmptyMeasure,
+  expressionOf,
   genId,
   getMeasureCapacity,
   measureCapacity,
   midiToNoteInKey,
   noteDurationBeats,
   noteToMidiInKey,
+  keySignatureAccidentalFor,
+  normalizeAccidentalForKey,
   normalizeChordFlags,
   packIntoMeasures,
   type Accidental,
+  type BarSigns,
   type Measure,
   type Note,
   type NoteName,
@@ -119,10 +124,20 @@ export function insertMeasure(sheet: Sheet, index: number): Sheet {
     ...sheet,
     staves: sheet.staves.map(staff => {
       const measures = [...staff.measures];
-      measures.splice(Math.min(at, measures.length), 0, createEmptyMeasure());
+      // Inside the bracket of an ending the new bar belongs to it too.
+      const [before, after] = [measures[at - 1], measures[at]];
+      const ending = before?.ending && before.ending === after?.ending && !before.repeatEnd ? { ending: before.ending } : {};
+      measures.splice(Math.min(at, measures.length), 0, { ...createEmptyMeasure(), ...ending });
       return { ...staff, measures };
     }),
   });
+}
+
+/** Remove `count` bars from every staff, from `index` on. The last bar of a score is only emptied. */
+export function deleteMeasures(sheet: Sheet, index: number, count: number): Sheet {
+  let next = sheet;
+  for (let left = Math.min(count, measureCount(sheet) - index); left > 0; left--) next = deleteMeasure(next, index);
+  return next;
 }
 
 export function deleteMeasure(sheet: Sheet, index: number): Sheet {
@@ -305,14 +320,14 @@ export function removeNote(sheet: Sheet, noteId: string): Sheet {
       if (index !== location.measureIndex) return measure;
       const remaining = voiceNotes(measure, location.voice).filter(note => note.id !== noteId);
       const removedRoot = !location.note.chord;
-      // When a chord root goes, its first member inherits the lyric.
-      if (removedRoot && (location.note.lyric || location.note.verses)) {
+      // When a chord root goes, its first member inherits the words and signs.
+      if (removedRoot) {
         const groups = chordGroups(voiceNotes(measure, location.voice));
         const group = groups.find(candidate => candidate[0]?.id === noteId);
         const heir = group?.[1];
         if (heir) {
           const heirIndex = remaining.findIndex(note => note.id === heir.id);
-          if (heirIndex >= 0) remaining[heirIndex] = { ...remaining[heirIndex], chord: undefined, lyric: location.note.lyric, verses: location.note.verses };
+          if (heirIndex >= 0) remaining[heirIndex] = { ...remaining[heirIndex], chord: undefined, lyric: location.note.lyric, verses: location.note.verses, ...expressionOf(location.note) };
         }
       }
       return withVoiceNotes(measure, location.voice, remaining);
@@ -409,6 +424,7 @@ export function setGroupRest(sheet: Sheet, noteId: string, rest: boolean, pitch?
           tie: undefined,
           lyric: rest ? undefined : root.lyric,
           verses: rest ? undefined : root.verses,
+          ...(rest ? { marks: root.marks?.filter(mark => mark === 'fermata'), slurStart: undefined, slurStop: undefined } : {}),
           accidental: rest ? '' : (pitch?.accidental ?? root.accidental),
           noteName: pitch?.name ?? root.noteName,
           octave: pitch?.octave ?? root.octave,
@@ -462,6 +478,72 @@ export function transposePitch(pitch: Pitch, semitones: number, keySignature: nu
   const clamped = Math.max(12, Math.min(115, midi));
   const next = midiToNoteInKey(clamped, keySignature);
   return { name: next.name, accidental: next.accidental, octave: next.octave };
+}
+
+/** The key (fifths) a score is in after moving by `semitones`: the spelling with the fewest signs. */
+export function keyAfterTransposing(key: number, semitones: number): number {
+  if (semitones % 12 === 0) return key;
+  const nearest = ((((key + 7 * semitones) % 12) + 12) % 12);
+  if (nearest === 6) return key < 0 ? -6 : 6;
+  return nearest > 6 ? nearest - 12 : nearest;
+}
+
+/** How many semitones the keynote moves from one key to another: the shorter way, up or down. */
+export function semitonesBetweenKeys(from: number, to: number): number {
+  const up = ((((to - from) * 7) % 12) + 12) % 12;
+  return up > 6 ? up - 12 : up;
+}
+
+/**
+ * Move the whole score by `semitones` into `key`, its signature included. Every note keeps
+ * its place in the scale, so it is spelled as it was (a raised fourth stays a raised fourth).
+ */
+export function transposeSheetToKey(sheet: Sheet, semitones: number, key = keyAfterTransposing(sheet.keySignature, semitones)): Sheet {
+  const from = sheet.keySignature;
+  if (!semitones && key === from) return sheet;
+  // Letters the keynote moves by: a fifth is four letters up.
+  const within = ((((key - from) * 4) % 7) + 7) % 7;
+  const letters = within + 7 * Math.round((semitones - within * 12 / 7) / 12);
+  return {
+    ...sheet,
+    keySignature: key,
+    staves: sheet.staves.map(staff => ({
+      ...staff,
+      measures: staff.measures.map(measure => ({
+        ...measure,
+        notes: measure.notes.map(note => {
+          if (note.isRest) return note;
+          const midi = Math.max(12, Math.min(115, midiOf(note, from) + semitones));
+          const step = note.octave * 7 + LETTERS.indexOf(note.noteName) + letters;
+          const noteName = LETTERS[((step % 7) + 7) % 7];
+          const octave = Math.floor(step / 7);
+          const alter = midi - noteToMidiInKey(noteName, 'n', octave, key);
+          if (Math.abs(alter) > 1) { // a double sharp or flat: write it another way
+            const other = midiToNoteInKey(midi, key);
+            return { ...note, noteName: other.name, accidental: other.accidental, octave: other.octave };
+          }
+          const accidental: Accidental = alter === 1 ? '#' : alter === -1 ? 'b' : keySignatureAccidentalFor(noteName, key) ? 'n' : '';
+          return { ...note, noteName, accidental: normalizeAccidentalForKey(noteName, accidental, key), octave };
+        }),
+      })),
+    })),
+  };
+}
+
+const LETTERS: NoteName[] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+
+/** The same sound written with another letter (F♯ ↔ G♭); unchanged when there is none. */
+export function respellPitch(pitch: Pitch, keySignature: number): Pitch {
+  const midi = noteToMidiInKey(pitch.name, pitch.accidental, pitch.octave, keySignature);
+  const spellings: Pitch[] = [];
+  for (let step = pitch.octave * 7 + LETTERS.indexOf(pitch.name) - 2; spellings.length < 5; step++) {
+    const [name, octave] = [LETTERS[((step % 7) + 7) % 7], Math.floor(step / 7)];
+    const alter = midi - noteToMidiInKey(name, 'n', octave, keySignature);
+    const accidental: Accidental = alter === 1 ? '#' : alter === -1 ? 'b' : keySignatureAccidentalFor(name, keySignature) ? 'n' : '';
+    spellings.push({ name, octave, accidental: Math.abs(alter) > 1 ? 'n' : normalizeAccidentalForKey(name, accidental, keySignature) });
+  }
+  return spellings.find(other => other.name !== pitch.name
+    && noteToMidiInKey(other.name, other.accidental, other.octave, keySignature) === midi) ?? pitch;
 }
 
 export function transposeSheet(sheet: Sheet, semitones: number): Sheet {
@@ -558,7 +640,7 @@ export function cloneMeasureContent(measure: Measure): Measure {
   return { ...measure, id: genId(), notes: measure.notes.map(note => ({ ...note, id: genId() })) };
 }
 
-/** Paste measure contents (one per measure) into a staff starting at measureIndex, overwriting. */
+/** Paste measure contents (one per measure) into a staff starting at measureIndex, overwriting its notes. Repeats and endings belong to the whole score and stay. */
 export function pasteMeasures(sheet: Sheet, staffId: string, measureIndex: number, content: Measure[]): Sheet {
   if (!content.length) return sheet;
   const padded = equalizeMeasureCounts(sheet, measureIndex + content.length);
@@ -567,7 +649,7 @@ export function pasteMeasures(sheet: Sheet, staffId: string, measureIndex: numbe
     measures: staff.measures.map((measure, index) => {
       const source = content[index - measureIndex];
       if (!source) return measure;
-      return { ...measure, notes: normalizeChordFlags(source.notes.map(note => ({ ...note, id: genId() }))), repeatStart: source.repeatStart, repeatEnd: source.repeatEnd };
+      return { ...measure, notes: normalizeChordFlags(source.notes.map(note => ({ ...note, id: genId() }))) };
     }),
   }));
 }
@@ -625,8 +707,7 @@ export function splitStaffVoices(sheet: Sheet, staffId: string): { sheet: Sheet;
     measures: staff.measures.map(measure => ({
       id: genId(),
       notes: normalizeChordFlags(voiceNotes(measure, 2).map(note => ({ ...note, voice: undefined }))),
-      repeatStart: measure.repeatStart,
-      repeatEnd: measure.repeatEnd,
+      ...barSigns(measure),
     })),
   };
   const staves = [...sheet.staves];
@@ -641,7 +722,7 @@ export function contentMeasureCount(sheet: Sheet): number {
   let last = 0;
   for (const staff of sheet.staves) {
     staff.measures.forEach((measure, index) => {
-      if (measure.notes.length || measure.repeatEnd || measure.repeatStart) last = Math.max(last, index + 1);
+      if (measure.notes.length || Object.keys(barSigns(measure)).length) last = Math.max(last, index + 1);
     });
   }
   return last;
@@ -806,6 +887,9 @@ export function changePickup(sheet: Sheet, beats: number): Sheet {
 /** Insert a staff after `afterIndex` (−1 or out of range: at the end). */
 export function insertStaff(sheet: Sheet, staff: Staff, afterIndex: number): Sheet {
   const staves = [...sheet.staves];
+  // Repeats and endings are the same in every staff.
+  const signs = staves[0]?.measures ?? [];
+  staff = { ...staff, measures: Array.from({ length: Math.max(signs.length, staff.measures.length) }, (_, index) => ({ ...(staff.measures[index] ?? createEmptyMeasure()), ...barSigns(signs[index]) })) };
   staves.splice(afterIndex >= 0 && afterIndex < staves.length ? afterIndex + 1 : staves.length, 0, staff);
   return { ...sheet, staves };
 }
@@ -818,9 +902,9 @@ export function splitMeasure(sheet: Sheet, index: number, beat: number): Sheet |
   const staves: Staff[] = [];
   for (const staff of sheet.staves) {
     const measure = staff.measures[index] ?? createEmptyMeasure();
-    const { repeatStart, repeatEnd, ...rest } = measure;
+    const { repeatStart, repeatEnd, doubleBar, ...rest } = measure;
     let before: Measure = { ...rest, notes: [], ...(repeatStart ? { repeatStart } : {}) };
-    let after: Measure = { ...createEmptyMeasure(), ...(repeatEnd ? { repeatEnd } : {}) };
+    let after: Measure = { ...createEmptyMeasure(), ...barSigns({ ...measure, repeatStart: undefined }) };
     for (const voice of [1, 2] as const) {
       const entries = onsets(chordGroups(voiceNotes(measure, voice)));
       if (entries.some(({ onset, group }) => onset < beat - BEAT_EPS && onset + groupBeats(group) > beat + BEAT_EPS)) return null;
@@ -875,4 +959,33 @@ export function patchStaff(sheet: Sheet, staffId: string, patch: StaffPatch): Sh
       return next;
     }),
   };
+}
+
+// ─────────────────────────────────────────────── signs of whole bars
+
+/** Change the signs of bar `index` in every staff (they hold for the whole score); false or 0 takes one away. */
+export function setBarSigns(sheet: Sheet, index: number, patch: { [K in keyof BarSigns]: BarSigns[K] | false | 0 }): Sheet {
+  return {
+    ...sheet,
+    staves: sheet.staves.map(staff => ({
+      ...staff,
+      measures: staff.measures.map((measure, at) => {
+        if (at !== index) return measure;
+        const { repeatStart: _start, repeatEnd: _end, ending: _ending, doubleBar: _double, ...rest } = measure;
+        return { ...rest, ...barSigns({ ...measure, ...patch } as Measure) };
+      }),
+    })),
+  };
+}
+
+/**
+ * Put bars `from`…`to` under the bracket of an ending, or take it away when they all are
+ * under it already. The 1st ending goes back to the start of the repeat, so it gets its repeat sign.
+ */
+export function toggleEnding(sheet: Sheet, from: number, to: number, ending: number): Sheet {
+  const bars = sheet.staves[0]?.measures.slice(from, to + 1) ?? [];
+  const off = bars.length > 0 && bars.every(bar => bar.ending === ending);
+  let next = sheet;
+  for (let index = from; index <= to; index++) next = setBarSigns(next, index, { ending: off ? 0 : ending });
+  return !off && ending === 1 ? setBarSigns(next, to, { repeatEnd: true }) : next;
 }

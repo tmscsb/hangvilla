@@ -76,6 +76,16 @@
             onchange={(event) => app.renameSheet(sheet.id, (event.currentTarget as HTMLInputElement).value.trim() || 'Untitled')}
           />
         </label>
+        <div class="grid two">
+          <label class="field">
+            <span>Music by</span>
+            <input value={sheet.composer ?? ''} maxlength="60" onchange={(event) => app.setCredit('composer', event.currentTarget.value)} />
+          </label>
+          <label class="field">
+            <span>Words by</span>
+            <input value={sheet.lyricist ?? ''} maxlength="60" onchange={(event) => app.setCredit('lyricist', event.currentTarget.value)} />
+          </label>
+        </div>
         <div class="grid">
           <label class="field">
             <span>Time</span>
@@ -89,7 +99,7 @@
             </select>
           </label>
           <label class="field">
-            <span>Key</span>
+            <span title="Changes the signature only; to move the notes too, transpose">Key signature</span>
             <select value={sheet.keySignature} onchange={(event) => app.setKeySignature(Number((event.currentTarget as HTMLSelectElement).value))}>
               {#each KEY_SIGNATURES as key (key.value)}
                 <option value={key.value}>{key.label}</option>
@@ -111,9 +121,15 @@
           </label>
         </div>
         <div class="row-actions">
-          <span class="muted">Transpose all</span>
-          <button class="btn btn-small" onclick={() => app.transposeScore(-1)}>−1</button>
-          <button class="btn btn-small" onclick={() => app.transposeScore(1)}>+1</button>
+          <span class="muted">Transpose all, key included</span>
+          <button class="btn btn-small" onclick={() => app.transposeScore(-1)} aria-label="Down a semitone">−1</button>
+          <button class="btn btn-small" onclick={() => app.transposeScore(1)} aria-label="Up a semitone">+1</button>
+          <select class="to-key" aria-label="Transpose to a key" value="" onchange={(event) => { const { value } = event.currentTarget; event.currentTarget.value = ''; if (value) app.transposeToKey(Number(value)); }}>
+            <option value="" disabled>To key…</option>
+            {#each KEY_SIGNATURES.filter(key => key.value !== sheet.keySignature) as key (key.value)}
+              <option value={String(key.value)}>{key.label}</option>
+            {/each}
+          </select>
           <button class="btn btn-small" onclick={() => app.transposeScore(-12)}>−8va</button>
           <button class="btn btn-small" onclick={() => app.transposeScore(12)}>+8va</button>
           <span class="muted push">{measureCount(sheet)} measures</span>
@@ -340,6 +356,20 @@
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
+  }
+
+  .grid.two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .to-key {
+    height: 32px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: white;
+    color: var(--ink-2);
+    font: 600 12px Inter, sans-serif;
   }
 
   .field {

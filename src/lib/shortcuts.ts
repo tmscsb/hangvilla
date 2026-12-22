@@ -46,13 +46,27 @@ export const SHORTCUT_HELP: Array<{ group: string; items: ShortcutHelp[] }> = [
     ],
   },
   {
+    group: 'Selecting & marks',
+    items: [
+      { keys: 'Shift + ← →', action: 'Select more notes or measures' },
+      { keys: 'Shift + ↑ ↓', action: 'Select the measures of more staves' },
+      { keys: 'Ctrl + A', action: 'Select everything' },
+      { keys: 'M', action: 'Dynamics, marks, words, repeats and endings' },
+      { keys: 'S', action: 'Slur' },
+      { keys: '<  >', action: 'Getting louder / softer' },
+      { keys: 'H  ,', action: 'Fermata / breath' },
+      { keys: 'Shift + S N V', action: 'Staccato, tenuto, accent' },
+      { keys: 'J', action: 'Same sound, other letter (F♯ ⇄ G♭)' },
+    ],
+  },
+  {
     group: 'Measures & playback',
     items: [
       { keys: 'Ctrl + B', action: 'Add a measure at the end' },
       { keys: '|', action: 'End the measure here (when there is no time signature)' },
       { keys: 'Insert', action: 'Insert a measure before the cursor' },
-      { keys: 'Ctrl + Delete', action: 'Delete the selected measure' },
-      { keys: 'Ctrl + C / Ctrl + V', action: 'Copy / paste a measure' },
+      { keys: 'Ctrl + Delete', action: 'Delete the selected measures' },
+      { keys: 'Ctrl + C / X / V', action: 'Copy / cut / paste the selected notes or measures' },
       { keys: 'Space', action: 'Play / stop from the cursor' },
       { keys: 'Esc', action: 'Clear selection' },
       { keys: 'E', action: 'While reading: start editing' },
@@ -92,7 +106,8 @@ export function handleEditorKey(event: KeyboardEvent, host: ShortcutHost): boole
     if (host.closeOverlays()) return true;
     if (app.isPlaying) { stopPlayback(); return true; }
     if (app.inputMode) { app.toggleInputMode(false); return true; }
-    app.run({ kind: 'clearSelection' });
+    if (app.marksOpen && !app.selectedNoteId && !app.measureSelected) { app.setMarksOpen(false); return true; }
+    app.clearSelection();
     return true;
   }
   if (typing) return false;
@@ -126,10 +141,16 @@ export function handleEditorKey(event: KeyboardEvent, host: ShortcutHost): boole
         return true;
       case 'c':
         if (window.getSelection()?.toString()) return false;
-        void app.copyMeasureToClipboard();
+        void app.copyToClipboard();
+        return true;
+      case 'x':
+        void app.cutToClipboard();
+        return true;
+      case 'a':
+        app.run({ kind: 'selectAll' });
         return true;
       case 'v':
-        void app.pasteMeasureFromClipboard();
+        void app.pasteFromClipboard();
         return true;
       case 'l':
         app.startLyrics();
@@ -151,7 +172,7 @@ export function handleEditorKey(event: KeyboardEvent, host: ShortcutHost): boole
         app.run({ kind: 'transpose', semitones: -12 });
         return true;
       case 'Delete':
-        if (app.measureSelected) app.deleteMeasureAt(app.cursorMeasureIndex);
+        if (app.measureSelected) app.deleteBars();
         return true;
     }
     return false;
@@ -173,6 +194,19 @@ export function handleEditorKey(event: KeyboardEvent, host: ShortcutHost): boole
     const name = key.toUpperCase() as NoteName;
     app.run({ kind: 'letter', name, chord: event.shiftKey });
     return true;
+  }
+
+  if (event.shiftKey) {
+    // Stretch the selection; signs MuseScore has on Shift too.
+    switch (lower) {
+      case 'ArrowLeft': app.run({ kind: 'extend', direction: -1 }); return true;
+      case 'ArrowRight': app.run({ kind: 'extend', direction: 1 }); return true;
+      case 'ArrowUp': app.run({ kind: 'extendStaff', direction: -1 }); return true;
+      case 'ArrowDown': app.run({ kind: 'extendStaff', direction: 1 }); return true;
+      case 's': app.run({ kind: 'mark', mark: 'staccato' }); return true;
+      case 'n': app.run({ kind: 'mark', mark: 'tenuto' }); return true;
+      case 'v': app.run({ kind: 'mark', mark: 'accent' }); return true;
+    }
   }
 
   const duration = DIGIT_DURATIONS[key];
@@ -202,6 +236,27 @@ export function handleEditorKey(event: KeyboardEvent, host: ShortcutHost): boole
       return true;
     case '=':
       app.run({ kind: 'accidental', accidental: 'n' });
+      return true;
+    case 's':
+      app.run({ kind: 'slur' });
+      return true;
+    case '<':
+      app.run({ kind: 'hairpin', hairpin: 'cresc' });
+      return true;
+    case '>':
+      app.run({ kind: 'hairpin', hairpin: 'dim' });
+      return true;
+    case 'h':
+      app.run({ kind: 'mark', mark: 'fermata' });
+      return true;
+    case ',':
+      app.run({ kind: 'mark', mark: 'breath' });
+      return true;
+    case 'j':
+      app.run({ kind: 'respell' });
+      return true;
+    case 'm':
+      app.setMarksOpen(!app.marksOpen);
       return true;
     case 'n':
     case 'N':

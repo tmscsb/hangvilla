@@ -194,15 +194,15 @@ export function buildMidiBytes(sheet: Sheet, title: string): Uint8Array {
       .filter(note => note.staffId === staff.id)
       .flatMap(note => {
         const start = Math.round(note.beat * MIDI_TICKS_PER_QUARTER);
-        const end = start + Math.max(1, Math.round(note.beats * MIDI_TICKS_PER_QUARTER) - 1);
+        const end = start + Math.max(1, Math.round(note.beats * (note.held ?? 1) * MIDI_TICKS_PER_QUARTER) - 1);
         return [
-          { tick: start, on: true, midi: note.midi },
-          { tick: end, on: false, midi: note.midi },
+          { tick: start, on: true, midi: note.midi, velocity: clamp(84 * (note.loudness ?? 1), 1, 127) },
+          { tick: end, on: false, midi: note.midi, velocity: 0 },
         ];
       })
       .sort((a, b) => a.tick - b.tick || Number(a.on) - Number(b.on));
     for (const event of events) {
-      write(track, event.tick, [(event.on ? 0x90 : 0x80) | channel, clamp(event.midi, 0, 127), event.on ? 84 : 0]);
+      write(track, event.tick, [(event.on ? 0x90 : 0x80) | channel, clamp(event.midi, 0, 127), event.velocity]);
     }
     write(track, last, [0xff, 0x2f, 0x00]);
     tracks.push(track);

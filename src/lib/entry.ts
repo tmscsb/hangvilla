@@ -12,12 +12,17 @@
  * to make and where the cursor goes next.
  */
 import {
+  expressionOf,
   midiToNoteInKey,
   nearestPitchForLetter,
   clefDefaultMidi,
   type Accidental,
   type ChoirVoice,
   type Duration,
+  type Dynamic,
+  type Hairpin,
+  type Mark,
+  type Note,
   type NoteName,
   type Sheet,
 } from './music';
@@ -34,8 +39,10 @@ import {
   measureCount,
   midiOf,
   neighborGroup,
+  patchNotes,
   removeGroup,
   removeNote,
+  respellPitch,
   setGroupRest,
   setGroupRhythm,
   setPitch,
@@ -43,9 +50,12 @@ import {
   splitMeasure,
   transposePitch,
   voiceNotes,
+  type GroupTemplate,
   type Pitch,
   type Voice,
 } from './editor';
+import { setText, tidySpans, toggleDynamic, toggleMark, toggleSpan } from './expression';
+import { selectedBars, selectedParts, selectedRun } from './selection';
 import { homeClef, noteVoice, partRole } from './parts';
 
 export interface Palette {
@@ -67,7 +77,14 @@ export interface Cursor {
   lastInputNoteId: string | null;
   /** The whole measure under the cursor is selected (Delete clears it). */
   measureSelected: boolean;
+  /** The other end of a run of notes that starts at `selectedNoteId` (same part). */
+  rangeEndNoteId: string | null;
+  /** The opposite corner of a block of bars that starts at the selected measure. */
+  barRangeEnd: { staffId: string; measureIndex: number } | null;
 }
+
+/** What `selection.ts` reads as "nothing beyond the one note or bar". */
+const NO_RANGE = { rangeEndNoteId: null, barRangeEnd: null };
 
 export interface EntryState {
   sheet: Sheet;
@@ -107,14 +124,32 @@ export type EntryCommand =
   | { kind: 'tie' }
   /** End the bar here, in music without a time signature (elsewhere bars end by counting). */
   | { kind: 'barline' }
-  | { kind: 'delete' }
+  /** `whole`: all of a chord, not just the selected note of it. */
+  | { kind: 'delete'; whole?: boolean }
   | { kind: 'backspace' }
   | { kind: 'select'; noteId: string | null; toggle?: boolean }
   | { kind: 'clearSelection' }
   | { kind: 'placeCursor'; staffId: string; measureIndex: number; selectMeasure?: boolean; voice?: Voice }
   | { kind: 'voice'; voice: Voice }
   | { kind: 'move'; direction: 1 | -1 }
-  | { kind: 'staffFocus'; direction: 1 | -1 };
+  | { kind: 'staffFocus'; direction: 1 | -1 }
+  /** Stretch the selection to a note or a bar (Shift+click, "Select more"). */
+  | { kind: 'extendTo'; noteId: string }
+  | { kind: 'extendTo'; staffId: string; measureIndex: number }
+  | { kind: 'extend'; direction: 1 | -1 }
+  /** Bars: one staff more, or one less, below. */
+  | { kind: 'extendStaff'; direction: 1 | -1 }
+  | { kind: 'selectAll' }
+  /** Signs on the selection; each takes itself off again. */
+  | { kind: 'mark'; mark: Mark }
+  | { kind: 'dynamic'; dynamic: Dynamic }
+  | { kind: 'hairpin'; hairpin: Hairpin }
+  | { kind: 'slur' }
+  | { kind: 'text'; text: string }
+  /** The same sound with another letter (F♯ ↔ G♭). */
+  | { kind: 'respell' }
+  /** Insert copied notes (chord groups in order) at the insertion point. */
+  | { kind: 'pasteNotes'; notes: Note[] };
 
 /** Middle of each choir range: where letter entry starts in an empty part. */
 const ROLE_CENTER_MIDI: Record<ChoirVoice, number> = {
@@ -134,6 +169,7 @@ export function initialCursor(sheet: Sheet): Cursor {
     selectedNoteId: null,
     lastInputNoteId: null,
     measureSelected: false,
+    ...NO_RANGE,
   };
 }
 
@@ -149,6 +185,13 @@ export function normalizeCursor(sheet: Sheet, cursor: Cursor): Cursor {
   if (next.selectedNoteId && !locateNote(sheet, next.selectedNoteId)) next.selectedNoteId = null;
   if (next.lastInputNoteId && !locateNote(sheet, next.lastInputNoteId)) next.lastInputNoteId = null;
   next.measureIndex = Math.max(0, Math.min(next.measureIndex, measureCount(sheet) - 1));
+  // A range needs both its ends: a run its notes, a block its bars.
+  if (next.rangeEndNoteId && (!next.selectedNoteId || !locateNote(sheet, next.rangeEndNoteId))) next.rangeEndNoteId = null;
+  if (next.barRangeEnd) {
+    const { staffId, measureIndex } = next.barRangeEnd;
+    if (!next.measureSelected || !sheet.staves.some(staff => staff.id === staffId)) next.barRangeEnd = null;
+    else if (measureIndex >= measureCount(sheet)) next.barRangeEnd = { staffId, measureIndex: measureCount(sheet) - 1 };
+  }
   return next;
 }
 
@@ -230,6 +273,7 @@ const AUDITIONED = new Set<EntryCommand['kind']>(['letter', 'midi', 'pitch', 'pl
 export function applyEntry(state: EntryState, command: EntryCommand): EntryResult {
   const draft = new Draft(state);
   run(draft, command);
+  if (draft.sheet !== state.sheet) draft.sheet = tidySpans(draft.sheet);
   const next = draft.result();
   let audition: number[] = [];
   if (AUDITIONED.has(command.kind)) {
@@ -304,6 +348,7 @@ class Draft {
       measureIndex: location.measureIndex,
       measureSelected: false,
       lastInputNoteId: null,
+      ...NO_RANGE,
     });
     this.syncPaletteFromSelection();
   }
@@ -314,8 +359,100 @@ class Draft {
       this.cursor.measureIndex = location.measureIndex;
       this.cursor.lastInputNoteId = location.note.id;
     }
-    this.cursor.selectedNoteId = null;
-    this.cursor.measureSelected = false;
+    Object.assign(this.cursor, { selectedNoteId: null, measureSelected: false, ...NO_RANGE });
+  }
+
+  /** Stretch the selection: along a part to a note, or over bars and staves to a bar. */
+  extendTo(target: { noteId: string } | { staffId: string; measureIndex: number }): void {
+    const note = 'noteId' in target ? locateNote(this.sheet, target.noteId) : null;
+    if ('noteId' in target && !note) return;
+    const anchor = locateNote(this.sheet, this.cursor.selectedNoteId);
+    if (note && !anchor && !this.cursor.measureSelected) {
+      this.select(note.note.id);
+      return;
+    }
+    if (note && anchor && note.staff.id === anchor.staff.id && note.voice === anchor.voice) {
+      this.cursor.rangeEndNoteId = note.note.id === anchor.note.id ? null : note.note.id;
+      return;
+    }
+    // Another part, or a bar: whole bars, from the bar where the selection began.
+    const corner = note ? { staffId: note.staff.id, measureIndex: note.measureIndex } : target as { staffId: string; measureIndex: number };
+    if (anchor || this.cursor.measureSelected) {
+      this.placeCursor(anchor?.staff.id ?? this.cursor.staffId!, anchor?.measureIndex ?? this.cursor.measureIndex, { selectMeasure: true });
+      const same = corner.staffId === this.cursor.staffId && corner.measureIndex === this.cursor.measureIndex;
+      this.cursor.barRangeEnd = same ? null : corner;
+    } else {
+      this.placeCursor(corner.staffId, corner.measureIndex, { selectMeasure: true });
+    }
+  }
+
+  /** One note, or one bar, more or less at the far end of the selection. */
+  extend(direction: 1 | -1): void {
+    if (this.cursor.measureSelected) {
+      const end = this.cursor.barRangeEnd ?? { staffId: this.cursor.staffId!, measureIndex: this.cursor.measureIndex };
+      this.extendTo({ ...end, measureIndex: Math.max(0, Math.min(measureCount(this.sheet) - 1, end.measureIndex + direction)) });
+      return;
+    }
+    if (!this.cursor.selectedNoteId) {
+      const start = this.cursor.lastInputNoteId;
+      if (start) this.select(groupRootId(this.sheet, start));
+      return;
+    }
+    const neighbor = neighborGroup(this.sheet, this.cursor.rangeEndNoteId ?? this.cursor.selectedNoteId, direction);
+    if (neighbor) this.extendTo({ noteId: neighbor.noteId });
+  }
+
+  extendStaff(direction: 1 | -1): void {
+    const anchor = locateNote(this.sheet, this.cursor.selectedNoteId);
+    const end = this.cursor.barRangeEnd ?? { staffId: this.cursor.staffId!, measureIndex: locateNote(this.sheet, this.cursor.rangeEndNoteId)?.measureIndex ?? anchor?.measureIndex ?? this.cursor.measureIndex };
+    const staves = this.sheet.staves;
+    const target = staves[staves.findIndex(staff => staff.id === end.staffId) + direction];
+    if (target) this.extendTo({ staffId: target.id, measureIndex: end.measureIndex });
+  }
+
+  /** Change every sung note of a selection of several; false when there is just one note, or none. */
+  patchRange(patch: (pitch: Pitch) => Pitch): boolean {
+    if (!selectedRun(this) && !selectedBars(this)) return false;
+    const ids = selectedParts(this).flatMap(part => part.groups.flat()).filter(note => !note.isRest).map(note => note.id);
+    this.edit(sheet => patchNotes(sheet, ids, note => {
+      const next = patch({ name: note.noteName, accidental: note.accidental, octave: note.octave });
+      return { ...note, noteName: next.name, accidental: next.accidental, octave: next.octave };
+    }));
+    return true;
+  }
+
+  /** Copied notes, after the selection or at the caret; what follows moves on. */
+  pasteNotes(notes: Note[]): void {
+    const run = selectedRun(this)?.groups;
+    const after = run ? run[run.length - 1][0].id : this.cursor.selectedNoteId;
+    if (after) {
+      const location = locateNote(this.sheet, after)!;
+      Object.assign(this.cursor, { selectedNoteId: null, lastInputNoteId: groupRootId(this.sheet, after), measureIndex: location.measureIndex, voice: location.voice, staffId: location.staff.id, ...NO_RANGE });
+    }
+    const before = { sheet: this.sheet, cursor: { ...this.cursor } };
+    for (const group of chordGroups(notes)) {
+      const root = group[0];
+      const id = this.insertTemplate({
+        duration: root.duration,
+        dotted: root.dotted,
+        triplet: root.triplet,
+        isRest: root.isRest,
+        pitches: group.map(note => ({ name: note.noteName, accidental: note.accidental, octave: note.octave })),
+      });
+      if (!id) { // one that is too long for these bars: paste nothing rather than a part
+        Object.assign(this, before);
+        return;
+      }
+      const inserted = groupOf(locateNote(this.sheet, id)!.measure, id).map(note => note.id);
+      this.edit(sheet => patchNotes(sheet, inserted, note => {
+        const source = group[inserted.indexOf(note.id)] ?? root;
+        return {
+          ...note,
+          ...(source.tie ? { tie: true } : {}),
+          ...(note.id === id ? { ...expressionOf(root), ...(root.lyric ? { lyric: root.lyric } : {}), ...(root.verses ? { verses: root.verses } : {}) } : {}),
+        };
+      }));
+    }
   }
 
   placeCursor(staffId: string, measureIndex: number, options: { selectMeasure?: boolean; voice?: Voice } = {}): void {
@@ -325,6 +462,7 @@ class Draft {
       selectedNoteId: null,
       lastInputNoteId: null,
       measureSelected: !!options.selectMeasure,
+      ...NO_RANGE,
     });
     if (options.voice) this.cursor.voice = options.voice;
   }
@@ -341,8 +479,14 @@ class Draft {
     }
   }
 
-  /** Insert a new chord group at the insertion point (or in front of `beforeNoteId`). */
+  /** Insert a new chord group in the palette's rhythm. */
   insert(content: { isRest: boolean; pitches: Pitch[] }, beforeNoteId?: string): string | null {
+    const { duration, dotted, triplet } = this.palette;
+    return this.insertTemplate({ duration, dotted, triplet, ...content }, beforeNoteId);
+  }
+
+  /** Insert a new chord group at the insertion point (or in front of `beforeNoteId`). */
+  insertTemplate(template: GroupTemplate, beforeNoteId?: string): string | null {
     const sequential = !beforeNoteId;
     const point = insertionPoint(this);
     if (!point) return null;
@@ -353,13 +497,7 @@ class Draft {
         voice: point.voice,
         measureIndex: sequential ? point.measureIndex : this.cursor.measureIndex,
         beforeNoteId: sequential ? point.beforeNoteId ?? undefined : beforeNoteId,
-        template: {
-          duration: this.palette.duration,
-          dotted: this.palette.dotted,
-          triplet: this.palette.triplet,
-          isRest: content.isRest,
-          pitches: content.pitches,
-        },
+        template,
       });
       if (!inserted) return null;
       result = { measureIndex: inserted.measureIndex, noteIds: inserted.noteIds };
@@ -372,7 +510,7 @@ class Draft {
     const { measureIndex, noteIds } = result as { measureIndex: number; noteIds: string[] };
     this.cursor.staffId = point.staffId;
     this.cursor.measureIndex = measureIndex;
-    this.cursor.measureSelected = false;
+    Object.assign(this.cursor, { measureSelected: false, ...NO_RANGE });
     if (sequential) {
       this.cursor.selectedNoteId = null;
       this.cursor.lastInputNoteId = noteIds[0] ?? null;
@@ -410,6 +548,12 @@ class Draft {
   }
 
   enterRest(): void {
+    const run = selectedRun(this);
+    if (run) {
+      for (const group of run.groups) this.edit(sheet => setGroupRest(sheet, group[0].id, true));
+      this.select(run.groups[0][0].id);
+      return;
+    }
     const selected = locateNote(this.sheet, this.cursor.selectedNoteId);
     if (this.cursor.selectedNoteId) {
       if (!selected) return;
@@ -425,7 +569,9 @@ class Draft {
     const target = this.cursor.selectedNoteId;
     if (!target || !locateNote(this.sheet, target)) return;
     const patch = { duration: this.palette.duration, dotted: this.palette.dotted, triplet: this.palette.triplet };
-    const ok = this.edit(sheet => setGroupRhythm(sheet, target, patch));
+    const roots = selectedRun(this)?.groups.map(group => group[0].id) ?? [target];
+    // All of the notes or none of them.
+    const ok = this.edit(sheet => roots.reduce<Sheet | null>((current, id) => current && setGroupRhythm(current, id, patch), sheet));
     const location = locateNote(this.sheet, target);
     const note = location?.note;
     if (!ok && note && (note.duration !== patch.duration || note.dotted !== patch.dotted || !!note.triplet !== patch.triplet)) {
@@ -487,21 +633,37 @@ class Draft {
     this.placeCursor(focus?.staff.id ?? staff.id, measureIndex + 1, { voice });
   }
 
-  deleteSelection(): void {
+  deleteSelection(whole = false): void {
+    const run = selectedRun(this);
+    if (run) {
+      const first = run.groups[0][0].id;
+      const measureIndex = locateNote(this.sheet, first)!.measureIndex;
+      const previous = neighborGroup(this.sheet, first, -1);
+      this.edit(sheet => run.groups.reduce((current, group) => removeGroup(current, group[0].id), sheet));
+      this.placeCursor(run.staffId, measureIndex, { voice: run.voice });
+      // Entry goes on where the notes were, not at the end of the bar.
+      this.cursor.lastInputNoteId = previous?.noteId ?? null;
+      return;
+    }
+    const bars = selectedBars(this);
+    if (bars) {
+      this.edit(sheet => {
+        let next = sheet;
+        for (const staff of sheet.staves.slice(bars.topStaff, bars.bottomStaff + 1)) {
+          for (let index = bars.from; index <= bars.to; index++) next = clearMeasure(next, staff.id, index);
+        }
+        return next;
+      });
+      return;
+    }
     const selected = locateNote(this.sheet, this.cursor.selectedNoteId);
     if (this.cursor.selectedNoteId) {
       if (!selected) return;
       const previous = neighborGroup(this.sheet, groupRootId(this.sheet, selected.note.id), -1);
-      this.edit(sheet => removeNote(sheet, selected.note.id));
+      this.edit(sheet => (whole ? removeGroup : removeNote)(sheet, selected.note.id));
       this.cursor.selectedNoteId = null;
       this.cursor.lastInputNoteId = previous?.noteId ?? null;
       this.cursor.measureIndex = selected.measureIndex;
-      return;
-    }
-    if (this.cursor.measureSelected && this.cursor.staffId) {
-      const staffId = this.cursor.staffId;
-      const index = this.cursor.measureIndex;
-      this.edit(sheet => clearMeasure(sheet, staffId, index));
       return;
     }
     this.backspace();
@@ -533,6 +695,11 @@ class Draft {
   }
 
   move(direction: 1 | -1): void {
+    const run = selectedRun(this);
+    if (run) { // step out of the run at the side one moves to
+      this.select(run.groups[direction === 1 ? run.groups.length - 1 : 0][0].id);
+      return;
+    }
     if (this.cursor.selectedNoteId) {
       const neighbor = neighborGroup(this.sheet, this.cursor.selectedNoteId, direction);
       if (neighbor) this.select(neighbor.noteId);
@@ -582,6 +749,7 @@ function run(d: Draft, command: EntryCommand): void {
         voice: command.voice,
         selectedNoteId: null,
         measureSelected: false,
+        ...NO_RANGE,
       });
       // Tapping another measure starts a new run there.
       if (locateNote(d.sheet, d.cursor.lastInputNoteId)?.measureIndex !== command.measureIndex) d.cursor.lastInputNoteId = null;
@@ -617,6 +785,13 @@ function run(d: Draft, command: EntryCommand): void {
       d.palette.chordMode = command.on ?? !d.palette.chordMode;
       return;
     case 'accidental': {
+      const run = selectedRun(d);
+      if (run) {
+        const notes = run.groups.flat().filter(note => !note.isRest);
+        const off = notes.every(note => note.accidental === command.accidental);
+        d.patchRange(pitch => ({ ...pitch, accidental: off ? '' : command.accidental }));
+        return;
+      }
       const target = d.focusNoteId();
       const location = locateNote(d.sheet, target);
       if (!target || !location || location.note.isRest) return;
@@ -625,6 +800,7 @@ function run(d: Draft, command: EntryCommand): void {
       return;
     }
     case 'transpose': {
+      if (d.patchRange(pitch => transposePitch(pitch, command.semitones, key))) return;
       const target = d.focusNoteId();
       const location = locateNote(d.sheet, target);
       if (!target || !location || location.note.isRest) return;
@@ -643,7 +819,7 @@ function run(d: Draft, command: EntryCommand): void {
       d.endBar();
       return;
     case 'delete':
-      d.deleteSelection();
+      d.deleteSelection(command.whole);
       return;
     case 'backspace':
       d.backspace();
@@ -659,10 +835,55 @@ function run(d: Draft, command: EntryCommand): void {
       return;
     case 'voice':
       if (d.cursor.voice === command.voice) return;
-      Object.assign(d.cursor, { voice: command.voice, selectedNoteId: null, lastInputNoteId: null });
+      Object.assign(d.cursor, { voice: command.voice, selectedNoteId: null, lastInputNoteId: null, ...NO_RANGE });
       return;
     case 'move':
       d.move(command.direction);
+      return;
+    case 'extendTo':
+      d.extendTo('noteId' in command ? { noteId: command.noteId } : { staffId: command.staffId, measureIndex: command.measureIndex });
+      return;
+    case 'extend':
+      d.extend(command.direction);
+      return;
+    case 'extendStaff':
+      d.extendStaff(command.direction);
+      return;
+    case 'selectAll': {
+      const staves = d.sheet.staves;
+      if (!staves.length) return;
+      d.placeCursor(staves[0].id, 0, { selectMeasure: true });
+      d.cursor.barRangeEnd = { staffId: staves[staves.length - 1].id, measureIndex: measureCount(d.sheet) - 1 };
+      return;
+    }
+    case 'mark':
+      d.edit(sheet => toggleMark(sheet, selectedParts(d), command.mark));
+      return;
+    case 'dynamic':
+      d.edit(sheet => toggleDynamic(sheet, selectedParts(d), command.dynamic));
+      return;
+    case 'hairpin':
+    case 'slur': {
+      const before = d.sheet;
+      d.edit(sheet => toggleSpan(sheet, selectedParts(d), command.kind, command.kind === 'hairpin' ? command.hairpin : undefined));
+      if (d.sheet === before) d.warn('It needs a note to end on: enter the next note first');
+      return;
+    }
+    case 'text':
+      d.edit(sheet => setText(sheet, selectedParts(d), command.text));
+      return;
+    case 'respell': {
+      if (d.patchRange(pitch => respellPitch(pitch, key))) return;
+      const location = locateNote(d.sheet, d.focusNoteId());
+      if (!location || location.note.isRest) return;
+      const { noteName: name, accidental, octave } = location.note;
+      const pitch = respellPitch({ name, accidental, octave }, key);
+      if (pitch.name === name) d.warn('This note has no other spelling');
+      d.edit(sheet => setPitch(sheet, location.note.id, pitch));
+      return;
+    }
+    case 'pasteNotes':
+      d.pasteNotes(command.notes);
       return;
     case 'staffFocus': {
       const staves = d.sheet.staves;

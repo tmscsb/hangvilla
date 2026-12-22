@@ -32,11 +32,11 @@ describe('notation decisions', () => {
     const down = planScore(tenor);
     const [first] = partNotes(tenor.staves[0], 1);
     expect(down.stems.get(first.id)).toBe('down');
-    expect(down.slurs.get(first.id)).toEqual({ type: 'start', placement: 'above' });
+    expect(down.slurs.get(first.id)).toEqual([{ type: 'start', number: 1, placement: 'above' }]);
     // Low soprano notes, stems up: the slur goes below.
     const soprano = sheetOf(['S: C4:e D4:e E4:e F4:e G4:h', 'lyrics S: Ky- _ _ _ e']);
     const up = planScore(soprano);
-    expect(up.slurs.get(partNotes(soprano.staves[0], 1)[0].id)?.placement).toBe('below');
+    expect(up.slurs.get(partNotes(soprano.staves[0], 1)[0].id)?.[0].placement).toBe('below');
   });
 
   test('two voices on a staff: the upper voice slurs above, the lower below', () => {
@@ -45,8 +45,8 @@ describe('notation decisions', () => {
       'lyrics S: Ky- _ ri- e', 'lyrics A: Ky- _ ri- e', 'lyrics T: Ky- e', 'lyrics B: Ky- e',
     ]))!;
     const { slurs } = planScore(sheet);
-    expect(slurs.get(partNotes(sheet.staves[0], 1)[0].id)?.placement).toBe('above');
-    expect(slurs.get(partNotes(sheet.staves[0], 2)[0].id)?.placement).toBe('below');
+    expect(slurs.get(partNotes(sheet.staves[0], 1)[0].id)?.[0].placement).toBe('above');
+    expect(slurs.get(partNotes(sheet.staves[0], 2)[0].id)?.[0].placement).toBe('below');
   });
 
   test('beams group by the dotted quarter in compound time; 3/8 is one group a bar', () => {

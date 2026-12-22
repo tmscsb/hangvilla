@@ -7,24 +7,26 @@
  * Sheets, cursor and palette are immutable values: replace them, never mutate.
  */
 import { readChoice, readJson, readNumber, writePref } from '$lib/prefs';
-import { clampKey, clampTempo } from '$lib/score';
+import { clampKey, clampTempo, cleanText } from '$lib/score';
 import type { PartNameStyle } from '$lib/musicxml';
 import { normalizePageLayout, type PageLayout } from '$lib/page-layout';
 import { nextSyllableNote, setPartVerse } from '$lib/lyrics';
 import {
   type Sheet, type Measure, type Clef, type ChoirVoice, type SharedLyrics,
   createNewSheet, sheetWithoutVerses, verseCount, createEmptyStaff, genId, choirVoiceClef, CHOIR_VOICES,
-  type TimeSignature,
+  type Note, type TimeSignature,
 } from '$lib/music';
 import {
-  cloneMeasureContent, deleteMeasure, equalizeMeasureCounts, groupOf, insertMeasure, locateNote, measureCount,
-  choirOnTwoStaves, mergeStavesAsVoices, pasteMeasures, replaceStaffVoices, splitStaffVoices, transposeSheet,
+  cloneMeasureContent, deleteMeasures, equalizeMeasureCounts, groupOf, insertMeasure, locateNote, measureCount,
+  choirOnTwoStaves, mergeStavesAsVoices, pasteMeasures, replaceStaffVoices, splitStaffVoices, transposeSheetToKey, semitonesBetweenKeys, setBarSigns, toggleEnding,
   voiceNotes, type StaffVoiceUpdate, changePickup, changeTimeSignature, copySheet, insertStaff, moveStaff, patchStaff, type StaffPatch,
 } from '$lib/editor';
 import {
   DEFAULT_PALETTE, applyEntry, focusNoteId, initialCursor, insertionPoint, normalizeCursor,
   type Cursor, type EntryCommand, type EntryResult, type EntryState, type InsertionPoint, type Palette,
 } from '$lib/entry';
+import { tidyNotes, tidySpans, type SelectedPart } from '$lib/expression';
+import { selectedBars, selectedParts, selectedRun, type BarBlock } from '$lib/selection';
 import { beginGesture, createHistory, endGesture, record, redo, undo, type History } from '$lib/history';
 import { focusTargets, partKey, scoreParts, sheetWithoutParts, unusedRoles, type OthersLevel, type PlaybackFocus, type Voice } from '$lib/parts';
 import { normalizeSheet } from '$lib/score';
@@ -38,6 +40,19 @@ export type { PlaybackFocus, OthersLevel };
 const SEGMENT_CLIPBOARD_KIND = 'hangvilla.segment';
 
 const SAVE_DELAY_MS = 400;
+
+/** Copied music: a block of bars (staff by staff), or a run of notes of one part. */
+type Clip = { kind: 'bars'; staves: Measure[][] } | { kind: 'notes'; notes: Note[] };
+
+/** Bars as copied: fresh ids, and no slur or hairpin that began or ended outside them. */
+function copiedBars(measures: Measure[]): Measure[] {
+  const kept = new Map(tidyNotes(measures.flatMap(measure => measure.notes)).map(note => [note.id, note]));
+  return measures.map(measure => cloneMeasureContent({ ...measure, notes: measure.notes.map(note => kept.get(note.id) ?? note) }));
+}
+
+function countOf(count: number, one: string): string {
+  return `${count} ${one}${count === 1 ? '' : 's'}`;
+}
 
 type Snapshot = { sheets: Sheet[]; currentSheetId: string; cursor: Cursor; pageLayout: PageLayout };
 
@@ -76,11 +91,15 @@ export class AppState {
   mode = $state<AppMode>('view');
 
   /** Input cursor and selection (see entry.ts). */
-  cursor = $state.raw<Cursor>({ staffId: null, measureIndex: 0, voice: 1, selectedNoteId: null, lastInputNoteId: null, measureSelected: false });
+  cursor = $state.raw<Cursor>({ staffId: null, measureIndex: 0, voice: 1, selectedNoteId: null, lastInputNoteId: null, measureSelected: false, rangeEndNoteId: null, barRangeEnd: null });
   /** Duration, dot, triplet and chord mode for the next note. */
   palette = $state.raw<Palette>({ ...DEFAULT_PALETTE });
   /** Tap on the staff to place notes (MuseScore "note input" mode). */
   inputMode = $state(false);
+  /** Taps stretch the selection instead of starting a new one (Shift does the same on a keyboard). */
+  selecting = $state(false);
+  /** The panel with dynamics, marks, slurs, words and bar signs, in the place of the note keys. */
+  marksOpen = $state(false);
   lyricEditing = $state(false);
   /** The import dialog (pick a file or paste). */
   importOpen = $state(false);
@@ -129,7 +148,7 @@ export class AppState {
   /** Little staves on the input keys showing where each pitch is written. */
   keyHints = $state(readChoice('keyHints', ['on', 'off'] as const, 'on') === 'on');
   notice = $state<Notice | null>(null);
-  segmentClipboard = $state.raw<Measure[] | null>(null);
+  private clip = $state.raw<Clip | null>(null);
 
   /** Sounds pitches the user just entered or selected (set by the app shell). */
   onAudition: (midis: number[]) => void = () => {};
@@ -255,6 +274,27 @@ export class AppState {
     return sheet.staves.find(staff => staff.id === this.cursor.staffId) ?? sheet.staves[0] ?? null;
   }
 
+  /** The block of bars that is selected. */
+  get selectedBars(): BarBlock | null {
+    return selectedBars(this.entryState);
+  }
+
+  /** The run of notes that is selected (two or more in one part). */
+  get selectedRun(): SelectedPart | null {
+    return selectedRun(this.entryState);
+  }
+
+  /** Everything marks and dynamics go on: the selection, or the note just entered. */
+  get selectedParts(): SelectedPart[] {
+    return selectedParts(this.entryState);
+  }
+
+  /** The bars that bar commands act on: the selected ones, or the one the cursor is in. */
+  get barsInHand(): { from: number; to: number } {
+    const index = this.cursor.measureIndex;
+    return this.selectedBars ?? { from: index, to: index };
+  }
+
   /** The note that palette changes apply to: the selection, or the note just entered. */
   get focusNoteId(): string | null {
     return focusNoteId(this.entryState);
@@ -278,8 +318,25 @@ export class AppState {
     return result;
   }
 
+  /** Turn "Select more" on or off. */
+  setSelecting(on: boolean): void {
+    this.selecting = on;
+    if (on) this.toggleInputMode(false);
+  }
+
+  clearSelection(): void {
+    this.selecting = false;
+    this.run({ kind: 'clearSelection' });
+  }
+
+  setMarksOpen(open: boolean): void {
+    this.marksOpen = open;
+    if (open) this.lyricEditing = false;
+  }
+
   toggleInputMode(on = !this.inputMode): void {
     this.inputMode = on;
+    if (on) this.selecting = false;
     if (!on) this.hoveredMidi = null;
   }
 
@@ -289,6 +346,8 @@ export class AppState {
     this.mode = mode;
     writePref('mode', mode);
     if (mode === 'view') {
+      this.selecting = false;
+      this.marksOpen = false;
       this.inputMode = false;
       this.lyricEditing = false;
       this.hoveredMidi = null;
@@ -388,7 +447,7 @@ export class AppState {
   private edit(fn: (sheet: Sheet) => Sheet | null): boolean {
     const next = fn(this.currentSheet);
     if (!next) return false;
-    const changed = this.setCurrentSheet(equalizeMeasureCounts(next));
+    const changed = this.setCurrentSheet(tidySpans(equalizeMeasureCounts(next)));
     this.cursor = normalizeCursor(this.currentSheet, this.cursor);
     return changed;
   }
@@ -434,6 +493,7 @@ export class AppState {
     this.currentSheetId = id;
     this.cursor = initialCursor(this.currentSheet);
     this.lyricEditing = false;
+    this.selecting = false;
     if (!sheetHasNotes(this.currentSheet)) this.mode = 'edit';
     this.scheduleSave();
   }
@@ -502,10 +562,25 @@ export class AppState {
     this.edit(sheet => ({ ...sheet, tempo }));
   }
 
-  transposeScore(semitones: number): void {
-    if (this.edit(sheet => transposeSheet(sheet, semitones))) {
-      this.notify(`Transposed ${semitones > 0 ? 'up' : 'down'} ${Math.abs(semitones)} semitone${Math.abs(semitones) === 1 ? '' : 's'}`);
+  setCredit(kind: 'composer' | 'lyricist', name: string): void {
+    const value = cleanText(name);
+    this.edit(sheet => {
+      const { [kind]: _previous, ...rest } = sheet;
+      return value ? { ...rest, [kind]: value } : rest;
+    });
+  }
+
+  /** Move the whole score, its key signature with it. */
+  transposeScore(semitones: number, key?: number): void {
+    if (this.edit(sheet => transposeSheetToKey(sheet, semitones, key))) {
+      this.notify(semitones ? `Transposed ${semitones > 0 ? 'up' : 'down'} ${countOf(Math.abs(semitones), 'semitone')}` : 'Written in the other key');
     }
+  }
+
+  /** Move the whole score into another key, the shorter way up or down. */
+  transposeToKey(key: number): void {
+    const target = clampKey(key);
+    this.transposeScore(semitonesBetweenKeys(this.currentSheet.keySignature, target), target);
   }
 
   // ───────────────────────────── staves
@@ -609,42 +684,62 @@ export class AppState {
     this.notify(`Measure ${count + 1} added`);
   }
 
-  deleteMeasureAt(index: number): void {
-    this.edit(sheet => deleteMeasure(sheet, index));
+  /** Delete the bars in hand from every staff. */
+  deleteBars(): void {
+    const { from: index, to } = this.barsInHand;
+    this.edit(sheet => deleteMeasures(sheet, index, to - index + 1));
+    this.selecting = false;
     this.moveCursor({ measureIndex: index, selectedNoteId: null, lastInputNoteId: null, measureSelected: false });
   }
 
-  toggleRepeat(kind: 'start' | 'end', index = this.cursor.measureIndex): void {
-    this.edit(sheet => {
-      const current = sheet.staves[0]?.measures[index];
-      if (!current) return sheet;
-      const value = kind === 'start' ? !current.repeatStart : !current.repeatEnd;
-      return {
-        ...sheet,
-        staves: sheet.staves.map(staff => ({
-          ...staff,
-          measures: staff.measures.map((measure, measureIndex) => {
-            if (measureIndex !== index) return measure;
-            const next = { ...measure };
-            if (kind === 'start') { if (value) next.repeatStart = true; else delete next.repeatStart; }
-            else { if (value) next.repeatEnd = true; else delete next.repeatEnd; }
-            return next;
-          }),
-        })),
-      };
-    });
+  /** A repeat sign at the start or the end of the bars in hand. */
+  toggleRepeat(kind: 'start' | 'end'): void {
+    const { from, to } = this.barsInHand;
+    const bars = this.currentSheet.staves[0]?.measures ?? [];
+    if (kind === 'start') this.edit(sheet => setBarSigns(sheet, from, { repeatStart: !bars[from]?.repeatStart }));
+    else this.edit(sheet => setBarSigns(sheet, to, { repeatEnd: !bars[to]?.repeatEnd }));
   }
 
-  copyMeasure(): string | null {
-    const measure = this.activeStaff?.measures[this.cursor.measureIndex];
-    if (!measure) return null;
-    this.segmentClipboard = [cloneMeasureContent(measure)];
-    this.notify(`Copied measure ${this.cursor.measureIndex + 1}`);
-    return JSON.stringify({ kind: SEGMENT_CLIPBOARD_KIND, version: 2, measures: this.segmentClipboard });
+  /** The bars in hand under the bracket of the 1st or 2nd ending. */
+  toggleEnding(ending: number): void {
+    const { from, to } = this.barsInHand;
+    this.edit(sheet => toggleEnding(sheet, from, to, ending));
   }
 
-  async copyMeasureToClipboard(): Promise<boolean> {
-    const text = this.copyMeasure();
+  toggleDoubleBar(): void {
+    const { to } = this.barsInHand;
+    const on = !!this.currentSheet.staves[0]?.measures[to]?.doubleBar;
+    this.edit(sheet => setBarSigns(sheet, to, { doubleBar: !on }));
+  }
+
+  // ───────────────────────────── copy & paste
+
+  /** Copy the selected notes or bars (or the bar of the cursor); the text is for the system's clipboard. */
+  copy(): string | null {
+    const run = this.selectedRun;
+    const single = this.cursor.selectedNoteId ? this.selectedParts[0] : null;
+    const notes = (run ?? single)?.groups.flat();
+    if (notes) {
+      this.clip = { kind: 'notes', notes: tidyNotes(notes) };
+      this.notify(`Copied ${countOf((run ?? single)!.groups.length, 'note')}`);
+    } else {
+      const staff = this.currentSheet.staves.findIndex(candidate => candidate.id === this.activeStaff?.id);
+      if (staff < 0) return null;
+      const index = this.cursor.measureIndex;
+      const block = this.selectedBars ?? { from: index, to: index, topStaff: staff, bottomStaff: staff };
+      const staves = this.currentSheet.staves.slice(block.topStaff, block.bottomStaff + 1).map(row => copiedBars(row.measures.slice(block.from, block.to + 1)));
+      this.clip = { kind: 'bars', staves };
+      this.notify(`Copied ${block.from === block.to ? `measure ${block.from + 1}` : `measures ${block.from + 1}–${block.to + 1}`}${staves.length > 1 ? ` of ${staves.length} staves` : ''}`);
+    }
+    // The next tap chooses where to paste.
+    this.selecting = false;
+    // `measures` is what versions before blocks could be copied read.
+    const clip = this.clip!;
+    return JSON.stringify({ kind: SEGMENT_CLIPBOARD_KIND, version: 3, ...(clip.kind === 'bars' ? { measures: clip.staves[0], staves: clip.staves } : { notes: clip.notes }) });
+  }
+
+  async copyToClipboard(): Promise<boolean> {
+    const text = this.copy();
     if (!text) return false;
     try {
       await navigator.clipboard?.writeText(text);
@@ -652,34 +747,71 @@ export class AppState {
     return true;
   }
 
-  async pasteMeasureFromClipboard(): Promise<boolean> {
-    try {
-      const text = await navigator.clipboard?.readText();
-      if (text && this.pasteMeasureText(text)) return true;
-    } catch { /* fall back to the in-app clipboard */ }
-    return this.pasteMeasure();
+  async cutToClipboard(): Promise<void> {
+    if (!this.cursor.selectedNoteId && !this.selectedBars) return;
+    // Taken away at once, not after the system's clipboard has answered.
+    const copied = this.copyToClipboard();
+    this.run({ kind: 'delete', whole: true });
+    await copied;
   }
 
-  pasteMeasureText(text: string): boolean {
+  async pasteFromClipboard(): Promise<boolean> {
     try {
-      const payload = JSON.parse(text) as { kind?: string; measures?: unknown };
-      if (payload.kind !== SEGMENT_CLIPBOARD_KIND || !Array.isArray(payload.measures)) return false;
-      this.segmentClipboard = normalizeSheet({ staves: [{ measures: payload.measures }] }).staves[0].measures;
-      return this.pasteMeasure();
+      const text = await navigator.clipboard?.readText();
+      if (text && this.readClip(text)) return this.paste();
+    } catch { /* fall back to the in-app clipboard */ }
+    return this.paste();
+  }
+
+  /** Take over music copied in another window; false when the text is something else. */
+  private readClip(text: string): boolean {
+    try {
+      const payload = JSON.parse(text) as { kind?: string; measures?: unknown; staves?: unknown; notes?: unknown };
+      if (payload.kind !== SEGMENT_CLIPBOARD_KIND) return false;
+      const read = (rows: unknown[]) => normalizeSheet({ staves: rows.map(measures => ({ measures })) }).staves.map(staff => staff.measures);
+      if (Array.isArray(payload.notes)) {
+        const [[bar]] = read([[{ notes: payload.notes }]]);
+        if (!bar.notes.length) return false;
+        this.clip = { kind: 'notes', notes: bar.notes };
+        return true;
+      }
+      const rows = Array.isArray(payload.staves) ? payload.staves : Array.isArray(payload.measures) ? [payload.measures] : [];
+      if (!rows.length || !rows.every(Array.isArray)) return false;
+      this.clip = { kind: 'bars', staves: read(rows) };
+      return true;
     } catch {
       return false;
     }
   }
 
-  pasteMeasure(): boolean {
-    const staff = this.activeStaff;
-    if (!staff || !this.segmentClipboard?.length) return false;
-    const content = this.segmentClipboard;
-    const index = this.cursor.measureIndex;
-    const changed = this.edit(sheet => pasteMeasures(sheet, staff.id, index, content));
+  /**
+   * Paste: bars over those from the cursor on, a block staff by staff downwards; notes
+   * after the selected note, moving on what follows.
+   */
+  paste(): boolean {
+    const clip = this.clip;
+    if (!clip) {
+      this.notify('Copy some notes or bars first', 'warn');
+      return false;
+    }
+    this.selecting = false;
+    if (clip.kind === 'notes') {
+      const before = this.currentSheet;
+      const { notice } = this.run({ kind: 'pasteNotes', notes: clip.notes }, { silent: true });
+      const changed = this.currentSheet !== before;
+      if (changed && !notice) this.notify(`Pasted ${countOf(clip.notes.filter(note => !note.chord).length, 'note')}`);
+      return changed;
+    }
+    const block = this.selectedBars;
+    const top = block?.topStaff ?? this.currentSheet.staves.findIndex(staff => staff.id === this.activeStaff?.id);
+    const index = block?.from ?? this.cursor.measureIndex;
+    const targets = this.currentSheet.staves.slice(Math.max(0, top), Math.max(0, top) + clip.staves.length);
+    const changed = this.edit(sheet => targets.reduce((current, staff, row) => pasteMeasures(current, staff.id, index, clip.staves[row]), sheet));
     if (changed) {
       this.moveCursor({ selectedNoteId: null });
-      this.notify(`Pasted into measure ${index + 1}`);
+      const left = clip.staves.length - targets.length;
+      if (left > 0) this.notify(`${countOf(left, 'copied staff').replace('staffs', 'staves')} did not fit below`, 'warn');
+      else this.notify(`Pasted into measure ${index + 1}`);
     }
     return changed;
   }
@@ -731,6 +863,8 @@ export class AppState {
     const location = locateNote(this.currentSheet, target);
     const root = location ? groupOf(location.measure, target)[0]?.id ?? target : target;
     this.run({ kind: 'select', noteId: root }, { silent: true });
+    this.marksOpen = false;
+    this.selecting = false;
     this.lyricEditing = true;
   }
 

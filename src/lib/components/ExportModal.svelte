@@ -218,7 +218,7 @@
         <input
           class="h-9 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 text-[13px] text-[var(--ink-2)] outline-none transition-colors focus:border-[color:color-mix(in_oklch,_var(--accent)_70%,_var(--line))] focus:shadow-[0_0_0_2px_color-mix(in_oklch,_var(--accent)_16%,_transparent)]"
           bind:value={composer}
-          placeholder="e.g. arr. by ..."
+          placeholder={sheet.composer ?? 'e.g. arr. by ...'}
         />
       </label>
       {/if}

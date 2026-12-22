@@ -51,6 +51,7 @@ export function profileSettings(profile: EngravingProfile, extra: ProfileOptions
         ...BASE_OPTIONS,
         drawTitle: true,
         drawComposer: true, // only when the score names one
+        drawLyricist: true,
         drawCredits: true,
         drawPartNames: true,
         drawPartAbbreviations: true,
@@ -115,6 +116,7 @@ export async function createScoreDisplay(host: HTMLElement, profile: EngravingPr
       const data = buildScoreMusicXml(sheet, { ...xmlOptions, forDrawing: true });
       // Before load: OSMD measures the words while loading.
       if (drawRules) Object.assign(osmd.EngravingRules, drawRules);
+      osmd.EngravingRules.MetronomeMarkXShift = opensWithWords(sheet) ? METRONOME_SHIFT_BESIDE_WORDS : METRONOME_SHIFT;
       await osmd.load(data.xml);
       if (current !== version) throw new SupersededDraw();
       // After load: OSMD's load() resets the zoom to 1.
@@ -124,6 +126,15 @@ export async function createScoreDisplay(host: HTMLElement, profile: EngravingPr
       return data.groups;
     },
   };
+}
+
+/** How far left of the first note the tempo is printed, in staff spaces (OSMD's own value, and one that leaves room for words). */
+const METRONOME_SHIFT = -6;
+const METRONOME_SHIFT_BESIDE_WORDS = -7.5;
+
+/** Words such as "Lassan" over the first note, next to the tempo. */
+function opensWithWords(sheet: Sheet): boolean {
+  return Boolean(sheet.staves[0]?.measures[0]?.notes[0]?.text);
 }
 
 /**

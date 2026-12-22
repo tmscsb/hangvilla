@@ -9,6 +9,9 @@
   import SheetSidebar from '$lib/components/SheetSidebar.svelte';
   import ScoreView from '$lib/components/ScoreView.svelte';
   import EditorPalette from '$lib/components/EditorPalette.svelte';
+  import MarksPanel from '$lib/components/MarksPanel.svelte';
+  import BoxSelect from '@lucide/svelte/icons/box-select';
+  import NoteIcon from '$lib/components/NoteIcon.svelte';
   import EntryPanel from '$lib/components/EntryPanel.svelte';
   import PlaybackBar from '$lib/components/PlaybackBar.svelte';
   import LyricsBar from '$lib/components/LyricsBar.svelte';
@@ -54,7 +57,10 @@
   const sheet = $derived(app.currentSheet);
 
   let viewportW = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
-  const phone = $derived(viewportW < 700);
+  let viewportH = $state(typeof window !== 'undefined' ? window.innerHeight : 800);
+  /** A phone on its side, or with its keyboard up: hardly any height for the score. */
+  const low = $derived(viewportH < 500);
+  const phone = $derived(viewportW < 700 || low);
   const editing = $derived(app.mode === 'edit');
 
   let exportOpen = $state(false);
@@ -108,6 +114,15 @@
     if (handleEditorKey(event, { openHelp: () => { helpOpen = true; }, closeOverlays })) event.preventDefault();
   }
 
+  /** The note keys, which the marks panel covers while it is open. */
+  const keysShown = $derived(app.pianoVisible && !app.marksOpen);
+
+  function toggleKeys(): void {
+    const show = !keysShown;
+    app.setMarksOpen(false);
+    app.setPianoVisible(show);
+  }
+
   function openTrace(): void {
     moreOpen = false;
     app.openTrace();
@@ -157,7 +172,7 @@
       history.replaceState(null, '', window.location.pathname);
       void takeSharedFiles().then(files => { if (files.length) void receiveFiles(files); });
     }
-    const onResize = () => { viewportW = window.innerWidth; };
+    const onResize = () => { viewportW = window.innerWidth; viewportH = window.innerHeight; };
     window.addEventListener('resize', onResize);
     const onHide = () => { app.saveNow(); };
     const onVisibility = () => { if (document.visibilityState === 'hidden') app.saveNow(); };
@@ -259,7 +274,7 @@
   </header>
 
   <div class="practice">
-    <PlaybackBar compact={phone} />
+    <div class:tucked={low && editing && (app.marksOpen || keysShown || app.lyricEditing)}><PlaybackBar compact={phone} /></div>
     {#if editing && readingCheck.current && readingCheck.open}
       <CheckStrip />
     {/if}
@@ -292,13 +307,21 @@
   {#if editing}
   <footer class="editor-dock">
     {#if !app.lyricEditing}
-      <button class="keys-toggle" onclick={() => app.setPianoVisible(!app.pianoVisible)} aria-pressed={app.pianoVisible} title={app.pianoVisible ? 'Hide the note keys' : 'Show the note keys'}>
-        {#if app.pianoVisible}<ChevronDown size={14} /> Hide keys{:else}<ChevronUp size={14} /> Keys{/if}
-      </button>
+      <div class="dock-tabs">
+        {#if phone}
+          <button class="dock-tab" class:on={app.selecting} onclick={() => app.setSelecting(!app.selecting)} aria-pressed={app.selecting}><BoxSelect size={14} /> Select more</button>
+          <button class="dock-tab" class:on={app.marksOpen} onclick={() => app.setMarksOpen(!app.marksOpen)} aria-pressed={app.marksOpen}><NoteIcon kind="mf" size={16} /> Marks</button>
+        {/if}
+        <button class="dock-tab" onclick={toggleKeys} aria-pressed={keysShown} title={keysShown ? 'Hide the note keys' : 'Show the note keys'}>
+          {#if keysShown}<ChevronDown size={14} /> Hide keys{:else}<ChevronUp size={14} /> Keys{/if}
+        </button>
+      </div>
     {/if}
-    <EditorPalette compact={phone} />
+    <EditorPalette compact={phone} {low} />
     {#if app.lyricEditing}
       <LyricsBar {phone} />
+    {:else if app.marksOpen}
+      <MarksPanel />
     {:else if app.pianoVisible}
       <EntryPanel {phone} />
     {/if}
@@ -352,6 +375,7 @@
       <dl>
         <dt><kbd>Tap a note</kbd></dt><dd>Select it (tap again to deselect); drag it up/down to change pitch</dd>
         <dt><kbd>Tap a measure</kbd></dt><dd>Select the measure; tap again to put the cursor at its end</dd>
+        <dt><kbd>Select more</kbd></dt><dd>Then tap another note or bar: everything up to it is selected, across staves too (or Shift + click)</dd>
         <dt><kbd>Tap notes mode</kbd></dt><dd>Tap on a staff line or space to place a note there</dd>
       </dl>
     </section>
@@ -468,6 +492,10 @@
 
   .mode-switch button.on:last-child {
     color: var(--accent);
+  }
+
+  .tucked {
+    display: none;
   }
 
   .phone .mode-switch button {
@@ -605,11 +633,16 @@
     background: var(--surface);
   }
 
-  .keys-toggle {
+  .dock-tabs {
     position: absolute;
     right: 12px;
     bottom: 100%;
     z-index: 2;
+    display: flex;
+    gap: 4px;
+  }
+
+  .dock-tab {
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -623,8 +656,29 @@
     font: 600 11px Inter, sans-serif;
   }
 
-  .keys-toggle:hover {
+  .dock-tab:hover {
     color: var(--ink);
+  }
+
+  .dock-tab.on {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: white;
+  }
+
+  .phone .dock-tabs {
+    right: 6px;
+  }
+
+  .phone .dock-tab {
+    height: 34px;
+    color: var(--ink-2);
+    font-size: 12px;
+    touch-action: manipulation;
+  }
+
+  .phone .dock-tab.on {
+    color: white;
   }
 
   .practice {
@@ -700,7 +754,7 @@
   }
 
   .phone .score-scroll {
-    padding: 8px 4px 28px;
+    padding: 8px 4px 48px; /* the last line clears the tabs of the dock */
   }
 
   .phone .paper:not(.sheets) {

@@ -13,10 +13,14 @@ import {
   inferredChoirVoice,
   choirVoiceClef,
   CHOIR_VOICES as CHOIR_VOICE_LIST,
+  DYNAMICS,
+  MARKS,
   type Accidental,
   type ChoirVoice,
   type Clef,
   type Duration,
+  type Dynamic,
+  type Expression,
   type Measure,
   type Note,
   type NoteName,
@@ -33,6 +37,10 @@ export const KEY_MAX = 7;
 /** Longest staff name and lyric syllable kept. */
 export const NAME_MAX = 40;
 export const LYRIC_MAX = 40;
+/** Longest words above the staff, and composer or lyricist, kept. */
+export const TEXT_MAX = 60;
+/** Highest ending number (1st, 2nd…) kept. */
+export const ENDING_MAX = 9;
 /** Most verses a note carries (verse 1 in `lyric`, the rest in `verses`). */
 export const VERSES_MAX = 20;
 
@@ -52,6 +60,31 @@ export function cleanName(name: string): string {
 /** A lyric syllable as kept: trimmed, at most LYRIC_MAX characters. */
 export function cleanLyric(text: string): string {
   return text.trim().slice(0, LYRIC_MAX);
+}
+
+/** Words above the staff, or a composer, as kept ('' = none). */
+export function cleanText(text: unknown): string {
+  return typeof text === 'string' ? text.replace(/\s+/g, ' ').trim().slice(0, TEXT_MAX) : '';
+}
+
+/** The marks, dynamics, slurs, hairpins and words of a note, whatever is readable of them. */
+export function normalizeExpression(value: Record<string, unknown>): Expression {
+  const marks = Array.isArray(value.marks) ? MARKS.filter(mark => (value.marks as unknown[]).includes(mark)) : [];
+  const text = cleanText(value.text);
+  return {
+    ...(marks.length ? { marks } : {}),
+    ...(DYNAMICS.includes(value.dynamic as Dynamic) ? { dynamic: value.dynamic as Dynamic } : {}),
+    ...(value.hairpinStart === 'cresc' || value.hairpinStart === 'dim' ? { hairpinStart: value.hairpinStart } : {}),
+    ...(value.hairpinStop === true ? { hairpinStop: true } : {}),
+    ...(value.slurStart === true ? { slurStart: true } : {}),
+    ...(value.slurStop === true ? { slurStop: true } : {}),
+    ...(text ? { text } : {}),
+  };
+}
+
+export function normalizeEnding(value: unknown): number | undefined {
+  const ending = Math.trunc(finiteNumber(value, 0));
+  return ending >= 1 && ending <= ENDING_MAX ? ending : undefined;
 }
 
 const NOTE_NAMES = new Set<NoteName>(['C', 'D', 'E', 'F', 'G', 'A', 'B']);
@@ -94,6 +127,7 @@ function normalizeNote(value: unknown): Note | null {
       ? { lyric: cleanLyric(value.lyric) }
       : {}),
     ...normalizedVerses(value),
+    ...normalizeExpression(value),
   };
 }
 
@@ -115,6 +149,8 @@ function normalizeMeasure(value: unknown): Measure {
     notes,
     repeatStart: value.repeatStart === true || undefined,
     repeatEnd: value.repeatEnd === true || undefined,
+    ...(normalizeEnding(value.ending) ? { ending: normalizeEnding(value.ending) } : {}),
+    ...(value.doubleBar === true ? { doubleBar: true } : {}),
   };
 }
 
@@ -206,6 +242,8 @@ export function normalizeSheet(value: unknown, fallbackTitle = 'Untitled'): Shee
     ...(isRecord(value.page) ? { page: normalizePageLayout(value.page) } : {}),
     id: normalizedId(value.id),
     title: typeof value.title === 'string' && value.title.trim() ? value.title.trim() : fallbackTitle,
+    ...(cleanText(value.composer) ? { composer: cleanText(value.composer) } : {}),
+    ...(cleanText(value.lyricist) ? { lyricist: cleanText(value.lyricist) } : {}),
     timeSignature: free ? null : [numerator, denominator],
     keySignature: clampKey(finiteNumber(value.keySignature, 0)),
     tempo: clampTempo(finiteNumber(value.tempo, DEFAULT_TEMPO)),

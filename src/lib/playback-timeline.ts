@@ -1,4 +1,5 @@
 import { countedBeatLength, getMeasureCapacity, measureLength, noteDurationBeats, type Measure, type Note, type Sheet, type TimeSignature } from '$lib/music';
+import { soundOf } from '$lib/expression';
 import { chordGroups, contentMeasureCount, midiOf, tieLandsOn, voiceNotes, type Voice } from '$lib/editor';
 
 export interface TimelineNote {
@@ -9,6 +10,9 @@ export interface TimelineNote {
   /** Start and length in quarter-note beats from the start of playback. */
   beat: number;
   beats: number;
+  /** From the dynamics and marks: how loud next to a note without any, and how much of its length is held (absent: 1). */
+  loudness?: number;
+  held?: number;
 }
 
 export interface TimelineBeat {
@@ -28,16 +32,32 @@ export interface PlaybackTimeline {
   barStarts: number[];
 }
 
-/** Written measure order with simple repeats (each repeat played twice). */
-export function measurePlayOrder(measures: Array<Pick<Measure, 'repeatStart' | 'repeatEnd'>>): number[] {
+/**
+ * Written measure order with repeats: each repeat sign goes back once. On the second pass the
+ * bars of the 1st ending are left out, on a third those of the 2nd.
+ */
+export function measurePlayOrder(measures: Array<Pick<Measure, 'repeatStart' | 'repeatEnd' | 'ending'>>): number[] {
   const order: number[] = [];
   const repeated = new Set<number>();
   let repeatStart = 0;
+  let pass = 1;
+  let wentBack = false;
   for (let index = 0; index < measures.length; index++) {
+    const measure = measures[index];
+    const before = measures[index - 1];
+    // Past a finished repeat and its endings, or at another start sign, a new section begins.
+    const pastRepeat = !measure?.ending && !!(before?.ending || before?.repeatEnd);
+    if (!wentBack && (pastRepeat || (measure?.repeatStart && index !== repeatStart))) {
+      repeatStart = index;
+      pass = 1;
+    }
+    wentBack = false;
+    if (measure?.ending && measure.ending < pass) continue;
     order.push(index);
-    if (measures[index]?.repeatStart) repeatStart = index;
-    if (measures[index]?.repeatEnd && !repeated.has(index)) {
+    if (measure?.repeatEnd && !repeated.has(index)) {
       repeated.add(index);
+      pass += 1;
+      wentBack = true;
       index = repeatStart - 1;
     }
   }
@@ -74,6 +94,7 @@ export function buildPlaybackTimeline(
       // Tie chains in written order: source note id → continuation notes.
       const tieChains = buildTieChains(sheet, staff.measures, voice);
       const continuation = new Set([...tieChains.values()].flat().map(entry => entry.id));
+      const sounds = soundOf(staff, voice);
       order.forEach((measureIndex, position) => {
         const measureStart = starts[position];
         let beat = 0;
@@ -91,6 +112,7 @@ export function buildPlaybackTimeline(
                 midi: midiOf(note, sheet.keySignature),
                 beat: measureStart + beat,
                 beats: length + chain.reduce((sum, entry) => sum + entry.beats, 0),
+                ...sounds.get(root.id),
               });
             }
           }
@@ -205,8 +227,8 @@ export function timelineSounds(
     voice: note.voice,
     midi: note.midi,
     time: note.beat * secPerBeat,
-    duration: gate(note.beats * secPerBeat),
-    velocity: velocity(timeSignature ? note.beat + timeline.barOffset : note.beat - (timeline.barStarts[positionAt(timeline.barStarts, note.beat)] ?? 0), timeSignature),
+    duration: gate(note.beats * secPerBeat) * (note.held ?? 1),
+    velocity: Math.min(1, (note.loudness ?? 1) * velocity(timeSignature ? note.beat + timeline.barOffset : note.beat - (timeline.barStarts[positionAt(timeline.barStarts, note.beat)] ?? 0), timeSignature)),
   }));
 }
 

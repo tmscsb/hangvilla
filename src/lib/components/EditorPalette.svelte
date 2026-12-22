@@ -15,13 +15,18 @@
   import Copy from '@lucide/svelte/icons/copy';
   import ClipboardPaste from '@lucide/svelte/icons/clipboard-paste';
   import Trash2 from '@lucide/svelte/icons/trash-2';
-  import Repeat from '@lucide/svelte/icons/repeat';
+  import Scissors from '@lucide/svelte/icons/scissors';
+  import Eraser from '@lucide/svelte/icons/eraser';
+  import BoxSelect from '@lucide/svelte/icons/box-select';
+  import X from '@lucide/svelte/icons/x';
 
   interface Props {
     compact?: boolean;
+    /** Hardly any height: only the row that goes with what is open. */
+    low?: boolean;
   }
 
-  let { compact = false }: Props = $props();
+  let { compact = false, low = false }: Props = $props();
 
   const DURATIONS: Array<{ value: Duration; label: string; key: string }> = [
     { value: '1', label: 'Whole', key: '7' },
@@ -34,7 +39,21 @@
   const focus = $derived(locateNote(app.currentSheet, app.focusNoteId));
   const focusNote = $derived(focus?.note ?? null);
   const hasFocusPitch = $derived(!!focusNote && !focusNote.isRest);
+  /** The row for what is selected: always for bars; for one note only while more is being selected. */
+  const showSelection = $derived(!app.lyricEditing && (app.measureSelected || app.selecting || !!app.selectedRun));
+  const canCopy = $derived(app.measureSelected || !!app.selectedNoteId);
+  const selectionLabel = $derived.by(() => {
+    const run = app.selectedRun;
+    if (run) return `${run.groups.length} notes`;
+    const bars = app.selectedBars;
+    if (bars) {
+      const staves = bars.bottomStaff - bars.topStaff + 1;
+      return `${bars.from === bars.to ? `Bar ${bars.from + 1}` : `Bars ${bars.from + 1}–${bars.to + 1}`}${staves > 1 ? ` · ${staves} staves` : ''}`;
+    }
+    return app.selectedNoteId ? 'Tap the last one' : 'Tap the first one';
+  });
   const status = $derived.by(() => {
+    if (app.selectedRun || (app.selectedBars && app.cursor.barRangeEnd) || app.selecting) return selectionLabel;
     const sheet = app.currentSheet;
     const staffIndex = sheet.staves.findIndex(staff => staff.id === app.activeStaffId);
     const staff = sheet.staves[staffIndex];
@@ -49,6 +68,7 @@
 
 </script>
 
+{#if !(low && app.marksOpen)}
 <div class="palette" class:compact role="toolbar" aria-label="Note input">
   <div class="group durations">
     {#each DURATIONS as duration (duration.value)}
@@ -108,29 +128,42 @@
     </button>
   </div>
 
-  {#if app.measureSelected && !compact}
-    <div class="group measure-tools">
-      <button class="tool" onclick={() => void app.copyMeasureToClipboard()} title="Copy measure (Ctrl+C)" aria-label="Copy measure"><Copy size={16} /></button>
-      <button class="tool" onclick={() => void app.pasteMeasureFromClipboard()} title="Paste measure (Ctrl+V)" aria-label="Paste measure"><ClipboardPaste size={16} /></button>
-      <button class="tool" onclick={() => app.insertMeasureAt(app.cursorMeasureIndex)} title="Insert a measure before (Insert)" aria-label="Insert measure"><Plus size={16} /></button>
-      <button class="tool" onclick={() => app.toggleRepeat('end')} title="Repeat sign at the end of this measure" aria-label="Toggle repeat"><Repeat size={16} /></button>
-      <button class="tool danger" onclick={() => app.deleteMeasureAt(app.cursorMeasureIndex)} title="Delete this measure in all parts (Ctrl+Del)" aria-label="Delete measure"><Trash2 size={16} /></button>
+  {#if !compact}
+    <div class="group">
+      <button class="tool wide" class:on={app.selecting} aria-pressed={app.selecting} onclick={() => app.setSelecting(!app.selecting)} title="Tap another note or bar to select everything up to it (Shift+click, Shift+arrows)">
+        <BoxSelect size={16} /><span>Select more</span>
+      </button>
+      <button class="tool wide" class:on={app.marksOpen} aria-pressed={app.marksOpen} onclick={() => app.setMarksOpen(!app.marksOpen)} title="Dynamics, slurs, fermatas, words, repeats and endings (M)">
+        <NoteIcon kind="mf" size={18} /><span>Marks</span>
+      </button>
     </div>
+    {#if showSelection}
+      <div class="group">{@render selectionTools()}</div>
+    {/if}
   {/if}
 
   <div class="pal-status" aria-live="polite">{status}</div>
 </div>
+{/if}
 
-{#if app.measureSelected && compact}
-  <div class="palette compact measure-row" role="toolbar" aria-label="Measure">
-    <span class="row-label">Measure {app.cursorMeasureIndex + 1}</span>
-    <button class="tool" onclick={() => void app.copyMeasureToClipboard()} aria-label="Copy measure"><Copy size={16} /></button>
-    <button class="tool" onclick={() => void app.pasteMeasureFromClipboard()} aria-label="Paste measure"><ClipboardPaste size={16} /></button>
-    <button class="tool" onclick={() => app.insertMeasureAt(app.cursorMeasureIndex)} aria-label="Insert measure before"><Plus size={16} /></button>
-    <button class="tool" onclick={() => app.toggleRepeat('end')} aria-label="Toggle repeat"><Repeat size={16} /></button>
-    <button class="tool danger" onclick={() => app.deleteMeasureAt(app.cursorMeasureIndex)} aria-label="Delete measure"><Trash2 size={16} /></button>
+{#if showSelection && compact}
+  <div class="palette compact measure-row" role="toolbar" aria-label="Selection">
+    <span class="row-label">{selectionLabel}</span>
+    {@render selectionTools()}
   </div>
 {/if}
+
+{#snippet selectionTools()}
+  <button class="tool" disabled={!canCopy} onclick={() => void app.copyToClipboard()} title="Copy (Ctrl+C)" aria-label="Copy"><Copy size={16} /></button>
+  <button class="tool" disabled={!canCopy} onclick={() => void app.cutToClipboard()} title="Cut (Ctrl+X)" aria-label="Cut"><Scissors size={16} /></button>
+  <button class="tool" disabled={!canCopy} onclick={() => void app.pasteFromClipboard()} title="Paste (Ctrl+V)" aria-label="Paste"><ClipboardPaste size={16} /></button>
+  {#if app.measureSelected}
+    <button class="tool" onclick={() => app.insertMeasureAt(app.barsInHand.from)} title="Insert a measure before (Insert)" aria-label="Insert measure before"><Plus size={16} /></button>
+    <button class="tool" onclick={() => app.run({ kind: 'delete' })} title="Empty these measures (Del)" aria-label="Empty the selected measures"><Eraser size={16} /></button>
+    <button class="tool danger" onclick={() => app.deleteBars()} title="Delete these measures in all parts (Ctrl+Del)" aria-label="Delete the selected measures in all parts"><Trash2 size={16} /></button>
+  {/if}
+  <button class="tool" onclick={() => app.clearSelection()} title="Clear the selection (Esc)" aria-label="Clear the selection"><X size={16} /></button>
+{/snippet}
 
 <style>
   .palette {
@@ -249,10 +282,22 @@
     border-top: 1px dashed var(--line);
   }
 
+  /* All of it fits on a phone: the label takes two lines before a button is pushed off. */
+  .palette.measure-row {
+    gap: 2px;
+  }
+
+  .measure-row .tool {
+    flex: 0 1 46px;
+    min-width: 36px;
+    padding: 0;
+  }
+
   .row-label {
-    flex: none;
+    flex: 1 1 0;
+    min-width: 60px;
     color: var(--ink-3);
-    font: 600 11px Inter, sans-serif;
+    font: 600 11px/1.25 Inter, sans-serif;
   }
 
   @media (pointer: coarse) {

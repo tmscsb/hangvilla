@@ -1,5 +1,6 @@
 import type { Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice, Accidental, NoteName, TimeSignature } from './music';
-import { genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures, pickupBeats, withVerseLyric } from './music';
+import { expressionOf, genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures, pickupBeats, withVerseLyric } from './music';
+import { cleanText, normalizeEnding, normalizeExpression, isRecord } from './score';
 import { isDefaultPageLayout, normalizePageLayout, type PageLayout, type PageMeasure } from './page-layout';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
@@ -169,7 +170,8 @@ class ByteReader {
 }
 
 // After the staves, any version: the page layout when it is not the usual one (older apps ignore it):
-//   paper (0 A4, 1 Letter), then margin, size, text, line gap, staff gap, title gap (missing in older links)
+//   paper (0 A4, 1 Letter, 2 none chosen: only there because of what follows), then margin, size, text, line gap, staff gap, title gap (missing in older links)
+// After that, when a score has any: marks, dynamics, endings, composer… as JSON (LinkExtras; older apps ignore it)
 // v12 layout (v11, for a score without a time signature: written as 0/0)
 // v11 layout (v10 + per staff, after the name: the upper part's own clef (0 none, else code + 1) and the lower part's name)
 // v10 layout (v9 + shared lyrics byte after the pickup: 0 each part, 1 between, 2 between and below)
@@ -218,11 +220,69 @@ export function encodeSheet(sheet: Sheet): string {
       }
     }
   }
-  if (sheet.page && !isDefaultPageLayout(sheet.page)) {
-    w.byte(sheet.page.paper === 'letter' ? 1 : 0);
-    for (const key of PAGE_LINK_ORDER) w.varint(sheet.page[key]);
+  const extras = linkExtras(sheet);
+  const page = sheet.page && !isDefaultPageLayout(sheet.page) ? sheet.page : null;
+  if (page || extras) {
+    const layout = page ?? normalizePageLayout(null);
+    w.byte(page ? (page.paper === 'letter' ? 1 : 0) : 2);
+    for (const key of PAGE_LINK_ORDER) w.varint(layout[key]);
   }
+  if (extras) w.text(JSON.stringify(extras));
   return toBase64Url(w.result());
+}
+
+/** What was added to scores after the link format was settled. */
+interface LinkExtras {
+  composer?: string;
+  lyricist?: string;
+  /** Staff, bar and note index, and what is written there. */
+  notes?: Array<[number, number, number, unknown]>;
+  /** Bar index, ending (0: none), double bar line (1 or 0). */
+  bars?: Array<[number, number, number]>;
+}
+
+function linkExtras(sheet: Sheet): LinkExtras | null {
+  const notes: NonNullable<LinkExtras['notes']> = [];
+  sheet.staves.forEach((staff, si) => staff.measures.forEach((measure, mi) => measure.notes.forEach((note, ni) => {
+    const expression = expressionOf(note);
+    if (Object.keys(expression).length) notes.push([si, mi, ni, expression]);
+  })));
+  const bars = (sheet.staves[0]?.measures ?? []).flatMap((measure, index): Array<[number, number, number]> =>
+    measure.ending || measure.doubleBar ? [[index, measure.ending ?? 0, measure.doubleBar ? 1 : 0]] : []);
+  const extras: LinkExtras = {
+    ...(sheet.composer ? { composer: sheet.composer } : {}),
+    ...(sheet.lyricist ? { lyricist: sheet.lyricist } : {}),
+    ...(notes.length ? { notes } : {}),
+    ...(bars.length ? { bars } : {}),
+  };
+  return Object.keys(extras).length ? extras : null;
+}
+
+/** Put the extras of a link on its score; anything unreadable in them is left out, never the score. */
+function withLinkExtras(sheet: Sheet, text: string): Sheet {
+  let extras: unknown;
+  try {
+    extras = JSON.parse(text);
+  } catch {
+    return sheet;
+  }
+  if (!isRecord(extras)) return sheet;
+  for (const key of ['composer', 'lyricist'] as const) if (cleanText(extras[key])) sheet[key] = cleanText(extras[key]);
+  for (const entry of Array.isArray(extras.notes) ? extras.notes : []) {
+    if (!Array.isArray(entry) || !isRecord(entry[3])) continue;
+    const note = sheet.staves[entry[0]]?.measures[entry[1]]?.notes[entry[2]];
+    if (note) Object.assign(note, normalizeExpression(entry[3]));
+  }
+  for (const entry of Array.isArray(extras.bars) ? extras.bars : []) {
+    if (!Array.isArray(entry)) continue;
+    const ending = normalizeEnding(entry[1]);
+    for (const staff of sheet.staves) {
+      const measure = staff.measures[entry[0]];
+      if (measure && ending) measure.ending = ending;
+      if (measure && entry[2] === 1) measure.doubleBar = true;
+    }
+  }
+  return sheet;
 }
 
 function decodeSheetV6(buf: Uint8Array, version = 6): Sheet {
@@ -301,10 +361,13 @@ function decodeSheetV6(buf: Uint8Array, version = 6): Sheet {
   }
   let page: PageLayout | undefined;
   if (version >= 11 && !r.done) {
-    const paper = r.byte() === 1 ? 'letter' : 'a4';
-    page = normalizePageLayout({ paper, ...Object.fromEntries(PAGE_LINK_ORDER.map(key => [key, r.done ? undefined : r.varint()])) });
+    const paper = r.byte();
+    const layout = normalizePageLayout({ paper: paper === 1 ? 'letter' : 'a4', ...Object.fromEntries(PAGE_LINK_ORDER.map(key => [key, r.done ? undefined : r.varint()])) });
+    if (paper !== 2) page = layout;
   }
-  return { id: genId(), title, timeSignature, keySignature, tempo, ...(page ? { page } : {}), ...(pickup ? { pickup } : {}), ...(sharedLyrics ? { sharedLyrics } : {}), staves };
+  const extras = version >= 11 && !r.done ? r.text() : '';
+  const sheet: Sheet = { id: genId(), title, timeSignature, keySignature, tempo, ...(page ? { page } : {}), ...(pickup ? { pickup } : {}), ...(sharedLyrics ? { sharedLyrics } : {}), staves };
+  return extras ? withLinkExtras(sheet, extras) : sheet;
 }
 
 export function decodeSheet(encoded: string): Sheet | null {

@@ -85,6 +85,7 @@ export function spacingRules(layout: PageLayout): Record<string, number> {
     InstrumentLabelTextHeight: 2 * text,
     SheetTitleHeight: 4 * text,
     SheetComposerHeight: 2 * text,
+    SheetAuthorHeight: 2 * text,
     MinimumDistanceBetweenSystems: 7 * line,
     MinSkyBottomDistBetweenSystems: 5 * line,
     MinimumStaffLineDistance: 4 * staff,

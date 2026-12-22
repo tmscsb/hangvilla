@@ -69,6 +69,7 @@
     t: sheet.timeSignature,
     s: drawn.staves,
     title: sheet.title,
+    by: [sheet.composer, sheet.lyricist],
     shared: sheet.sharedLyrics,
     page: pageLayout,
   }));
@@ -335,7 +336,7 @@
     }
     if (current.moved) return;
     const p = point(event);
-    handleTap(p.x, p.y, current.note);
+    handleTap(p.x, p.y, current.note, app.selecting || event.shiftKey);
   }
 
   function onPointerCancel(event: PointerEvent): void {
@@ -349,7 +350,7 @@
     if (found) app.onAudition([midiOf(found.note, sheet.keySignature)]);
   }
 
-  function handleTap(x: number, y: number, note: NoteGeo | null): void {
+  function handleTap(x: number, y: number, note: NoteGeo | null, more = false): void {
     if (reading) {
       // Reading: a tap on a note sounds it and changes nothing.
       const tapped = noteAt(layout, x, y, hitRadius);
@@ -362,6 +363,12 @@
       if (!bar) return;
       const again = app.cursorMeasureIndex === bar.measureIndex && bar.measureIndex > 0;
       app.run({ kind: 'placeCursor', staffId: bar.staffId, measureIndex: again ? 0 : bar.measureIndex }, { silent: true });
+      return;
+    }
+    if (more) {
+      const bar = note ? null : measureAt(layout, x, y);
+      if (note) app.run({ kind: 'extendTo', noteId: note.noteId }, { silent: true });
+      else if (bar) app.run({ kind: 'extendTo', staffId: bar.staffId, measureIndex: bar.measureIndex }, { silent: true });
       return;
     }
     if (note && !(app.inputMode && note.isRest)) {
@@ -408,7 +415,19 @@
 
   // ─────────────────────────────────── derived overlay
 
-  const selectedNotes = $derived(app.selectedNoteId && locateNote(sheet, app.selectedNoteId) ? notesById(layout, [app.selectedNoteId]) : []);
+  const selectedNotes = $derived.by(() => {
+    if (reading) return [];
+    const run = app.selectedRun;
+    if (run) return notesById(layout, run.groups.flat().map(note => note.id));
+    return app.selectedNoteId && locateNote(sheet, app.selectedNoteId) ? notesById(layout, [app.selectedNoteId]) : [];
+  });
+
+  /** The selected bars on every selected staff. */
+  const selectedBarGeos = $derived.by(() => {
+    const block = reading || app.isPlaying ? null : app.selectedBars;
+    if (!block) return [];
+    return layout.measures.filter(geo => geo.staffIndex >= block.topStaff && geo.staffIndex <= block.bottomStaff && geo.measureIndex >= block.from && geo.measureIndex <= block.to);
+  });
 
   const lastInput = $derived(!app.selectedNoteId && app.lastInputNoteId ? notesById(layout, [app.lastInputNoteId]) : []);
 
@@ -434,8 +453,7 @@
     if (!insertion) return null;
     const caret = caretFor(layout, insertion);
     if (!caret) return null;
-    const selected = app.measureSelected ? measureGeo(layout, insertion.staffIndex, app.cursorMeasureIndex) : null;
-    return { x: caret.x, top: caret.top, height: caret.height, measure: selected, voice: app.selectedVoice };
+    return { x: caret.x, top: caret.top, height: caret.height, voice: app.selectedVoice };
   });
 
   /** While reading: the bar playback starts from, marked across all staves (not for bar 1). */
@@ -486,7 +504,8 @@
   $effect(() => {
     app.cursor;
     cursor;
-    queueMicrotask(scrollFocusIntoView);
+    app.marksOpen; // the panel takes room from the score
+    void tick().then(scrollFocusIntoView);
   });
 
   function scrollFocusIntoView(): void {
@@ -496,7 +515,10 @@
     let top: number | null = null;
     let bottom: number | null = null;
     let sides = { left: 0, right: 0 };
-    const selected = selectedNotes[0];
+    // The end that moves, when several are selected; not while pointing with a finger or the mouse at both ends.
+    const end = app.cursor.rangeEndNoteId ? selectedNotes.find(note => note.noteId === app.cursor.rangeEndNoteId) : null;
+    const selected = end ?? selectedNotes[0];
+    if (app.cursor.barRangeEnd) return; // its end was just tapped, or follows below
     if (selected) {
       top = selected.box.top - 30;
       bottom = selected.box.top + selected.box.height + 30;
@@ -569,12 +591,12 @@
     {#if startBar}
       <div class="start-bar" style={`left:${startBar.x}px;top:${startBar.top}px;height:${startBar.height}px;`}><span>▶</span></div>
     {/if}
-    {#if cursor?.measure}
+    {#each selectedBarGeos as geo (`${geo.staffIndex}:${geo.measureIndex}`)}
       <div
         class="measure-highlight"
-        style={`left:${cursor.measure.left}px;top:${cursor.measure.topLine - cursor.measure.spacing}px;width:${cursor.measure.width}px;height:${cursor.measure.spacing * 6}px;`}
+        style={`left:${geo.left}px;top:${geo.topLine - geo.spacing}px;width:${geo.width}px;height:${geo.spacing * 6}px;`}
       ></div>
-    {/if}
+    {/each}
     {#if cursor}
       <div class="input-cursor" class:voice2={cursor.voice === 2} style={`left:${cursor.x}px;top:${cursor.top}px;height:${cursor.height}px;`}>
         {#if cursor.voice === 2}<span>2</span>{/if}

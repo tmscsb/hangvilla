@@ -19,6 +19,25 @@ Domain terms used in the code and in design discussions.
 - *Palette*: duration, dot, triplet and chord mode for the next note.
 - *Audition*: sounding the pitch the user just entered or selected.
 
+**Selection** (`selection.ts`): one note, a *run* (neighbouring notes of one part, over bar
+lines too) or a *bar block* (bars × staves). *Select more* (`AppState.selecting`) makes a tap
+stretch it, the way Shift+click does. Commands act on all of it; `selectedParts` gives it
+part by part.
+
+**Expression** (`expression.ts`): what is written on a note besides its pitch, length and
+words to sing. Kept on the root of a chord group.
+- *Mark*: staccato, tenuto, accent, fermata, breath.
+- *Dynamic* and *hairpin* (crescendo, diminuendo). They are heard in playback; a fermata, a
+  breath and words such as "rit." or "D.C. al Fine" are only printed.
+- *Span*: a slur or a hairpin, from the note it starts on to the note it stops on.
+- *Words* (`text`): free text above the staff. Not lyrics.
+
+**Bar signs** (`barSigns`): repeat signs, *ending* (1st, 2nd …: played on that pass only) and
+double bar. The same in every staff.
+
+**Transpose**: the whole score moves together with its key signature. Changing only the key
+signature leaves the notes as written, and the new signs apply to them.
+
 **Engraving** (`engraving.ts`): drawing a score with OSMD, in one of three profiles (page, screen, preview), and reading the drawing back as a **layout** (measure and note boxes) for hit-testing.
 
 **Page layout** (`page-layout.ts`, `Sheet.page`): how a score sits on paper: paper, margins, size, text size, gaps. Kept with the score. The screen, the PDF and print engrave the same page (`drawPage`).

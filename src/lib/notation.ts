@@ -7,6 +7,7 @@
  * on the notehead side.
  */
 import { chordGroups, midiOf, tieTargets, voiceNotes } from './editor';
+import { spansOf } from './expression';
 import { lyricContinues, lyricPlaces, lyricsShown, lyricText, melismas, partNotes, type LyricPlace } from './lyrics';
 import {
   countedBeatLength,
@@ -18,6 +19,9 @@ import {
   type Accidental,
   type Clef,
   type Duration,
+  type Dynamic,
+  type Hairpin,
+  type Mark,
   type Note,
   type Sheet,
   type Staff,
@@ -28,6 +32,15 @@ import { drawnClef, staffHasVoice2, type Voice } from './parts';
 export type Stem = 'up' | 'down';
 export type BeamKind = 'begin' | 'continue' | 'end' | 'forward hook' | 'backward hook';
 export type Syllabic = 'single' | 'begin' | 'middle' | 'end';
+
+export type Side = 'above' | 'below';
+
+/** Something written over or under the staff at a chord, not on it. */
+export type Direction =
+  | { kind: 'text'; text: string }
+  | { kind: 'dynamic'; dynamic: Dynamic; side: Side }
+  | { kind: 'hairpinStart'; hairpin: Hairpin; side: Side }
+  | { kind: 'hairpinStop'; side: Side };
 
 /** One written note (a chord has one per pitch, lowest first). */
 export interface PlannedNote {
@@ -43,8 +56,19 @@ export interface PlannedNote {
   tuplet: 'start' | 'stop' | 'both' | null;
   stem?: Stem;
   beams: Array<{ level: 1 | 2; kind: BeamKind }>;
-  slur?: { type: 'start' | 'stop'; placement: 'above' | 'below' };
+  /** Slurs that end and start here (ends first); `number` tells overlapping ones apart. */
+  slurs: PlannedSlur[];
+  marks: Mark[];
+  /** Written before and after the chord (on its first note only). */
+  before: Direction[];
+  after: Direction[];
   lyrics: Array<{ verse: number; text: string; syllabic: Syllabic; place: LyricPlace }>;
+}
+
+export interface PlannedSlur {
+  type: 'start' | 'stop';
+  number: number;
+  placement: Side;
 }
 
 /** A rest that fills the rest of a bar. */
@@ -64,7 +88,9 @@ export interface VoiceMeasurePlan {
 /** Score-wide decisions that cross bar lines: stems (for slur sides), held-syllable slurs and where the words go. */
 export interface ScorePlan {
   stems: Map<string, Stem>;
-  slurs: Map<string, { type: 'start' | 'stop'; placement: 'above' | 'below' }>;
+  slurs: Map<string, PlannedSlur[]>;
+  /** What is written over or under the staff, by chord root. */
+  directions: Map<string, { before: Direction[]; after: Direction[] }>;
   /** By note id, for staves with two parts that print their own words; elsewhere `below`. */
   lyricPlaces: Map<string, LyricPlace>;
 }
@@ -82,20 +108,81 @@ export function planScore(sheet: Sheet): ScorePlan {
     });
   });
   const slurs: ScorePlan['slurs'] = new Map();
+  const addSlur = (id: string, slur: PlannedSlur) => {
+    const all = [...(slurs.get(id) ?? []), slur];
+    slurs.set(id, all.sort((a, b) => Number(a.type === 'start') - Number(b.type === 'start')));
+  };
   for (const staff of sheet.staves) {
     const shared = staffHasVoice2(staff);
     for (const voice of [1, 2] as Voice[]) {
-      for (const run of melismas(partNotes(staff, voice))) {
-        const notes = [run.start, ...run.held];
-        const placement = shared ? (voice === 1 ? 'above' : 'below') : notes.every(note => stems.get(note.id) !== 'down') ? 'below' : 'above';
-        slurs.set(run.start.id, { type: 'start', placement });
-        slurs.set(run.held[run.held.length - 1].id, { type: 'stop', placement });
+      const notes = partNotes(staff, voice);
+      const sideOf = (under: Note[]): Side => shared ? (voice === 1 ? 'above' : 'below') : under.every(note => stems.get(note.id) !== 'down') ? 'below' : 'above';
+      const held = new Set<string>();
+      for (const run of melismas(notes)) {
+        const placement = sideOf([run.start, ...run.held]);
+        const last = run.held[run.held.length - 1];
+        addSlur(run.start.id, { type: 'start', number: 1, placement });
+        addSlur(last.id, { type: 'stop', number: 1, placement });
+        held.add(`${run.start.id} ${last.id}`);
       }
+      spansOf(notes, 'slur').forEach((span, index) => {
+        if (held.has(`${span.start.id} ${span.stop.id}`)) return; // a held syllable has this slur already
+        const placement = sideOf(notes.slice(notes.indexOf(span.start), notes.indexOf(span.stop) + 1).filter(note => !note.isRest));
+        // A slur may start on the note where the last one ends: they take turns.
+        const number = 2 + (index % 2);
+        addSlur(span.start.id, { type: 'start', number, placement });
+        addSlur(span.stop.id, { type: 'stop', number, placement });
+      });
     }
   }
   // Shared lyrics are one part's words: nothing to tell apart.
   const places = new Map(sheet.sharedLyrics ? [] : sheet.staves.flatMap(staff => [...lyricPlaces(sheet, staff)]));
-  return { stems, slurs, lyricPlaces: places };
+  const directions = new Map(sheet.staves.flatMap(staff => [...staffDirections(staff)]));
+  return { stems, slurs, directions, lyricPlaces: places };
+}
+
+/**
+ * Words, dynamics and hairpins of a staff, by chord root. In choir music the words to sing
+ * are under the staff, so they go above it. On a staff with two parts the lower one's go
+ * below, and what both have at the same moment is written once.
+ */
+function staffDirections(staff: Staff): ScorePlan['directions'] {
+  const out: ScorePlan['directions'] = new Map();
+  const upper = new Set<string>();
+  const shared = staffHasVoice2(staff);
+  for (const voice of [1, 2] as Voice[]) {
+    const side: Side = shared && voice === 2 ? 'below' : 'above';
+    const moments = new Map<string, string>();
+    staff.measures.forEach((measure, measureIndex) => {
+      let beat = 0;
+      for (const group of chordGroups(voiceNotes(measure, voice))) {
+        moments.set(group[0].id, `${measureIndex}:${Math.round(beat * 1000)}`);
+        beat += noteDurationBeats(group[0]);
+      }
+    });
+    const roots = partNotes(staff, voice);
+    const at = (id: string) => {
+      const found = out.get(id) ?? { before: [], after: [] };
+      out.set(id, found);
+      return found;
+    };
+    const isNew = (key: string) => {
+      if (voice === 1) upper.add(key);
+      return voice === 1 || !upper.has(key);
+    };
+    for (const root of roots) {
+      if (root.text && isNew(`text ${moments.get(root.id)} ${root.text}`)) at(root.id).before.push({ kind: 'text', text: root.text });
+      if (root.dynamic && isNew(`dynamic ${moments.get(root.id)} ${root.dynamic}`)) at(root.id).before.push({ kind: 'dynamic', dynamic: root.dynamic, side });
+    }
+    for (const { start, stop } of spansOf(roots, 'hairpin')) {
+      if (!isNew(`hairpin ${moments.get(start.id)} ${moments.get(stop.id)} ${start.hairpinStart}`)) continue;
+      at(start.id).before.push({ kind: 'hairpinStart', hairpin: start.hairpinStart!, side });
+      // It ends before the dynamic it leads to.
+      if (stop.dynamic) at(stop.id).before.unshift({ kind: 'hairpinStop', side });
+      else at(stop.id).after.push({ kind: 'hairpinStop', side });
+    }
+  }
+  return out;
 }
 
 /**
@@ -316,7 +403,10 @@ export function planVoiceMeasure(sheet: Sheet, staff: Staff, measureIndex: numbe
         tuplet: first ? tuplet : null,
         stem: note.isRest || note.duration === '1' ? undefined : score.stems.get(root.id),
         beams: first ? beams.get(root.id) ?? [] : [],
-        slur: first ? score.slurs.get(root.id) : undefined,
+        slurs: first ? score.slurs.get(root.id) ?? [] : [],
+        marks: first ? (root.marks ?? []).filter(mark => mark === 'fermata' || !root.isRest) : [],
+        before: first ? score.directions.get(root.id)?.before ?? [] : [],
+        after: first ? score.directions.get(root.id)?.after ?? [] : [],
         lyrics: first ? lyrics : [],
       };
     });

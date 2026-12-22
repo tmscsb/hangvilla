@@ -7,7 +7,32 @@ export type Duration = '1' | '2' | '4' | '8' | '16';
 export type Clef = 'treble' | 'treble8' | 'bass';
 export type ChoirVoice = 'soprano' | 'alto' | 'tenor' | 'bass';
 
-export interface Note {
+/** Signs on a note. */
+export type Mark = 'staccato' | 'tenuto' | 'accent' | 'fermata' | 'breath';
+export const MARKS: Mark[] = ['staccato', 'tenuto', 'accent', 'fermata', 'breath'];
+/** How loud, from this note on. */
+export type Dynamic = 'ppp' | 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff' | 'fff';
+export const DYNAMICS: Dynamic[] = ['ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff'];
+/** Getting louder or softer. */
+export type Hairpin = 'cresc' | 'dim';
+
+/**
+ * What is written at a chord beside its notes. Stored on the chord root. Slurs and hairpins
+ * are a start and the next stop in the same part; one without the other is not drawn.
+ */
+export interface Expression {
+  marks?: Mark[];
+  dynamic?: Dynamic;
+  hairpinStart?: Hairpin;
+  hairpinStop?: boolean;
+  /** Slurs written by hand; held syllables get theirs by themselves (lyrics.ts). */
+  slurStart?: boolean;
+  slurStop?: boolean;
+  /** Words above the staff: "rit.", "Refrain". */
+  text?: string;
+}
+
+export interface Note extends Expression {
   id: string;
   noteName: NoteName;
   accidental: Accidental;
@@ -32,6 +57,22 @@ export interface Measure {
   notes: Note[];
   repeatStart?: boolean;
   repeatEnd?: boolean;
+  /** Under the bracket of the 1st, 2nd… ending. Neighbouring bars with the same number share one. */
+  ending?: number;
+  /** A double bar line at its end (a new section begins). */
+  doubleBar?: boolean;
+}
+
+/** The signs of a bar that hold for the whole score: every staff carries the same ones. */
+export type BarSigns = Pick<Measure, 'repeatStart' | 'repeatEnd' | 'ending' | 'doubleBar'>;
+
+export function barSigns(measure: Measure | undefined): BarSigns {
+  return {
+    ...(measure?.repeatStart ? { repeatStart: true } : {}),
+    ...(measure?.repeatEnd ? { repeatEnd: true } : {}),
+    ...(measure?.ending ? { ending: measure.ending } : {}),
+    ...(measure?.doubleBar ? { doubleBar: true } : {}),
+  };
 }
 
 export interface Staff {
@@ -56,6 +97,9 @@ export type TimeSignature = [number, number] | null;
 export interface Sheet {
   id: string;
   title: string;
+  /** Who wrote the music, and the words: printed under the title. */
+  composer?: string;
+  lyricist?: string;
   timeSignature: TimeSignature;
   keySignature: number;
   tempo: number;
@@ -459,6 +503,20 @@ export function clefDefaultMidi(clef: Clef): number {
   if (clef === 'bass') return 50; // D3, middle of the bass staff
   if (clef === 'treble8') return 59; // B3
   return 71; // B4
+}
+
+/** What a chord root carries for the whole chord besides its words. */
+export function expressionOf(note: Expression): Expression {
+  const { marks, dynamic, hairpinStart, hairpinStop, slurStart, slurStop, text } = note;
+  return {
+    ...(marks?.length ? { marks } : {}),
+    ...(dynamic ? { dynamic } : {}),
+    ...(hairpinStart ? { hairpinStart } : {}),
+    ...(hairpinStop ? { hairpinStop } : {}),
+    ...(slurStart ? { slurStart } : {}),
+    ...(slurStop ? { slurStop } : {}),
+    ...(text ? { text } : {}),
+  };
 }
 
 /** A note's lyric in each verse: index 0 is verse 1. */

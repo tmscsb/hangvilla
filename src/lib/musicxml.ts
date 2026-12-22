@@ -1,7 +1,9 @@
-import { clampKey, clampTempo } from './score';
-import { createEmptyMeasure, createEmptyStaff, createNewSheet, durationToBeats, genId, measureLength, pickupBeats, keySignatureAccidentalFor, normalizeAccidentalForKey, normalizeChordFlags, noteDurationBeats, CHOIR_VOICES, type Accidental, type ChoirVoice, type Clef, type Duration, type Measure, type Note, type NoteName, type Sheet, type Staff, type TimeSignature, withVerseLyric } from './music';
-import { voiceNotes, type Voice } from './editor';
-import { planScore, planVoiceMeasure, REST_SPLIT, type PlannedNote, type ScorePlan } from './notation';
+import { cleanText, clampKey, clampTempo, normalizeEnding } from './score';
+import { barSigns, createEmptyMeasure, createEmptyStaff, createNewSheet, durationToBeats, genId, measureLength, pickupBeats, keySignatureAccidentalFor, normalizeAccidentalForKey, normalizeChordFlags, noteDurationBeats, CHOIR_VOICES, DYNAMICS, MARKS, type Accidental, type ChoirVoice, type Clef, type Duration, type Dynamic, type Expression, type Mark, type Measure, type Note, type NoteName, type Sheet, type Staff, type TimeSignature, withVerseLyric } from './music';
+import { patchNotes, voiceNotes, type Voice } from './editor';
+import { spansOf, tidySpans } from './expression';
+import { melismas, partNotes } from './lyrics';
+import { planScore, planVoiceMeasure, REST_SPLIT, type Direction, type PlannedNote, type ScorePlan } from './notation';
 import { drawnClef, staffPartsLabel } from './parts';
 
 /** 24 divisions per quarter represent 16ths, dotted 16ths and 16th triplets exactly. */
@@ -71,7 +73,9 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
     : sheet.staves;
   const measureTotal = Math.max(1, options.measureCount ?? 0, ...staves.map(staff => staff.measures.length));
   const title = options.title?.trim() || sheet.title || 'Untitled';
-  const composer = options.composer?.trim();
+  // What the export dialog says wins over what the score says.
+  const composer = (options.composer ?? sheet.composer)?.trim();
+  const lyricist = sheet.lyricist?.trim();
   const groups: RenderedGroup[][][] = staves.map(() => []);
   const score = planScore(sheet);
 
@@ -82,8 +86,13 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
     `  <work><work-title>${escapeXml(title)}</work-title></work>`,
     `  <movement-title>${escapeXml(title)}</movement-title>`,
   ];
-  if (composer) {
-    xml.push('  <identification>', `    <creator type="composer">${escapeXml(composer)}</creator>`, '  </identification>');
+  if (composer || lyricist) {
+    xml.push(
+      '  <identification>',
+      ...(composer ? [`    <creator type="composer">${escapeXml(composer)}</creator>`] : []),
+      ...(lyricist ? [`    <creator type="lyricist">${escapeXml(lyricist)}</creator>`] : []),
+      '  </identification>',
+    );
   }
   xml.push('  <part-list>');
   const style: PartNameStyle = options.partNames ?? (options.shortNames ? 'letters' : 'full');
@@ -105,7 +114,11 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
     xml.push(`  <part id="P${staffIndex + 1}">`);
     for (let measureIndex = 0; measureIndex < measureTotal; measureIndex++) {
       const measure = staff.measures[measureIndex];
-      const repeatSource = sheet.staves[0]?.measures[measureIndex] ?? measure;
+      const signsAt = (index: number) => barSigns(sheet.staves[0]?.measures[index]);
+      const signs = signsAt(measureIndex);
+      // The bracket of an ending goes over neighbouring bars with the same number, up to a repeat sign.
+      const endingStarts = !!signs.ending && (signsAt(measureIndex - 1).ending !== signs.ending || !!signsAt(measureIndex - 1).repeatEnd);
+      const endingStops = !!signs.ending && (signsAt(measureIndex + 1).ending !== signs.ending || !!signs.repeatEnd);
       // A pickup bar is bar 0 and incomplete ("implicit"); the bars after it count from 1.
       const pickup = pickupBeats(sheet) > 0;
       xml.push(pickup && measureIndex === 0
@@ -132,8 +145,10 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
       } else if (!sheet.timeSignature && timeXml(sheet, measureIndex) !== timeXml(sheet, measureIndex - 1)) {
         xml.push(`      <attributes>${timeXml(sheet, measureIndex)}</attributes>`);
       }
-      if (repeatSource?.repeatStart) {
-        xml.push('      <barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>');
+      if (signs.repeatStart || endingStarts) {
+        xml.push(`      <barline location="left">${signs.repeatStart ? '<bar-style>heavy-light</bar-style>' : ''}`
+          + `${endingStarts ? `<ending number="${signs.ending}" type="start">${signs.ending}.</ending>` : ''}`
+          + `${signs.repeatStart ? '<repeat direction="forward"/>' : ''}</barline>`);
       }
       const measureGroups: RenderedGroup[] = [];
       const hasVoice2 = voiceNotes(measure, 2).length > 0;
@@ -143,10 +158,12 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
         xml.push(...buildVoiceXml(sheet, staff, measureIndex, 2, measureGroups, score, options.forDrawing));
       }
       groups[staffIndex].push(measureGroups);
-      if (repeatSource?.repeatEnd) {
-        xml.push('      <barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>');
-      } else if (measureIndex === measureTotal - 1) {
-        xml.push('      <barline location="right"><bar-style>light-heavy</bar-style></barline>');
+      const style = signs.repeatEnd || measureIndex === measureTotal - 1 ? 'light-heavy' : signs.doubleBar ? 'light-light' : null;
+      if (style || endingStops) {
+        // The last ending stays open at its right unless a repeat sign closes it.
+        xml.push(`      <barline location="right">${style ? `<bar-style>${style}</bar-style>` : ''}`
+          + `${endingStops ? `<ending number="${signs.ending}" type="${signs.repeatEnd ? 'stop' : 'discontinue'}"/>` : ''}`
+          + `${signs.repeatEnd ? '<repeat direction="backward"/>' : ''}</barline>`);
       }
       xml.push('    </measure>');
     }
@@ -169,6 +186,19 @@ function timeXml(sheet: Sheet, measureIndex: number): string {
   return `<time print-object="no">${time([Math.ceil(quarters * unit / 4 - 1e-6), unit])}`;
 }
 
+const momentKey = (beat: number) => Math.round(beat * 1000);
+
+/** Where in the bar a voice breathes: at the ends of the notes with a breath mark. */
+function breathMoments(groups: PlannedNote[][]): Set<number> {
+  const out = new Set<number>();
+  let beat = 0;
+  for (const group of groups) {
+    beat += noteDurationBeats(group[0].note);
+    if (group.some(planned => planned.marks.includes('breath'))) out.add(momentKey(beat));
+  }
+  return out;
+}
+
 /** Print one voice of one bar as planned by the notation module. */
 function buildVoiceXml(
   sheet: Sheet,
@@ -181,8 +211,15 @@ function buildVoiceXml(
 ): string[] {
   const plan = planVoiceMeasure(sheet, staff, measureIndex, voice, score);
   const out: string[] = [];
+  // Both parts of a staff breathe together: one comma is printed.
+  const breathsAbove = forDrawing && voice === 2 ? breathMoments(planVoiceMeasure(sheet, staff, measureIndex, 1, score).groups) : null;
+  let beat = 0;
   for (const group of plan.groups) {
+    beat += noteDurationBeats(group[0].note);
+    if (breathsAbove?.has(momentKey(beat))) group[0] = { ...group[0], marks: group[0].marks.filter(mark => mark !== 'breath') };
+    for (const direction of group[0].before) out.push(directionXml(direction, voice, forDrawing));
     for (const planned of group) out.push(...noteXml(planned, voice, forDrawing));
+    for (const direction of group[0].after) out.push(directionXml(direction, voice, forDrawing));
     rendered.push({ voice, noteIds: group.map(planned => planned.note.id), isRest: group[0].note.isRest, padding: false });
   }
   for (const rest of plan.padding) {
@@ -199,6 +236,26 @@ function buildVoiceXml(
   }
   return out;
 }
+
+/**
+ * OSMD takes words such as "Fine", "D.C." or "a tempo" for instructions: it moves them, sets
+ * them its own way or leaves them out. An invisible break after the first letter of each word
+ * keeps them ordinary words, drawn over the note they belong to.
+ */
+function wordsForDrawing(text: string): string {
+  return text.replace(/(^|[^\p{L}])(\p{L})/gu, '$1$2\u200c');
+}
+
+function directionXml(direction: Direction, voice: Voice, forDrawing: boolean): string {
+  const side = direction.kind === 'text' ? 'above' : direction.side;
+  const content = direction.kind === 'text' ? `<words font-style="italic">${escapeXml(forDrawing ? wordsForDrawing(direction.text) : direction.text)}</words>`
+    : direction.kind === 'dynamic' ? `<dynamics><${direction.dynamic}/></dynamics>`
+    : direction.kind === 'hairpinStart' ? `<wedge type="${direction.hairpin === 'cresc' ? 'crescendo' : 'diminuendo'}" number="${voice}"/>`
+    : `<wedge type="stop" number="${voice}"/>`;
+  return `      <direction placement="${side}"><direction-type>${content}</direction-type><voice>${voice}</voice></direction>`;
+}
+
+const ARTICULATIONS: Partial<Record<Mark, string>> = { staccato: 'staccato', tenuto: 'tenuto', accent: 'accent', breath: 'breath-mark' };
 
 /** The lyric line number of a verse printed above the staff, in the XML we draw from. */
 export const ABOVE_LINE = 'above-';
@@ -229,9 +286,12 @@ function noteXml(planned: PlannedNote, voice: Voice, forDrawing: boolean): strin
   const notations: string[] = [];
   if (planned.tieStop) notations.push('<tied type="stop"/>');
   if (planned.tieStart) notations.push('<tied type="start"/>');
-  if (planned.slur) notations.push(`<slur type="${planned.slur.type}" number="1" placement="${planned.slur.placement}"/>`);
+  for (const slur of planned.slurs) notations.push(`<slur type="${slur.type}" number="${slur.number}" placement="${slur.placement}"/>`);
   if (planned.tuplet === 'start' || planned.tuplet === 'both') notations.push('<tuplet type="start" bracket="yes"/>');
   if (planned.tuplet === 'stop' || planned.tuplet === 'both') notations.push('<tuplet type="stop"/>');
+  const articulations = planned.marks.filter(mark => ARTICULATIONS[mark]);
+  if (articulations.length) notations.push(`<articulations>${articulations.map(mark => `<${ARTICULATIONS[mark]}/>`).join('')}</articulations>`);
+  if (planned.marks.includes('fermata')) notations.push(`<fermata type="${voice === 2 ? 'inverted' : 'upright'}"/>`);
   if (notations.length) lines.push(`        <notations>${notations.join('')}</notations>`);
   for (const lyric of planned.lyrics) {
     if (forDrawing && lyric.place === 'repeated') continue;
@@ -275,6 +335,10 @@ export function parseMusicXml(xmlText: string): Sheet {
   const imported = createNewSheet(title);
   imported.id = genId();
   imported.staves = [];
+  const composer = cleanText(textContent(score.querySelector('identification > creator[type="composer"]')));
+  const lyricist = cleanText(textContent(score.querySelector('identification > creator[type="lyricist"]')));
+  if (composer) imported.composer = composer;
+  if (lyricist) imported.lyricist = lyricist;
 
   let globalTempo = imported.tempo;
   let globalKey = imported.keySignature;
@@ -293,6 +357,10 @@ export function parseMusicXml(xmlText: string): Sheet {
     let divisions = DIVISIONS;
     let staffCount = 1;
     let key = globalKey;
+    // Words, dynamics and hairpins stand before the note they belong to; a hairpin's end after it.
+    const waiting = new Map<number, Expression>();
+    const lastRoot = new Map<number, Note>();
+    let ending: number | undefined;
 
     const measureNodes = Array.from(partNode.querySelectorAll(':scope > measure'));
     measureNodes.forEach((measureNode, measureIndex) => {
@@ -328,6 +396,16 @@ export function parseMusicXml(xmlText: string): Sheet {
       const buckets: Array<Record<number, Note[]>> = Array.from({ length: staffCount }, () => ({}));
       const voiceMap: Array<Map<string, Voice>> = Array.from({ length: staffCount }, () => new Map());
       for (const child of Array.from(measureNode.children)) {
+        if (child.tagName === 'direction') {
+          const at = clamp(parseInt(textContent(child.querySelector('staff')) || '1', 10) || 1, 1, staffCount);
+          const { stop, ...starts } = readDirection(child);
+          if (stop) {
+            const last = lastRoot.get(at);
+            if (last) last.hairpinStop = true;
+          }
+          waiting.set(at, { ...waiting.get(at), ...starts });
+          continue;
+        }
         if (child.tagName !== 'note' || child.querySelector('grace') || child.querySelector('cue')) continue;
         const staffNumber = clamp(parseInt(textContent(child.querySelector('staff')) || '1', 10) || 1, 1, staffCount);
         const rawVoice = textContent(child.querySelector('voice')) || '1';
@@ -336,10 +414,24 @@ export function parseMusicXml(xmlText: string): Sheet {
         const voice = map.get(rawVoice)!;
         const note = readMusicXmlNote(child, divisions, key, voice);
         (buckets[staffNumber - 1][voice] ??= []).push(note);
+        if (note.chord) continue;
+        const found = waiting.get(staffNumber);
+        const previous = lastRoot.get(staffNumber);
+        if (found?.dynamic && previous?.hairpinStop) { // it leads to this dynamic
+          delete previous.hairpinStop;
+          note.hairpinStop = true;
+        }
+        Object.assign(note, found);
+        waiting.delete(staffNumber);
+        lastRoot.set(staffNumber, note);
       }
 
       const repeatStart = !!measureNode.querySelector(':scope > barline > repeat[direction="forward"]');
       const repeatEnd = !!measureNode.querySelector(':scope > barline > repeat[direction="backward"]');
+      const endings = Array.from(measureNode.querySelectorAll(':scope > barline > ending'));
+      const started = endings.find(node => node.getAttribute('type') === 'start');
+      if (started) ending = normalizeEnding(parseInt(started.getAttribute('number') ?? '', 10));
+      const doubleBar = Array.from(measureNode.querySelectorAll(':scope > barline')).some(node => node.getAttribute('location') !== 'left' && textContent(node.querySelector('bar-style')) === 'light-light');
       for (let staffIndex = 0; staffIndex < staffCount; staffIndex++) {
         const measure: Measure = {
           id: genId(),
@@ -347,8 +439,11 @@ export function parseMusicXml(xmlText: string): Sheet {
         };
         if (repeatStart) measure.repeatStart = true;
         if (repeatEnd) measure.repeatEnd = true;
+        if (ending) measure.ending = ending;
+        if (doubleBar) measure.doubleBar = true;
         measuresByStaff[staffIndex].push(measure);
       }
+      if (endings.some(node => node.getAttribute('type') !== 'start')) ending = undefined;
       if (measureIndex === 0) {
         const tempo = findMeasureTempo(measureNode);
         if (tempo) globalTempo = tempo;
@@ -369,7 +464,41 @@ export function parseMusicXml(xmlText: string): Sheet {
   imported.keySignature = globalKey;
   imported.timeSignature = hiddenTimes && !shownTimes ? null : globalTime;
   imported.tempo = globalTempo;
-  return imported;
+  return tidySpans(withoutHeldSlurs(imported));
+}
+
+/** Slurs over a held syllable are drawn from the words (notation.ts): they are not kept a second time. */
+function withoutHeldSlurs(sheet: Sheet): Sheet {
+  const starts = new Set<string>();
+  const stops = new Set<string>();
+  for (const staff of sheet.staves) for (const voice of [1, 2] as const) {
+    const notes = partNotes(staff, voice);
+    const held = new Set(melismas(notes).map(run => `${run.start.id} ${run.held[run.held.length - 1].id}`));
+    for (const { start, stop } of spansOf(notes, 'slur')) {
+      if (!held.has(`${start.id} ${stop.id}`)) continue;
+      starts.add(start.id);
+      stops.add(stop.id);
+    }
+  }
+  return patchNotes(sheet, [...starts, ...stops], note => ({
+    ...note,
+    slurStart: note.slurStart && !starts.has(note.id) ? true : undefined,
+    slurStop: note.slurStop && !stops.has(note.id) ? true : undefined,
+  }));
+}
+
+/** The words, dynamic and hairpin of a <direction>; `stop`: a hairpin ends here. */
+function readDirection(node: Element): Expression & { stop?: boolean } {
+  const out: Expression & { stop?: boolean } = {};
+  const words = cleanText(Array.from(node.querySelectorAll('direction-type > words')).map(word => textContent(word)).join(' '));
+  if (words) out.text = words;
+  const dynamic = DYNAMICS.find(name => node.querySelector(`direction-type > dynamics > ${name}`));
+  if (dynamic) out.dynamic = dynamic as Dynamic;
+  const wedge = node.querySelector('direction-type > wedge')?.getAttribute('type');
+  if (wedge === 'crescendo') out.hairpinStart = 'cresc';
+  else if (wedge === 'diminuendo') out.hairpinStart = 'dim';
+  else if (wedge === 'stop') out.stop = true;
+  return out;
 }
 
 function guessChoirVoice(partName: string, index: number): ChoirVoice | undefined {
@@ -419,6 +548,14 @@ function readMusicXmlNote(noteNode: Element, divisions: number, keySignature: nu
   if (voice === 2) note.voice = 2;
   if (triplet) note.triplet = true;
   if (tie && !isRest) note.tie = true;
+  if (!chord) {
+    const has = (selector: string) => !!noteNode.querySelector(`notations ${selector}`);
+    const marks = (Object.entries(ARTICULATIONS) as Array<[Mark, string]>).filter(([, name]) => !isRest && has(`> articulations > ${name}`)).map(([mark]) => mark);
+    if (has('> fermata')) marks.push('fermata');
+    if (marks.length) note.marks = MARKS.filter(mark => marks.includes(mark));
+    if (!isRest && has('> slur[type="start"]')) note.slurStart = true;
+    if (!isRest && has('> slur[type="stop"]')) note.slurStop = true;
+  }
   if (!isRest && !chord) {
     lyricsByVerse.forEach((lyric, index) => { if (lyric) Object.assign(note, withVerseLyric(note, index + 1, lyric)); });
   }
