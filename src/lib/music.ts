@@ -61,6 +61,10 @@ export interface Measure {
   ending?: number;
   /** A double bar line at its end (a new section begins). */
   doubleBar?: boolean;
+  /** Another key, time signature or tempo from this bar on; absent: as before. Never on the first bar (the score's own fields say it there). */
+  keyChange?: number;
+  timeChange?: TimeSignature;
+  tempoChange?: number;
 }
 
 /** The signs of a bar that hold for the whole score: every staff carries the same ones. */
@@ -72,6 +76,17 @@ export function barSigns(measure: Measure | undefined): BarSigns {
     ...(measure?.repeatEnd ? { repeatEnd: true } : {}),
     ...(measure?.ending ? { ending: measure.ending } : {}),
     ...(measure?.doubleBar ? { doubleBar: true } : {}),
+  };
+}
+
+/** What changes from a bar on. Like the bar signs, the same in every staff. */
+export type BarChanges = Pick<Measure, 'keyChange' | 'timeChange' | 'tempoChange'>;
+
+export function barChanges(measure: Measure | undefined): BarChanges {
+  return {
+    ...(measure?.keyChange !== undefined ? { keyChange: measure.keyChange } : {}),
+    ...(measure?.timeChange !== undefined ? { timeChange: measure.timeChange } : {}),
+    ...(measure?.tempoChange !== undefined ? { tempoChange: measure.tempoChange } : {}),
   };
 }
 
@@ -100,6 +115,7 @@ export interface Sheet {
   /** Who wrote the music, and the words: printed under the title. */
   composer?: string;
   lyricist?: string;
+  /** What the score opens with. A bar can change each of them: ask `timeAt`, `keyAt`, `tempoAt` what holds in a bar. */
   timeSignature: TimeSignature;
   keySignature: number;
   tempo: number;
@@ -120,6 +136,32 @@ export interface Sheet {
 
 export type SharedLyrics = 'between' | 'between-and-below';
 
+type WithBars = { staves?: Sheet['staves'] };
+
+/** The last change at or before bar `index`, or what the score opens with. Past the end: as in the last bar. */
+function inForce<K extends keyof BarChanges>(sheet: WithBars, index: number, field: K, opening: Exclude<BarChanges[K], undefined>): Exclude<BarChanges[K], undefined> {
+  const bars = sheet.staves?.[0]?.measures ?? [];
+  for (let at = Math.min(index, bars.length - 1); at > 0; at--) {
+    const change = bars[at][field];
+    if (change !== undefined) return change as Exclude<BarChanges[K], undefined>;
+  }
+  return opening;
+}
+
+/** The key signature (fifths) that holds in bar `index`. */
+export function keyAt(sheet: Pick<Sheet, 'keySignature'> & WithBars, index: number): number {
+  return inForce(sheet, index, 'keyChange', sheet.keySignature);
+}
+
+/** The time signature that holds in bar `index` (null: none). */
+export function timeAt(sheet: Pick<Sheet, 'timeSignature'> & WithBars, index: number): TimeSignature {
+  return inForce(sheet, index, 'timeChange', sheet.timeSignature);
+}
+
+/** The tempo (quarters a minute) that holds in bar `index`. */
+export function tempoAt(sheet: Pick<Sheet, 'tempo'> & WithBars, index: number): number {
+  return inForce(sheet, index, 'tempoChange', sheet.tempo);
+}
 
 export const BEAT_EPS = 1e-6;
 
@@ -199,6 +241,18 @@ export function normalizeAccidentalForKey(
   if (accidental === keyAccidental) return '';
   if (accidental === 'n' && keyAccidental === '') return '';
   return accidental;
+}
+
+/** The accidental to write in key `to` for a note that is written with `accidental` in key `from`: the same sound on the same line. */
+export function accidentalInKey(name: NoteName, accidental: Accidental, from: number, to: number): Accidental {
+  if (from === to) return accidental;
+  return normalizeAccidentalForKey(name, accidental || keySignatureAccidentalFor(name, from) || 'n', to);
+}
+
+/** A note moved from a bar in key `from` to a bar in key `to`: it sounds as before. */
+export function noteInKey<T extends Pick<Note, 'noteName' | 'accidental' | 'isRest'>>(note: T, from: number, to: number): T {
+  if (from === to || note.isRest) return note;
+  return { ...note, accidental: accidentalInKey(note.noteName, note.accidental, from, to) };
 }
 
 export function noteToMidiInKey(
@@ -312,8 +366,8 @@ export function pickupBeats(sheet: Pick<Sheet, 'timeSignature' | 'pickup'>): num
 }
 
 /** How many quarter beats bar `index` can hold: the first bar holds less when the score starts with a pickup. */
-export function measureCapacity(sheet: Pick<Sheet, 'timeSignature' | 'pickup'>, index: number): number {
-  return index === 0 && pickupBeats(sheet) ? pickupBeats(sheet) : getMeasureCapacity(sheet.timeSignature);
+export function measureCapacity(sheet: Pick<Sheet, 'timeSignature' | 'pickup'> & WithBars, index: number): number {
+  return index === 0 && pickupBeats(sheet) ? pickupBeats(sheet) : getMeasureCapacity(timeAt(sheet, index));
 }
 
 /** An empty bar without a time signature is drawn and played as a whole rest. */
@@ -324,7 +378,7 @@ const EMPTY_FREE_BAR_BEATS = 4;
  * signature as long as its longest voice.
  */
 export function measureLength(sheet: Pick<Sheet, 'timeSignature' | 'pickup' | 'staves'>, index: number): number {
-  if (sheet.timeSignature) return measureCapacity(sheet, index);
+  if (timeAt(sheet, index)) return measureCapacity(sheet, index);
   let longest = 0;
   for (const staff of sheet.staves) {
     const beats = { 1: 0, 2: 0 };
@@ -415,6 +469,10 @@ export function timeSignatureFromKey(key: string): TimeSignature {
   if (key === 'none') return null;
   const [beats, unit] = key.split('/').map(Number);
   return [beats, unit];
+}
+
+export function sameTime(a: TimeSignature, b: TimeSignature): boolean {
+  return timeSignatureKey(a) === timeSignatureKey(b);
 }
 
 /** A time signature as people read it. */

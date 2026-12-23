@@ -31,7 +31,7 @@ describe('pickup bar', () => {
     const timeline = buildPlaybackTimeline(upbeatSheet(1));
     expect(timeline.notes.map(n => n.beat)).toEqual([0, 1, 3, 4]);
     expect(timeline.totalBeats).toBe(5);
-    expect(timeline.barOffset).toBe(3);
+    expect(timeline.bars[0].offset).toBe(3);
     // Without a pickup the upbeat is followed by three beats of silence.
     expect(buildPlaybackTimeline(upbeatSheet()).notes.map(n => n.beat)).toEqual([0, 4, 6, 7]);
   });

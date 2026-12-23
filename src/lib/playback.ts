@@ -53,7 +53,7 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
     app.notify(fromMeasure > 0 ? `Nothing to play from bar ${fromMeasure + 1}` : 'Add some notes to play', 'warn');
     return;
   }
-  await run(sheet, timeline, {
+  await run(timeline, {
     gain: (staffId, voice) => partGain(sheet, app.playbackFocus, app.othersLevel, staffId, voice),
     loop: app.loopPlayback,
     tempoFactor: app.tempoFactor,
@@ -76,7 +76,7 @@ export async function playPreview(
   stopPlayback();
   const timeline = buildPlaybackTimeline(sheet);
   if (!timeline.notes.length) return;
-  await run(sheet, timeline, {
+  await run(timeline, {
     gain: () => 1,
     loop: false,
     tempoFactor: app.tempoFactor, // the practice speed slows the preview too
@@ -88,7 +88,7 @@ export async function playPreview(
   });
 }
 
-async function run(sheet: Sheet, timeline: PlaybackTimeline, target: PlayTarget): Promise<void> {
+async function run(timeline: PlaybackTimeline, target: PlayTarget): Promise<void> {
   let stopped = false;
   let mixer: PlaybackMixer | null = null;
   let interval: ReturnType<typeof setInterval> | undefined;
@@ -122,8 +122,7 @@ async function run(sheet: Sheet, timeline: PlaybackTimeline, target: PlayTarget)
   }
   mixer = output;
 
-  const secPerBeat = 60 / (sheet.tempo * target.tempoFactor);
-  const rounds = createRoundScheduler(timeline, sheet.timeSignature, secPerBeat, audioNow() + LEAD_IN_SEC, target.loop);
+  const rounds = createRoundScheduler(timeline, target.tempoFactor, audioNow() + LEAD_IN_SEC, target.loop);
   const parts = new Map(timeline.notes.map(note => [channelOf(note), note]));
   let frameKey = '';
 

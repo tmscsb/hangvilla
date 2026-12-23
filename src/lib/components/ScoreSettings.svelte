@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { PartNameStyle } from '$lib/musicxml';
   import { app } from '$lib/state.svelte';
+  import { changesAt } from '$lib/bar-changes';
   import {
     CHOIR_VOICES, CHOIR_VOICE_LABELS, CLEF_LABELS, KEY_SIGNATURES, TIME_SIGNATURES, staffLabel, timeSignatureFromKey, timeSignatureKey, timeSignatureLabel,
     type ChoirVoice, type Clef, type TimeSignature,
@@ -29,6 +30,8 @@
   import FileSliders from '@lucide/svelte/icons/file-sliders';
 
   const sheet = $derived(app.currentSheet);
+  /** The bars, as people count them, where the key, time or tempo changes. */
+  const changeBars = $derived(sheet.staves[0]?.measures.flatMap((_, index) => (['key', 'time', 'tempo'] as const).some(kind => changesAt(sheet, kind, index)) ? [index + 1] : []) ?? []);
   const canUseTwoStaves = $derived(sheet.staves.map(staff => staffHasVoice2(staff) ? null : staff.choirVoice).join() === 'soprano,alto,tenor,bass');
   const LYRIC_PLACES: Array<[SharedLyrics | null, string]> = [[null, 'Under every part'], ['between', 'Once, between'], ['between-and-below', 'Between and bottom']];
   const CLEFS: Clef[] = ['treble', 'treble8', 'bass'];
@@ -120,6 +123,9 @@
             <input type="number" min="20" max="300" inputmode="numeric" value={sheet.tempo} onchange={(event) => app.setTempo(Number((event.currentTarget as HTMLInputElement).value))} />
           </label>
         </div>
+        {#if changeBars.length}
+          <p class="muted changes-note">These are what the score opens with. It changes at {changeBars.length === 1 ? 'bar' : 'bars'} {changeBars.join(', ')}: select a bar and open Marks.</p>
+        {/if}
         <div class="row-actions">
           <span class="muted">Transpose all, key included</span>
           <button class="btn btn-small" onclick={() => app.transposeScore(-1)} aria-label="Down a semitone">−1</button>
@@ -407,6 +413,10 @@
   .muted {
     color: var(--ink-3);
     font-size: 12px;
+  }
+
+  .changes-note {
+    margin: 10px 0 0;
   }
 
   .small {

@@ -1,4 +1,4 @@
-import { countedBeatLength, getMeasureCapacity, measureLength, noteDurationBeats, type Measure, type Note, type Sheet, type TimeSignature } from '$lib/music';
+import { countedBeatLength, getMeasureCapacity, keyAt, measureLength, noteDurationBeats, tempoAt, timeAt, type Measure, type Note, type Sheet, type TimeSignature } from '$lib/music';
 import { soundOf } from '$lib/expression';
 import { chordGroups, contentMeasureCount, midiOf, tieLandsOn, voiceNotes, type Voice } from '$lib/editor';
 
@@ -20,16 +20,25 @@ export interface TimelineBeat {
   accent: boolean;
 }
 
+/** A bar in the order played. */
+export interface TimelineBar {
+  measureIndex: number;
+  /** Where it starts, in quarter-note beats from the start of playback. */
+  start: number;
+  time: TimeSignature;
+  /** Quarters a minute. */
+  tempo: number;
+  /** Beats of the bar already gone when it starts: a pickup is the end of a full bar. */
+  offset: number;
+}
+
 export interface PlaybackTimeline {
   notes: TimelineNote[];
   /** Highlight changes: at `beat`, these note ids are sounding. */
   frames: Array<{ beat: number; noteIds: string[]; measureIndex: number }>;
   beats: TimelineBeat[];
   totalBeats: number;
-  /** Beats of a bar already gone when playback starts (a pickup starts late in its bar), for accents. */
-  barOffset: number;
-  /** Where each bar played starts: what the accents follow when there is no time signature. */
-  barStarts: number[];
+  bars: TimelineBar[];
 }
 
 /**
@@ -68,7 +77,6 @@ export function buildPlaybackTimeline(
   sheet: Sheet,
   options: { startMeasure?: number; endMeasure?: number; staffIds?: string[] } = {},
 ): PlaybackTimeline {
-  const capacity = getMeasureCapacity(sheet.timeSignature);
   const lastContent = Math.max(0, contentMeasureCount(sheet) - 1);
   const end = Math.min(options.endMeasure ?? lastContent, (sheet.staves[0]?.measures.length ?? 1) - 1);
   const written = (sheet.staves[0]?.measures ?? []).slice(0, end + 1);
@@ -78,12 +86,14 @@ export function buildPlaybackTimeline(
   if (startAt > 0) order = order.slice(startAt);
 
   // Where each bar starts in the order played (a pickup bar is shorter).
-  const starts: number[] = [];
   let totalBeats = 0;
-  for (const measureIndex of order) {
-    starts.push(totalBeats);
-    totalBeats += measureLength(sheet, measureIndex);
-  }
+  const bars = order.map((measureIndex): TimelineBar => {
+    const time = timeAt(sheet, measureIndex);
+    const length = measureLength(sheet, measureIndex);
+    const bar = { measureIndex, start: totalBeats, time, tempo: tempoAt(sheet, measureIndex), offset: time ? getMeasureCapacity(time) - length : 0 };
+    totalBeats += length;
+    return bar;
+  });
 
   const staffFilter = options.staffIds ? new Set(options.staffIds) : null;
   const notes: TimelineNote[] = [];
@@ -96,7 +106,8 @@ export function buildPlaybackTimeline(
       const continuation = new Set([...tieChains.values()].flat().map(entry => entry.id));
       const sounds = soundOf(staff, voice);
       order.forEach((measureIndex, position) => {
-        const measureStart = starts[position];
+        const measureStart = bars[position].start;
+        const key = keyAt(sheet, measureIndex);
         let beat = 0;
         for (const group of chordGroups(voiceNotes(staff.measures[measureIndex], voice))) {
           const root = group[0];
@@ -109,7 +120,7 @@ export function buildPlaybackTimeline(
                 noteId: note.id,
                 staffId: staff.id,
                 voice,
-                midi: midiOf(note, sheet.keySignature),
+                midi: midiOf(note, key),
                 beat: measureStart + beat,
                 beats: length + chain.reduce((sum, entry) => sum + entry.beats, 0),
                 ...sounds.get(root.id),
@@ -132,7 +143,7 @@ export function buildPlaybackTimeline(
     if (staffFilter && !staffFilter.has(staff.id)) continue;
     for (const voice of [1, 2] as const) {
       order.forEach((measureIndex, position) => {
-        let beat = starts[position];
+        let beat = bars[position].start;
         for (const group of chordGroups(voiceNotes(staff.measures[measureIndex], voice))) {
           const end = beat + noteDurationBeats(group[0]);
           onsets.add(round(beat));
@@ -145,36 +156,72 @@ export function buildPlaybackTimeline(
   const frames = [...onsets].sort((a, b) => a - b).map(frameBeat => ({
     beat: frameBeat,
     noteIds: spans.filter(span => span.beat <= frameBeat + 1e-4 && span.end > frameBeat + 1e-4).map(span => span.noteId),
-    measureIndex: order[positionAt(starts, frameBeat)] ?? 0,
+    measureIndex: bars[positionAt(bars, frameBeat)]?.measureIndex ?? 0,
   }));
 
-  const click = countedBeatLength(sheet.timeSignature);
+  // Every bar is counted on its own beats: a pickup's clicks are the last beats of a full bar.
   const beats: TimelineBeat[] = [];
-  // Clicks keep counting the bar's beats: a pickup's clicks are the last beats of a bar.
-  const offset = sheet.timeSignature && order[0] === 0 ? capacity - measureLength(sheet, 0) : 0;
-  if (!sheet.timeSignature) {
-    // Bars of any length: every bar is counted from its own start.
-    starts.forEach((barStart, position) => {
-      const barEnd = starts[position + 1] ?? totalBeats;
-      for (let beat = barStart; beat < barEnd - 1e-6; beat += click) beats.push({ beat, accent: beat === barStart });
-    });
-  } else for (let beat = 0; beat < totalBeats - 1e-6; beat += click) {
-    const inBar = (beat + offset) % capacity;
-    beats.push({ beat, accent: Math.abs(inBar) < 1e-6 || Math.abs(inBar - capacity) < 1e-6 });
-  }
+  bars.forEach(({ start, time, offset }, position) => {
+    const end = bars[position + 1]?.start ?? totalBeats;
+    const click = countedBeatLength(time);
+    for (let count = Math.ceil(offset / click - 1e-6); start + count * click - offset < end - 1e-6; count++) {
+      beats.push({ beat: start + count * click - offset, accent: count === 0 });
+    }
+  });
 
-  return { notes, frames, beats, totalBeats, barOffset: offset, barStarts: starts };
+  return { notes, frames, beats, totalBeats, bars };
 }
 
 /** Index of the bar (in play order) that contains `beat`. */
-function positionAt(starts: number[], beat: number): number {
+function positionAt(bars: TimelineBar[], beat: number): number {
   let position = 0;
-  while (position + 1 < starts.length && starts[position + 1] <= beat + 1e-9) position += 1;
+  while (position + 1 < bars.length && bars[position + 1].start <= beat + 1e-9) position += 1;
   return position;
 }
 
+/** Turns the beats of a timeline into seconds and back, `tempoFactor` times as fast as written. */
+export function timelineClock(timeline: Pick<PlaybackTimeline, 'bars'>, tempoFactor = 1) {
+  // Stretches of one tempo, each with the second it starts at.
+  const stretches: Array<{ beat: number; second: number; secPerBeat: number }> = [];
+  for (const { start, tempo } of timeline.bars) {
+    const secPerBeat = 60 / (tempo * tempoFactor);
+    const last = stretches[stretches.length - 1];
+    if (last?.secPerBeat === secPerBeat) continue;
+    stretches.push({ beat: start, second: last ? last.second + (start - last.beat) * last.secPerBeat : 0, secPerBeat });
+  }
+  const find = (value: number, field: 'beat' | 'second') => {
+    let index = 0;
+    while (index + 1 < stretches.length && stretches[index + 1][field] <= value + 1e-9) index += 1;
+    return stretches[index];
+  };
+  const secondOf = (beat: number) => {
+    const { beat: from, second, secPerBeat } = find(beat, 'beat');
+    return second + (beat - from) * secPerBeat;
+  };
+  return {
+    secondOf,
+    /** How long `beats` from `beat` on last; they may run into another tempo. */
+    lengthOf(beat: number, beats: number): number {
+      const from = find(beat, 'beat');
+      return from === find(beat + beats - 1e-6, 'beat') ? beats * from.secPerBeat : secondOf(beat + beats) - secondOf(beat);
+    },
+    beatOf(second: number): number {
+      const from = find(second, 'second');
+      return from.beat + (second - from.second) / from.secPerBeat;
+    },
+  };
+}
+
 function buildTieChains(sheet: Sheet, measures: Measure[], voice: Voice): Map<string, Array<{ id: string; beats: number }>> {
-  const sequence: Note[][] = measures.flatMap(measure => chordGroups(voiceNotes(measure, voice)));
+  const sequence: Note[][] = [];
+  const keys: number[] = [];
+  measures.forEach((measure, index) => {
+    const key = keyAt(sheet, index);
+    for (const group of chordGroups(voiceNotes(measure, voice))) {
+      sequence.push(group);
+      keys.push(key);
+    }
+  });
   const chains = new Map<string, Array<{ id: string; beats: number }>>();
   for (let index = 0; index < sequence.length; index++) {
     for (const note of sequence[index]) {
@@ -183,7 +230,7 @@ function buildTieChains(sheet: Sheet, measures: Measure[], voice: Voice): Map<st
       let current = note;
       let cursor = index;
       while (current.tie && cursor + 1 < sequence.length) {
-        const target = tieLandsOn(current, sequence[cursor + 1], sheet.keySignature)[0];
+        const target = tieLandsOn(current, sequence[cursor + 1], keys[cursor], keys[cursor + 1])[0];
         if (!target) break;
         chain.push({ id: target.id, beats: noteDurationBeats(target) });
         current = target;
@@ -209,27 +256,28 @@ export function gate(durationSec: number): number {
 }
 
 /** Accent: the first beat of a bar loudest, other beats a little, offbeats least. */
-export function velocity(beat: number, timeSignature: TimeSignature): number {
-  const capacity = getMeasureCapacity(timeSignature);
-  const inMeasure = timeSignature ? ((beat % capacity) + capacity) % capacity : beat;
+function velocity(inMeasure: number): number {
   if (inMeasure < 0.001) return 0.84;
   return Math.abs(inMeasure - Math.round(inMeasure)) < 0.001 ? 0.76 : 0.68;
 }
 
-/** A timeline's notes as sounds in seconds (as live playback plays them), with their part. */
+/** A timeline's notes as sounds in seconds (as live playback plays them), with their part. `tempoFactor`: the practice speed. */
 export function timelineSounds(
   timeline: PlaybackTimeline,
-  timeSignature: TimeSignature,
-  secPerBeat: number,
+  tempoFactor = 1,
 ): Array<{ staffId: string; voice: Voice; midi: number; time: number; duration: number; velocity: number }> {
-  return timeline.notes.map(note => ({
-    staffId: note.staffId,
-    voice: note.voice,
-    midi: note.midi,
-    time: note.beat * secPerBeat,
-    duration: gate(note.beats * secPerBeat) * (note.held ?? 1),
-    velocity: Math.min(1, (note.loudness ?? 1) * velocity(timeSignature ? note.beat + timeline.barOffset : note.beat - (timeline.barStarts[positionAt(timeline.barStarts, note.beat)] ?? 0), timeSignature)),
-  }));
+  const clock = timelineClock(timeline, tempoFactor);
+  return timeline.notes.map(note => {
+    const bar = timeline.bars[positionAt(timeline.bars, note.beat)];
+    return {
+      staffId: note.staffId,
+      voice: note.voice,
+      midi: note.midi,
+      time: clock.secondOf(note.beat),
+      duration: gate(clock.lengthOf(note.beat, note.beats)) * (note.held ?? 1),
+      velocity: Math.min(1, (note.loudness ?? 1) * velocity(note.beat - bar.start + bar.offset)),
+    };
+  });
 }
 
 
@@ -241,10 +289,11 @@ export type TimedSound = ReturnType<typeof timelineSounds>[number];
  * round starts exactly where the last one ends: the next round is booked as soon as its
  * start comes within the look-ahead, not after the previous one has finished.
  */
-export function createRoundScheduler(timeline: PlaybackTimeline, timeSignature: TimeSignature, secPerBeat: number, start: number, loop: boolean) {
-  const sounds = timelineSounds(timeline, timeSignature, secPerBeat);
-  const clicks = timeline.beats.map(beat => ({ time: beat.beat * secPerBeat, accent: beat.accent }));
-  const roundSec = timeline.totalBeats * secPerBeat;
+export function createRoundScheduler(timeline: PlaybackTimeline, tempoFactor: number, start: number, loop: boolean) {
+  const clock = timelineClock(timeline, tempoFactor);
+  const sounds = timelineSounds(timeline, tempoFactor);
+  const clicks = timeline.beats.map(beat => ({ time: clock.secondOf(beat.beat), accent: beat.accent }));
+  const roundSec = clock.secondOf(timeline.totalBeats);
   const roundStarts = [start];
   let nextSound = 0;
   let nextClick = 0;
@@ -274,7 +323,7 @@ export function createRoundScheduler(timeline: PlaybackTimeline, timeSignature: 
     position(now: number): { round: number; beat: number } {
       let round = 0;
       while (round + 1 < roundStarts.length && roundStarts[round + 1] <= now) round += 1;
-      return { round, beat: (now - roundStarts[round]) / secPerBeat };
+      return { round, beat: clock.beatOf(now - roundStarts[round]) };
     },
     /** Whether a playback without repeat has played everything by `now`. */
     finished(now: number): boolean {

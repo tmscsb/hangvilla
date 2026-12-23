@@ -16,7 +16,7 @@
  * first) is private to this module and pinned by its tests.
  */
 import { ABOVE_LINE, buildScoreMusicXml, type MusicXmlOptions, type RenderedGroup } from './musicxml';
-import { midiToNoteInKey, notePitchLabel, noteToMidiInKey, staffStepToNote, type NoteName, type Sheet } from './music';
+import { keyAt, midiToNoteInKey, notePitchLabel, noteToMidiInKey, staffStepToNote, type NoteName, type Sheet } from './music';
 import { pageRules, pageZoom, type PageLayout, type PaperSize } from './page-layout';
 import { drawnClef, type Voice } from './parts';
 
@@ -417,13 +417,13 @@ export function ledgerYs(geo: MeasureGeo, step: number): number[] {
 export function pitchAtStep(sheet: Sheet, geo: MeasureGeo, step: number): { name: NoteName; octave: number; midi: number } {
   const staff = sheet.staves[geo.staffIndex];
   const pitch = staffStepToNote(step, staff ? drawnClef(staff) : 'treble');
-  return { ...pitch, midi: noteToMidiInKey(pitch.name, '', pitch.octave, sheet.keySignature) };
+  return { ...pitch, midi: noteToMidiInKey(pitch.name, '', pitch.octave, keyAt(sheet, geo.measureIndex)) };
 }
 
 export function pitchAt(sheet: Sheet, geo: MeasureGeo, y: number): { midi: number; step: number; label: string } {
   const step = stepAt(geo, y);
   const { midi } = pitchAtStep(sheet, geo, step);
-  const spelled = midiToNoteInKey(midi, sheet.keySignature);
+  const spelled = midiToNoteInKey(midi, keyAt(sheet, geo.measureIndex));
   return { midi, step, label: notePitchLabel({ noteName: spelled.name, accidental: spelled.accidental, octave: spelled.octave }) };
 }
 

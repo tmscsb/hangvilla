@@ -51,7 +51,7 @@ export const SHORTCUT_HELP: Array<{ group: string; items: ShortcutHelp[] }> = [
       { keys: 'Shift + ← →', action: 'Select more notes or measures' },
       { keys: 'Shift + ↑ ↓', action: 'Select the measures of more staves' },
       { keys: 'Ctrl + A', action: 'Select everything' },
-      { keys: 'M', action: 'Dynamics, marks, words, repeats and endings' },
+      { keys: 'M', action: 'Dynamics, marks, words, repeats, endings, changes of key, time and tempo' },
       { keys: 'S', action: 'Slur' },
       { keys: '<  >', action: 'Getting louder / softer' },
       { keys: 'H  ,', action: 'Fermata / breath' },

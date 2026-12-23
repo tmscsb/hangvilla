@@ -6,7 +6,7 @@
  * (valid fields, legacy rows migrated, equal measure counts) or a readable error.
  */
 import { pageTextToSheet, parsePageText } from './score-text';
-import { BEAT_EPS, getMeasureCapacity, noteDurationBeats, pickupBeats, type Measure, type Sheet } from './music';
+import { BEAT_EPS, getMeasureCapacity, measureCapacity, noteDurationBeats, pickupBeats, type Measure, type Sheet } from './music';
 import { choirOnTwoStaves, voiceNotes } from './editor';
 import { parseMusicXml } from './musicxml';
 import { decodeSheet, encodeSheet } from './sheet-url';
@@ -29,7 +29,7 @@ export function withDetectedPickup(sheet: Sheet): Sheet {
   const full = getMeasureCapacity(sheet.timeSignature);
   const filled = (measure: Measure | undefined) => Math.max(0, ...[1, 2].map(voice => voiceNotes(measure, voice as 1 | 2).reduce((sum, note) => sum + (note.chord ? 0 : noteDurationBeats(note)), 0)));
   const first = Math.max(...sheet.staves.map(staff => filled(staff.measures[0])));
-  const secondFull = sheet.staves.some(staff => Math.abs(filled(staff.measures[1]) - full) < BEAT_EPS);
+  const secondFull = sheet.staves.some(staff => Math.abs(filled(staff.measures[1]) - measureCapacity(sheet, 1)) < BEAT_EPS);
   return first > BEAT_EPS && first < full - BEAT_EPS && secondFull ? { ...sheet, pickup: first } : sheet;
 }
 

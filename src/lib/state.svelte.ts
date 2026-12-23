@@ -14,15 +14,16 @@ import { nextSyllableNote, setPartVerse } from '$lib/lyrics';
 import {
   type Sheet, type Measure, type Clef, type ChoirVoice, type SharedLyrics,
   createNewSheet, sheetWithoutVerses, verseCount, createEmptyStaff, genId, choirVoiceClef, CHOIR_VOICES,
-  type Note, type TimeSignature,
+  keyAt, measureCapacity, noteInKey, type Note, type TimeSignature,
 } from '$lib/music';
+import { fitBars, setBarChange, type ChangeKind, type ChangeValues } from '$lib/bar-changes';
 import {
   cloneMeasureContent, deleteMeasures, equalizeMeasureCounts, groupOf, insertMeasure, locateNote, measureCount,
   choirOnTwoStaves, mergeStavesAsVoices, pasteMeasures, replaceStaffVoices, splitStaffVoices, transposeSheetToKey, semitonesBetweenKeys, setBarSigns, toggleEnding,
-  voiceNotes, type StaffVoiceUpdate, changePickup, changeTimeSignature, copySheet, insertStaff, moveStaff, patchStaff, type StaffPatch,
+  voiceNotes, type StaffVoiceUpdate, changePickup, copySheet, insertStaff, moveStaff, patchStaff, type StaffPatch,
 } from '$lib/editor';
 import {
-  DEFAULT_PALETTE, applyEntry, focusNoteId, initialCursor, insertionPoint, normalizeCursor,
+  DEFAULT_PALETTE, applyEntry, focusNoteId, initialCursor, insertionPoint, keyOfNote, normalizeCursor,
   type Cursor, type EntryCommand, type EntryResult, type EntryState, type InsertionPoint, type Palette,
 } from '$lib/entry';
 import { tidyNotes, tidySpans, type SelectedPart } from '$lib/expression';
@@ -41,8 +42,11 @@ const SEGMENT_CLIPBOARD_KIND = 'hangvilla.segment';
 
 const SAVE_DELAY_MS = 400;
 
-/** Copied music: a block of bars (staff by staff), or a run of notes of one part. */
-type Clip = { kind: 'bars'; staves: Measure[][] } | { kind: 'notes'; notes: Note[] };
+/**
+ * Copied music: a block of bars (staff by staff), or a run of notes of one part, with the
+ * key each bar or the notes are written in (absent when an older version copied them).
+ */
+type Clip = { kind: 'bars'; staves: Measure[][]; keys?: number[] } | { kind: 'notes'; notes: Note[]; key?: number };
 
 /** Bars as copied: fresh ids, and no slur or hairpin that began or ended outside them. */
 function copiedBars(measures: Measure[]): Measure[] {
@@ -541,8 +545,32 @@ export class AppState {
 
   // ───────────────────────────── score properties
 
+  /**
+   * Another key, time signature or tempo from the bars in hand on (`only`: just for them);
+   * `undefined` takes it back to what held before. The cursor stays at the first of them.
+   */
+  setBarChange<K extends ChangeKind>(kind: K, value: ChangeValues[K] | undefined, only = false): void {
+    const { from, to } = this.barsInHand;
+    const count = measureCount(this.currentSheet);
+    if (!this.changeBars(kind, from, value, only ? to : undefined) || kind !== 'time') return;
+    // The notes are in other bars now.
+    const moved = locateNote(this.currentSheet, this.cursor.selectedNoteId);
+    const end = this.cursor.barRangeEnd;
+    this.moveCursor({
+      measureIndex: from,
+      ...(moved && moved.measureIndex !== from ? { selectedNoteId: null, rangeEndNoteId: null } : {}),
+      ...(end ? { barRangeEnd: { ...end, measureIndex: Math.max(from, to + (only ? measureCount(this.currentSheet) - count : 0)) } } : {}),
+    });
+  }
+
+  private changeBars<K extends ChangeKind>(kind: K, from: number, value: ChangeValues[K] | undefined, to?: number): boolean {
+    const next = setBarChange(this.currentSheet, kind, from, value, to);
+    if (!next) this.notify('Not possible here: a bar line would cut a triplet in two', 'warn');
+    return !!next && this.edit(() => next);
+  }
+
   setTimeSignature(ts: TimeSignature): void {
-    this.edit(sheet => changeTimeSignature(sheet, ts));
+    this.changeBars('time', 0, ts);
     const location = locateNote(this.currentSheet, this.cursor.selectedNoteId);
     if (location) this.moveCursor({ measureIndex: location.measureIndex });
   }
@@ -553,13 +581,12 @@ export class AppState {
   }
 
   setKeySignature(keySignature: number): void {
-    this.edit(sheet => ({ ...sheet, keySignature: clampKey(keySignature) }));
+    this.changeBars('key', 0, clampKey(keySignature));
   }
 
   setTempo(bpm: number): void {
     if (!Number.isFinite(bpm)) return;
-    const tempo = clampTempo(bpm);
-    this.edit(sheet => ({ ...sheet, tempo }));
+    this.changeBars('tempo', 0, clampTempo(bpm));
   }
 
   setCredit(kind: 'composer' | 'lyricist', name: string): void {
@@ -720,7 +747,9 @@ export class AppState {
     const single = this.cursor.selectedNoteId ? this.selectedParts[0] : null;
     const notes = (run ?? single)?.groups.flat();
     if (notes) {
-      this.clip = { kind: 'notes', notes: tidyNotes(notes) };
+      // In one key, also when they go over a change of key.
+      const key = keyOfNote(this.currentSheet, notes[0].id);
+      this.clip = { kind: 'notes', notes: tidyNotes(notes).map(note => noteInKey(note, keyOfNote(this.currentSheet, note.id), key)), key };
       this.notify(`Copied ${countOf((run ?? single)!.groups.length, 'note')}`);
     } else {
       const staff = this.currentSheet.staves.findIndex(candidate => candidate.id === this.activeStaff?.id);
@@ -728,14 +757,14 @@ export class AppState {
       const index = this.cursor.measureIndex;
       const block = this.selectedBars ?? { from: index, to: index, topStaff: staff, bottomStaff: staff };
       const staves = this.currentSheet.staves.slice(block.topStaff, block.bottomStaff + 1).map(row => copiedBars(row.measures.slice(block.from, block.to + 1)));
-      this.clip = { kind: 'bars', staves };
+      this.clip = { kind: 'bars', staves, keys: staves[0].map((_, at) => keyAt(this.currentSheet, block.from + at)) };
       this.notify(`Copied ${block.from === block.to ? `measure ${block.from + 1}` : `measures ${block.from + 1}–${block.to + 1}`}${staves.length > 1 ? ` of ${staves.length} staves` : ''}`);
     }
     // The next tap chooses where to paste.
     this.selecting = false;
     // `measures` is what versions before blocks could be copied read.
     const clip = this.clip!;
-    return JSON.stringify({ kind: SEGMENT_CLIPBOARD_KIND, version: 3, ...(clip.kind === 'bars' ? { measures: clip.staves[0], staves: clip.staves } : { notes: clip.notes }) });
+    return JSON.stringify({ kind: SEGMENT_CLIPBOARD_KIND, version: 3, ...(clip.kind === 'bars' ? { measures: clip.staves[0], staves: clip.staves, keys: clip.keys } : { notes: clip.notes, key: clip.key }) });
   }
 
   async copyToClipboard(): Promise<boolean> {
@@ -766,18 +795,21 @@ export class AppState {
   /** Take over music copied in another window; false when the text is something else. */
   private readClip(text: string): boolean {
     try {
-      const payload = JSON.parse(text) as { kind?: string; measures?: unknown; staves?: unknown; notes?: unknown };
+      const payload = JSON.parse(text) as { kind?: string; measures?: unknown; staves?: unknown; notes?: unknown; keys?: unknown; key?: unknown };
+      const keyFrom = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? clampKey(value) : undefined);
       if (payload.kind !== SEGMENT_CLIPBOARD_KIND) return false;
       const read = (rows: unknown[]) => normalizeSheet({ staves: rows.map(measures => ({ measures })) }).staves.map(staff => staff.measures);
       if (Array.isArray(payload.notes)) {
         const [[bar]] = read([[{ notes: payload.notes }]]);
         if (!bar.notes.length) return false;
-        this.clip = { kind: 'notes', notes: bar.notes };
+        this.clip = { kind: 'notes', notes: bar.notes, key: keyFrom(payload.key) };
         return true;
       }
       const rows = Array.isArray(payload.staves) ? payload.staves : Array.isArray(payload.measures) ? [payload.measures] : [];
       if (!rows.length || !rows.every(Array.isArray)) return false;
-      this.clip = { kind: 'bars', staves: read(rows) };
+      const staves = read(rows);
+      const keys = (Array.isArray(payload.keys) ? payload.keys : []).map(keyFrom).filter(key => key !== undefined);
+      this.clip = { kind: 'bars', staves, keys: keys.length === staves[0].length ? keys : undefined };
       return true;
     } catch {
       return false;
@@ -797,7 +829,7 @@ export class AppState {
     this.selecting = false;
     if (clip.kind === 'notes') {
       const before = this.currentSheet;
-      const { notice } = this.run({ kind: 'pasteNotes', notes: clip.notes }, { silent: true });
+      const { notice } = this.run({ kind: 'pasteNotes', notes: clip.notes, key: clip.key }, { silent: true });
       const changed = this.currentSheet !== before;
       if (changed && !notice) this.notify(`Pasted ${countOf(clip.notes.filter(note => !note.chord).length, 'note')}`);
       return changed;
@@ -806,7 +838,13 @@ export class AppState {
     const top = block?.topStaff ?? this.currentSheet.staves.findIndex(staff => staff.id === this.activeStaff?.id);
     const index = block?.from ?? this.cursor.measureIndex;
     const targets = this.currentSheet.staves.slice(Math.max(0, top), Math.max(0, top) + clip.staves.length);
-    const changed = this.edit(sheet => targets.reduce((current, staff, row) => pasteMeasures(current, staff.id, index, clip.staves[row]), sheet));
+    // Bars from another time signature are divided into the bars that are here.
+    const fitted = fitBars(this.currentSheet, index, clip.staves, clip.keys, bar => measureCapacity(this.currentSheet, bar));
+    if (!fitted) {
+      this.notify('Does not fit here: a bar line would cut a triplet in two', 'warn');
+      return false;
+    }
+    const changed = this.edit(sheet => targets.reduce((current, staff, row) => pasteMeasures(current, staff.id, index, fitted.rows[row], fitted.keys), sheet));
     if (changed) {
       this.moveCursor({ selectedNoteId: null });
       const left = clip.staves.length - targets.length;

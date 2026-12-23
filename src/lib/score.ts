@@ -15,7 +15,9 @@ import {
   CHOIR_VOICES as CHOIR_VOICE_LIST,
   DYNAMICS,
   MARKS,
+  barChanges,
   type Accidental,
+  type BarChanges,
   type ChoirVoice,
   type Clef,
   type Duration,
@@ -26,6 +28,7 @@ import {
   type NoteName,
   type Sheet,
   type Staff,
+  type TimeSignature,
 } from '$lib/music';
 import { equalizeMeasureCounts } from '$lib/editor';
 
@@ -85,6 +88,25 @@ export function normalizeExpression(value: Record<string, unknown>): Expression 
 export function normalizeEnding(value: unknown): number | undefined {
   const ending = Math.trunc(finiteNumber(value, 0));
   return ending >= 1 && ending <= ENDING_MAX ? ending : undefined;
+}
+
+/** A time signature as kept: null for none, undefined when there is nothing readable. */
+export function normalizeTimeSignature(value: unknown): TimeSignature | undefined {
+  if (value === null) return null;
+  if (!Array.isArray(value)) return undefined;
+  const beats = Math.max(1, Math.min(32, Math.trunc(finiteNumber(value[0], 4))));
+  const unit = Math.trunc(finiteNumber(value[1], 4));
+  return [beats, [1, 2, 4, 8, 16].includes(unit) ? unit : 4];
+}
+
+/** The changes of key, time and tempo of a bar, whatever is readable of them. */
+export function normalizeBarChanges(value: Record<string, unknown>): BarChanges {
+  const time = normalizeTimeSignature(value.timeChange);
+  return {
+    ...(typeof value.keyChange === 'number' && Number.isFinite(value.keyChange) ? { keyChange: clampKey(value.keyChange) } : {}),
+    ...(time !== undefined ? { timeChange: time } : {}),
+    ...(typeof value.tempoChange === 'number' && Number.isFinite(value.tempoChange) ? { tempoChange: clampTempo(value.tempoChange) } : {}),
+  };
 }
 
 const NOTE_NAMES = new Set<NoteName>(['C', 'D', 'E', 'F', 'G', 'A', 'B']);
@@ -151,6 +173,23 @@ function normalizeMeasure(value: unknown): Measure {
     repeatEnd: value.repeatEnd === true || undefined,
     ...(normalizeEnding(value.ending) ? { ending: normalizeEnding(value.ending) } : {}),
     ...(value.doubleBar === true ? { doubleBar: true } : {}),
+    ...normalizeBarChanges(value),
+  };
+}
+
+/** Every staff with the changes of the first one, and none on the first bar: what the score opens with is said there by its own fields. */
+function withSharedChanges(sheet: Sheet): Sheet {
+  const lead = sheet.staves[0]?.measures ?? [];
+  if (!sheet.staves.some(staff => staff.measures.some(measure => Object.keys(barChanges(measure)).length))) return sheet;
+  return {
+    ...sheet,
+    staves: sheet.staves.map(staff => ({
+      ...staff,
+      measures: staff.measures.map((measure, index) => {
+        const { keyChange: _key, timeChange: _time, tempoChange: _tempo, ...rest } = measure;
+        return { ...rest, ...(index > 0 ? barChanges(lead[index]) : {}) };
+      }),
+    })),
   };
 }
 
@@ -225,28 +264,26 @@ function migrateLegacyRows(rawStaves: unknown[], staves: Staff[]): Staff[] {
 export function normalizeSheet(value: unknown, fallbackTitle = 'Untitled'): Sheet {
   if (!isRecord(value)) return createNewSheet(fallbackTitle);
 
-  const free = value.timeSignature === null; // chosen: no time signature. Missing or broken: 4/4.
-  const rawSignature = Array.isArray(value.timeSignature) ? value.timeSignature : [];
-  const numerator = Math.max(1, Math.min(32, Math.trunc(finiteNumber(rawSignature[0], 4))));
-  const denominatorValue = Math.trunc(finiteNumber(rawSignature[1], 4));
-  const denominator = [1, 2, 4, 8, 16].includes(denominatorValue) ? denominatorValue : 4;
+  // null is chosen: no time signature. Missing or broken: 4/4.
+  const time = normalizeTimeSignature(value.timeSignature);
+  const timeSignature: TimeSignature = time === undefined ? [4, 4] : time;
   const rawStaves = Array.isArray(value.staves) ? value.staves : [];
   const staves = rawStaves.length
     ? migrateLegacyRows(rawStaves, rawStaves.map(normalizeStaff))
     : createNewSheet(fallbackTitle).staves;
 
   const pickup = finiteNumber(value.pickup, 0);
-  return equalizeMeasureCounts({
-    ...(!free && pickup > 0 && pickup < (numerator / denominator) * 4 ? { pickup } : {}),
+  return withSharedChanges(equalizeMeasureCounts({
+    ...(timeSignature && pickup > 0 && pickup < (timeSignature[0] / timeSignature[1]) * 4 ? { pickup } : {}),
     ...(value.sharedLyrics === 'between' || value.sharedLyrics === 'between-and-below' ? { sharedLyrics: value.sharedLyrics } : {}),
     ...(isRecord(value.page) ? { page: normalizePageLayout(value.page) } : {}),
     id: normalizedId(value.id),
     title: typeof value.title === 'string' && value.title.trim() ? value.title.trim() : fallbackTitle,
     ...(cleanText(value.composer) ? { composer: cleanText(value.composer) } : {}),
     ...(cleanText(value.lyricist) ? { lyricist: cleanText(value.lyricist) } : {}),
-    timeSignature: free ? null : [numerator, denominator],
+    timeSignature,
     keySignature: clampKey(finiteNumber(value.keySignature, 0)),
     tempo: clampTempo(finiteNumber(value.tempo, DEFAULT_TEMPO)),
     staves,
-  });
+  }));
 }

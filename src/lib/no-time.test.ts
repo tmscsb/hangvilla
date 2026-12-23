@@ -87,11 +87,11 @@ describe('a score without a time signature', () => {
   });
 
   test('playback: bars follow each other, each accented and counted from its start', () => {
-    const sheet = free();
+    const sheet = { ...free(), tempo: 60 };
     const timeline = buildPlaybackTimeline(sheet);
     expect(timeline.totalBeats).toBe(11.5);
     expect(timeline.beats.filter(beat => beat.accent).map(beat => beat.beat)).toEqual([0, 6, 7.5]);
-    const loud = timelineSounds(timeline, null, 1).filter(sound => sound.velocity === 0.84).map(sound => sound.time);
+    const loud = timelineSounds(timeline).filter(sound => sound.velocity === 0.84).map(sound => sound.time);
     expect([...new Set(loud)]).toEqual([0, 6, 7.5]);
   });
 

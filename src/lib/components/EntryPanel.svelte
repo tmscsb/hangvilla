@@ -2,7 +2,7 @@
   import { readChoice, writePref } from '$lib/prefs';
   import { app } from '$lib/state.svelte';
   import { locateNote, midiOf } from '$lib/editor';
-  import { referenceMidi } from '$lib/entry';
+  import { entryKey, keyOfNote, referenceMidi } from '$lib/entry';
   import { keyHint } from '$lib/key-hint';
   import { nearestPitchForLetter } from '$lib/music';
   import { drawnClef } from '$lib/parts';
@@ -41,7 +41,7 @@
   const marked = $derived.by(() => {
     const location = locateNote(app.currentSheet, app.focusNoteId);
     if (!location || location.note.isRest) return [] as number[];
-    return [midiOf(location.note, app.currentSheet.keySignature)];
+    return [midiOf(location.note, keyOfNote(app.currentSheet, location.note.id))];
   });
 
   /** Clef of the staff being written in, when key hints are on. */
@@ -51,7 +51,7 @@
   const letterHints = $derived.by(() => {
     if (!hintClef) return null;
     const state = app.entryState;
-    const key = state.sheet.keySignature;
+    const key = entryKey(state);
     const reference = referenceMidi(state);
     return Object.fromEntries(LETTERS.map(name => [name, keyHint(nearestPitchForLetter(name, reference, key).midi, hintClef, key)]));
   });
@@ -91,7 +91,7 @@
       </div>
     </div>
   {:else if effectiveMode === 'piano'}
-    <PianoKeyboard onKeyPress={pianoKey} {marked} compact={phone} {hintClef} keySignature={app.currentSheet.keySignature} />
+    <PianoKeyboard onKeyPress={pianoKey} {marked} compact={phone} {hintClef} keySignature={entryKey(app.entryState)} />
   {/if}
 
   <div class="switcher" role="group" aria-label="Input method">

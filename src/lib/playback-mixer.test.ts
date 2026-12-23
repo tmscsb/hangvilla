@@ -45,7 +45,7 @@ describe('playback mixer', () => {
     test(`${name}: stopping in the middle silences held notes, booked notes and clicks`, () => {
       const sheet = decodeSheet(code)!;
       const { context, mixer, master, heardAfter } = fakeAudio();
-      const rounds = createRoundScheduler(buildPlaybackTimeline(sheet), sheet.timeSignature, 60 / sheet.tempo, 0, true);
+      const rounds = createRoundScheduler(buildPlaybackTimeline(sheet), 1, 0, true);
       const due = rounds.book(6.5);
       for (const sound of due.sounds) mixer.note(sound.staffId, sound.midi, sound.at, sound.duration, sound.velocity);
       for (const click of due.clicks) mixer.click('metronome', click.at, click.accent);

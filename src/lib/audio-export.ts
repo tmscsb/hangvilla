@@ -7,7 +7,7 @@
  */
 import type { Sheet } from './music';
 import { focusTargets, othersGain, partIsFocused, type OthersLevel, type PlaybackFocus } from './parts';
-import { buildPlaybackTimeline, timelineSounds } from './playback-timeline';
+import { buildPlaybackTimeline, timelineClock, timelineSounds } from './playback-timeline';
 import type { SoundEvent } from './audio';
 
 export const AUDIO_SAMPLE_RATE = 44100;
@@ -38,15 +38,14 @@ export function audioMixes(sheet: Pick<Sheet, 'staves'>): AudioMix[] {
 /** The score's notes as sounds, split into one group (stem) per voice. */
 export function voiceStems(sheet: Sheet, tempoFactor = 1): { stems: Map<string, SoundEvent[]>; seconds: number } {
   const timeline = buildPlaybackTimeline(sheet);
-  const secPerBeat = 60 / (sheet.tempo * tempoFactor);
   const mixes = audioMixes(sheet).filter(mix => mix.key !== 'all');
   const stems = new Map<string, SoundEvent[]>();
-  for (const sound of timelineSounds(timeline, sheet.timeSignature, secPerBeat)) {
+  for (const sound of timelineSounds(timeline, tempoFactor)) {
     const key = mixes.find(mix => partIsFocused(sheet, mix.focus, sound.staffId, sound.voice))?.key ?? 'other';
     const { staffId: _staffId, voice: _voice, ...event } = sound;
     stems.set(key, [...(stems.get(key) ?? []), event]);
   }
-  return { stems, seconds: timeline.totalBeats * secPerBeat + TAIL_SEC };
+  return { stems, seconds: timelineClock(timeline, tempoFactor).secondOf(timeline.totalBeats) + TAIL_SEC };
 }
 
 /** How loud each stem is in a mix, as in playback's practice mode. */

@@ -1,5 +1,5 @@
 import { cleanText, clampKey, clampTempo, normalizeEnding } from './score';
-import { barSigns, createEmptyMeasure, createEmptyStaff, createNewSheet, durationToBeats, genId, measureLength, pickupBeats, keySignatureAccidentalFor, normalizeAccidentalForKey, normalizeChordFlags, noteDurationBeats, CHOIR_VOICES, DYNAMICS, MARKS, type Accidental, type ChoirVoice, type Clef, type Duration, type Dynamic, type Expression, type Mark, type Measure, type Note, type NoteName, type Sheet, type Staff, type TimeSignature, withVerseLyric } from './music';
+import { barSigns, createEmptyMeasure, createEmptyStaff, createNewSheet, durationToBeats, genId, measureLength, pickupBeats, keyAt, keySignatureAccidentalFor, normalizeAccidentalForKey, normalizeChordFlags, noteDurationBeats, sameTime, tempoAt, timeAt, CHOIR_VOICES, DYNAMICS, MARKS, type Accidental, type BarChanges, type ChoirVoice, type Clef, type Duration, type Dynamic, type Expression, type Mark, type Measure, type Note, type NoteName, type Sheet, type Staff, type TimeSignature, withVerseLyric } from './music';
 import { patchNotes, voiceNotes, type Voice } from './editor';
 import { spansOf, tidySpans } from './expression';
 import { melismas, partNotes } from './lyrics';
@@ -31,6 +31,7 @@ export type PartNameStyle = 'full' | 'letters' | 'none';
 export interface MusicXmlOptions {
   title?: string;
   composer?: string;
+  /** Print the tempo the score opens with (default: yes). Changes of tempo inside it are always printed. */
   includeTempoMarking?: boolean;
   /** Render at least this many measures (empty bars are filled with rests). */
   measureCount?: number;
@@ -134,16 +135,18 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
           '      </attributes>',
         );
         if (staffIndex === 0 && options.includeTempoMarking !== false) {
-          xml.push(
-            '      <direction placement="above">',
-            '        <direction-type><metronome><beat-unit>quarter</beat-unit>' +
-              `<per-minute>${sheet.tempo}</per-minute></metronome></direction-type>`,
-            `        <sound tempo="${sheet.tempo}"/>`,
-            '      </direction>',
-          );
+          xml.push(...tempoXml(sheet.tempo));
         }
-      } else if (!sheet.timeSignature && timeXml(sheet, measureIndex) !== timeXml(sheet, measureIndex - 1)) {
-        xml.push(`      <attributes>${timeXml(sheet, measureIndex)}</attributes>`);
+      } else {
+        const key = keyAt(sheet, measureIndex);
+        const time = timeXml(sheet, measureIndex);
+        const changed = [
+          key !== keyAt(sheet, measureIndex - 1) ? `<key><fifths>${key}</fifths></key>` : '',
+          time !== timeXml(sheet, measureIndex - 1) ? time : '',
+        ].join('');
+        if (changed) xml.push(`      <attributes>${changed}</attributes>`);
+        const tempo = tempoAt(sheet, measureIndex);
+        if (staffIndex === 0 && tempo !== tempoAt(sheet, measureIndex - 1)) xml.push(...tempoXml(tempo));
       }
       if (signs.repeatStart || endingStarts) {
         xml.push(`      <barline location="left">${signs.repeatStart ? '<bar-style>heavy-light</bar-style>' : ''}`
@@ -174,13 +177,23 @@ export function buildScoreMusicXml(sheet: Sheet, options: MusicXmlOptions = {}):
   return { xml: xml.join('\n'), groups, measureCount: measureTotal };
 }
 
+function tempoXml(tempo: number): string[] {
+  return [
+    '      <direction placement="above">',
+    `        <direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${tempo}</per-minute></metronome></direction-type>`,
+    `        <sound tempo="${tempo}"/>`,
+    '      </direction>',
+  ];
+}
+
 /**
  * The <time> of a bar. Without a time signature every bar says how long it is, but the sign
  * is not printed: programs that count bars (the engraver too) get the right length.
  */
 function timeXml(sheet: Sheet, measureIndex: number): string {
   const time = ([beats, unit]: [number, number]) => `<beats>${beats}</beats><beat-type>${unit}</beat-type></time>`;
-  if (sheet.timeSignature) return `<time>${time(sheet.timeSignature)}`;
+  const shown = timeAt(sheet, measureIndex);
+  if (shown) return `<time>${time(shown)}`;
   const quarters = measureLength(sheet, measureIndex);
   const unit = [4, 8, 16, 32].find(candidate => Math.abs(quarters * candidate / 4 - Math.round(quarters * candidate / 4)) < 1e-6) ?? 32;
   return `<time print-object="no">${time([Math.ceil(quarters * unit / 4 - 1e-6), unit])}`;
@@ -340,23 +353,20 @@ export function parseMusicXml(xmlText: string): Sheet {
   if (composer) imported.composer = composer;
   if (lyricist) imported.lyricist = lyricist;
 
-  let globalTempo = imported.tempo;
-  let globalKey = imported.keySignature;
-  let globalTime: TimeSignature = imported.timeSignature;
-  // Times that are all hidden, or "senza misura": the page shows none, and bars are as long as their notes.
-  let hiddenTimes = 0;
-  let shownTimes = 0;
+  const partNodes = Array.from(score.querySelectorAll(':scope > part'));
+  const { opening, changes } = readBarChanges(partNodes);
+  Object.assign(imported, opening);
   const partNames = new Map<string, string>();
   for (const part of Array.from(score.querySelectorAll('part-list > score-part'))) {
     partNames.set(part.getAttribute('id') ?? '', textContent(part.querySelector('part-name')));
   }
 
-  for (const partNode of Array.from(score.querySelectorAll(':scope > part'))) {
+  for (const partNode of partNodes) {
     const measuresByStaff: Measure[][] = [];
     const clefs = new Map<number, Clef>();
     let divisions = DIVISIONS;
     let staffCount = 1;
-    let key = globalKey;
+    let key = imported.keySignature;
     // Words, dynamics and hairpins stand before the note they belong to; a hairpin's end after it.
     const waiting = new Map<number, Expression>();
     const lastRoot = new Map<number, Note>();
@@ -364,22 +374,12 @@ export function parseMusicXml(xmlText: string): Sheet {
 
     const measureNodes = Array.from(partNode.querySelectorAll(':scope > measure'));
     measureNodes.forEach((measureNode, measureIndex) => {
+      key = changes[measureIndex]?.keyChange ?? key;
       for (const attributes of Array.from(measureNode.querySelectorAll(':scope > attributes'))) {
         const divisionsText = textContent(attributes.querySelector('divisions'));
         const stavesText = textContent(attributes.querySelector('staves'));
-        const fifthsText = textContent(attributes.querySelector('key > fifths'));
-        const beatsText = textContent(attributes.querySelector('time > beats'));
-        const beatTypeText = textContent(attributes.querySelector('time > beat-type'));
-        for (const time of Array.from(attributes.querySelectorAll('time'))) {
-          if (time.getAttribute('print-object') === 'no' || time.querySelector('senza-misura')) hiddenTimes++;
-          else shownTimes++;
-        }
         if (divisionsText) divisions = Math.max(1, parseInt(divisionsText, 10) || divisions);
         if (stavesText) staffCount = Math.max(1, Math.min(4, parseInt(stavesText, 10) || staffCount));
-        if (fifthsText) key = globalKey = clampKey(parseInt(fifthsText, 10) || 0);
-        if (beatsText && beatTypeText) {
-          globalTime = [clamp(parseInt(beatsText, 10) || 4, 1, 32), [1, 2, 4, 8, 16].includes(parseInt(beatTypeText, 10)) ? parseInt(beatTypeText, 10) : 4];
-        }
         for (const clefNode of Array.from(attributes.querySelectorAll('clef'))) {
           const staffNumber = Math.max(1, parseInt(clefNode.getAttribute('number') || '1', 10) || 1);
           if (!clefs.has(staffNumber)) {
@@ -441,13 +441,10 @@ export function parseMusicXml(xmlText: string): Sheet {
         if (repeatEnd) measure.repeatEnd = true;
         if (ending) measure.ending = ending;
         if (doubleBar) measure.doubleBar = true;
+        Object.assign(measure, changes[measureIndex]);
         measuresByStaff[staffIndex].push(measure);
       }
       if (endings.some(node => node.getAttribute('type') !== 'start')) ending = undefined;
-      if (measureIndex === 0) {
-        const tempo = findMeasureTempo(measureNode);
-        if (tempo) globalTempo = tempo;
-      }
     });
 
     const partName = partNames.get(partNode.getAttribute('id') ?? '') ?? '';
@@ -461,10 +458,73 @@ export function parseMusicXml(xmlText: string): Sheet {
   }
 
   if (imported.staves.length === 0) imported.staves = [createEmptyStaff('treble')];
-  imported.keySignature = globalKey;
-  imported.timeSignature = hiddenTimes && !shownTimes ? null : globalTime;
-  imported.tempo = globalTempo;
   return tidySpans(withoutHeldSlurs(imported));
+}
+
+/**
+ * The key, time signature and tempo a file opens with, and where they change: per kind as
+ * the first part that has them says. A key or time after the first note of a bar holds
+ * from the next bar; a tempo there (a slowing down for playback) is left out. A time that
+ * is hidden or "senza misura" means none: those bars are as long as their notes.
+ */
+function readBarChanges(parts: Element[]): { opening: Partial<Pick<Sheet, 'keySignature' | 'timeSignature' | 'tempo'>>; changes: BarChanges[] } {
+  const keys = new Map<number, number>();
+  const times = new Map<number, TimeSignature>();
+  const tempos = new Map<number, number>();
+  let firstBarIsPickup = false;
+  for (const part of parts) {
+    const found = { keys: new Map<number, number>(), times: new Map<number, TimeSignature>(), tempos: new Map<number, number>() };
+    Array.from(part.querySelectorAll(':scope > measure')).forEach((bar, index) => {
+      if (index === 0) firstBarIsPickup ||= bar.getAttribute('implicit') === 'yes' || bar.getAttribute('number') === '0';
+      let begun = false;
+      for (const child of Array.from(bar.children)) {
+        if (child.tagName === 'note') begun = true;
+        const tempo = child.tagName === 'direction' || child.tagName === 'sound' ? readTempo(child) : null;
+        if (tempo && (!begun || index === 0) && !found.tempos.has(index)) found.tempos.set(index, tempo);
+        if (child.tagName !== 'attributes') continue;
+        const at = begun ? index + 1 : index;
+        const fifths = textContent(child.querySelector('key > fifths'));
+        if (fifths) found.keys.set(at, clampKey(parseInt(fifths, 10) || 0));
+        const time = readTime(child.querySelector('time'));
+        if (time !== undefined) found.times.set(at, time);
+      }
+    });
+    if (!keys.size) found.keys.forEach((value, at) => keys.set(at, value));
+    if (!times.size) found.times.forEach((value, at) => times.set(at, value));
+    if (!tempos.size) found.tempos.forEach((value, at) => tempos.set(at, value));
+  }
+  // Some programs hide the time of a pickup bar and print it in the bar after.
+  if (firstBarIsPickup && times.get(0) === null && times.get(1)) times.set(0, times.get(1)!);
+
+  const changes: BarChanges[] = [];
+  const collect = <T>(values: Map<number, T>, start: T, same: (a: T, b: T) => boolean, change: (value: T) => BarChanges): T => {
+    const opening = values.has(0) ? values.get(0)! : start;
+    let current = opening;
+    for (const [at, value] of [...values].sort(([a], [b]) => a - b)) {
+      if (at > 0 && !same(value, current)) changes[at] = { ...changes[at], ...change(value) };
+      current = value;
+    }
+    return opening;
+  };
+  const { keySignature, timeSignature, tempo } = createNewSheet('');
+  return {
+    opening: {
+      keySignature: collect(keys, keySignature, (a, b) => a === b, keyChange => ({ keyChange })),
+      timeSignature: collect(times, timeSignature, sameTime, timeChange => ({ timeChange })),
+      tempo: collect(tempos, tempo, (a, b) => a === b, tempoChange => ({ tempoChange })),
+    },
+    changes,
+  };
+}
+
+/** What a <time> says: null for none to be seen, undefined when it says nothing. */
+function readTime(node: Element | null): TimeSignature | undefined {
+  if (!node) return undefined;
+  if (node.getAttribute('print-object') === 'no' || node.querySelector('senza-misura')) return null;
+  const beats = parseInt(textContent(node.querySelector('beats')), 10);
+  const unit = parseInt(textContent(node.querySelector('beat-type')), 10);
+  if (!beats && !unit) return undefined;
+  return [clamp(beats || 4, 1, 32), [1, 2, 4, 8, 16].includes(unit) ? unit : 4];
 }
 
 /** Slurs over a held syllable are drawn from the words (notation.ts): they are not kept a second time. */
@@ -577,10 +637,12 @@ function alterToAccidental(alter: number, step: NoteName, keySignature: number):
   return keySignatureAccidentalFor(step, keySignature) ? 'n' : '';
 }
 
-function findMeasureTempo(measureNode: Element): number | null {
-  const soundTempo = parseFloat(measureNode.querySelector(':scope > direction > sound, :scope > sound')?.getAttribute('tempo') || '');
+/** The tempo that a <direction> or a <sound> gives. */
+function readTempo(node: Element): number | null {
+  const sound = node.tagName === 'sound' ? node : node.querySelector(':scope > sound');
+  const soundTempo = parseFloat(sound?.getAttribute('tempo') || '');
   if (Number.isFinite(soundTempo) && soundTempo > 0) return clampTempo(Math.round(soundTempo));
-  const metronomeTempo = parseFloat(textContent(measureNode.querySelector(':scope > direction per-minute')));
+  const metronomeTempo = parseFloat(textContent(node.querySelector('per-minute')));
   if (Number.isFinite(metronomeTempo) && metronomeTempo > 0) return clampTempo(Math.round(metronomeTempo));
   return null;
 }

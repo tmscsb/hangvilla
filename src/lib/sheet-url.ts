@@ -1,6 +1,6 @@
-import type { Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice, Accidental, NoteName, TimeSignature } from './music';
-import { expressionOf, genId, midiToNoteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures, pickupBeats, withVerseLyric } from './music';
-import { cleanText, normalizeEnding, normalizeExpression, isRecord } from './score';
+import type { BarChanges, Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice, Accidental, NoteName, TimeSignature } from './music';
+import { barChanges, expressionOf, genId, keyAt, midiToNoteInKey, noteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures, pickupBeats, withVerseLyric } from './music';
+import { cleanText, normalizeBarChanges, normalizeEnding, normalizeExpression, isRecord } from './score';
 import { isDefaultPageLayout, normalizePageLayout, type PageLayout, type PageMeasure } from './page-layout';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
@@ -171,7 +171,8 @@ class ByteReader {
 
 // After the staves, any version: the page layout when it is not the usual one (older apps ignore it):
 //   paper (0 A4, 1 Letter, 2 none chosen: only there because of what follows), then margin, size, text, line gap, staff gap, title gap (missing in older links)
-// After that, when a score has any: marks, dynamics, endings, composer… as JSON (LinkExtras; older apps ignore it)
+// After that, when a score has any: marks, dynamics, endings, composer, changes of key or time… as JSON (LinkExtras; older apps ignore it)
+// Notes are always written in the key the score opens with, so an older app still shows the right ones after a change of key
 // v12 layout (v11, for a score without a time signature: written as 0/0)
 // v11 layout (v10 + per staff, after the name: the upper part's own clef (0 none, else code + 1) and the lower part's name)
 // v10 layout (v9 + shared lyrics byte after the pickup: 0 each part, 1 between, 2 between and below)
@@ -198,7 +199,9 @@ export function encodeSheet(sheet: Sheet): string {
     w.byte(staff.voice1Clef ? CLEF_CODES.indexOf(staff.voice1Clef) + 1 : 0);
     w.text(staff.voice2Name ?? '');
     w.varint(staff.measures.length);
-    for (const measure of staff.measures) {
+    for (const [index, bar] of staff.measures.entries()) {
+      const key = keyAt(sheet, index);
+      const measure = key === sheet.keySignature ? bar : { ...bar, notes: bar.notes.map(note => noteInKey(note, key, sheet.keySignature)) };
       w.byte(encodeMeasureFlags(measure));
       w.varint(measure.notes.length);
       w.raw(packNotes(measure.notes, sheet.keySignature));
@@ -239,6 +242,8 @@ interface LinkExtras {
   notes?: Array<[number, number, number, unknown]>;
   /** Bar index, ending (0: none), double bar line (1 or 0). */
   bars?: Array<[number, number, number]>;
+  /** Bar index, and the key, time signature or tempo from there on. */
+  changes?: Array<[number, BarChanges]>;
 }
 
 function linkExtras(sheet: Sheet): LinkExtras | null {
@@ -249,11 +254,14 @@ function linkExtras(sheet: Sheet): LinkExtras | null {
   })));
   const bars = (sheet.staves[0]?.measures ?? []).flatMap((measure, index): Array<[number, number, number]> =>
     measure.ending || measure.doubleBar ? [[index, measure.ending ?? 0, measure.doubleBar ? 1 : 0]] : []);
+  const changes = (sheet.staves[0]?.measures ?? []).flatMap((measure, index): Array<[number, BarChanges]> =>
+    index > 0 && Object.keys(barChanges(measure)).length ? [[index, barChanges(measure)]] : []);
   const extras: LinkExtras = {
     ...(sheet.composer ? { composer: sheet.composer } : {}),
     ...(sheet.lyricist ? { lyricist: sheet.lyricist } : {}),
     ...(notes.length ? { notes } : {}),
     ...(bars.length ? { bars } : {}),
+    ...(changes.length ? { changes } : {}),
   };
   return Object.keys(extras).length ? extras : null;
 }
@@ -282,6 +290,13 @@ function withLinkExtras(sheet: Sheet, text: string): Sheet {
       if (measure && entry[2] === 1) measure.doubleBar = true;
     }
   }
+  for (const entry of Array.isArray(extras.changes) ? extras.changes : []) {
+    if (!Array.isArray(entry) || !isRecord(entry[1]) || !(entry[0] > 0)) continue;
+    for (const staff of sheet.staves) if (staff.measures[entry[0]]) Object.assign(staff.measures[entry[0]], normalizeBarChanges(entry[1]));
+  }
+  sheet.staves.forEach(staff => staff.measures.forEach((measure, index) => {
+    measure.notes = measure.notes.map(note => noteInKey(note, sheet.keySignature, keyAt(sheet, index)));
+  }));
   return sheet;
 }
 

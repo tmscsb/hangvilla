@@ -35,8 +35,17 @@ words to sing. Kept on the root of a chord group.
 **Bar signs** (`barSigns`): repeat signs, *ending* (1st, 2nd …: played on that pass only) and
 double bar. The same in every staff.
 
-**Transpose**: the whole score moves together with its key signature. Changing only the key
-signature leaves the notes as written, and the new signs apply to them.
+**Bar change** (`BarChanges`, `bar-changes.ts`): another key signature, time signature or tempo
+from a bar on, until the next change of the same kind. Stored on that bar, the same in every
+staff; never on bar 1, where the score's own fields say what it *opens* with. What holds in
+bar N: `keyAt`, `timeAt`, `tempoAt`. (The picture tracer and page text know only the opening ones.)
+- A change that says what already holds is kept but not printed.
+- A new time signature *divides the bars again*, all parts together: a note over a new bar line
+  becomes two tied ones. Repeats, endings and other changes stay at their music.
+- Notes that move to a bar in another key (pushed on, pasted) keep their sound.
+
+**Transpose**: the whole score moves together with its key signature, and every later key with
+it. Changing only the key signature leaves the notes as written, and the new signs apply to them.
 
 **Engraving** (`engraving.ts`): drawing a score with OSMD, in one of three profiles (page, screen, preview), and reading the drawing back as a **layout** (measure and note boxes) for hit-testing.
 
@@ -62,7 +71,7 @@ written as printed, the key signature applies. See docs/reading-a-page.md.
 **Pickup bar**: a shorter first bar (upbeat), `Sheet.pickup` in quarter beats. Drawn
 as bar 0, played straight into bar 1.
 
-**No time** (`Sheet.timeSignature` is `null`): a score printed without a time signature.
+**No time** (`Sheet.timeSignature` is `null`, or a bar change to it): a score or a stretch of it printed without a time signature.
 Each bar is as long as its longest voice (`measureLength`) and holds any number of notes;
 the bar line command (`|`) ends it. There is no pickup: any bar may be short.
 

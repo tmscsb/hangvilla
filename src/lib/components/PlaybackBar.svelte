@@ -3,7 +3,7 @@
   import type { OthersLevel } from '$lib/parts';
   import { startPlayback, stopPlayback } from '$lib/playback';
   import { focusTargets, partKey, scoreParts } from '$lib/parts';
-  import { verseCount } from '$lib/music';
+  import { tempoAt, verseCount } from '$lib/music';
   import Eye from '@lucide/svelte/icons/eye';
   import EyeOff from '@lucide/svelte/icons/eye-off';
   import Play from '@lucide/svelte/icons/play';
@@ -61,7 +61,7 @@
   }
 
   const tempoPercent = $derived(Math.round(app.tempoFactor * 100));
-  const bpm = $derived(Math.round(app.currentSheet.tempo * app.tempoFactor));
+  const bpm = $derived(Math.round(tempoAt(app.currentSheet, app.playingMeasureIndex ?? app.cursorMeasureIndex) * app.tempoFactor));
 </script>
 
 <div class="bar" class:compact role="toolbar" aria-label="Playback and practice">

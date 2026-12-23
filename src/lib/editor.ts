@@ -9,20 +9,27 @@
  */
 import {
   BEAT_EPS,
+  barChanges,
   barSigns,
   createEmptyMeasure,
   expressionOf,
   genId,
   getMeasureCapacity,
+  keyAt,
   measureCapacity,
   midiToNoteInKey,
   noteDurationBeats,
+  noteInKey,
   noteToMidiInKey,
   keySignatureAccidentalFor,
   normalizeAccidentalForKey,
   normalizeChordFlags,
   packIntoMeasures,
+  sameTime,
+  tempoAt,
+  timeAt,
   type Accidental,
+  type BarChanges,
   type BarSigns,
   type Measure,
   type Note,
@@ -91,13 +98,9 @@ export function withVoiceNotes(measure: Measure, voice: Voice, notes: Note[]): M
   return { ...measure, notes: normalizeChordFlags([...v1, ...v2]) };
 }
 
-export function sheetCapacity(sheet: Pick<Sheet, 'timeSignature'>): number {
-  return getMeasureCapacity(sheet.timeSignature);
-}
-
-/** Bar length by bar index (the first bar may be a shorter pickup). */
-function capacityOf(sheet: Pick<Sheet, 'timeSignature' | 'pickup'>): (index: number) => number {
-  return index => measureCapacity(sheet, index);
+/** Length and key by bar index: what `pushReflow` needs to move notes between bars. */
+function barsOf(sheet: Sheet): [capacityAt: (index: number) => number, keyOf: (index: number) => number] {
+  return [index => measureCapacity(sheet, index), index => keyAt(sheet, index)];
 }
 
 export function measureCount(sheet: Sheet): number {
@@ -147,13 +150,40 @@ export function deleteMeasure(sheet: Sheet, index: number): Sheet {
       staves: sheet.staves.map(staff => ({ ...staff, measures: [{ ...(staff.measures[0] ?? createEmptyMeasure()), notes: [] }] })),
     };
   }
+  // What changed in the bar holds for those after it, so it passes to the next one.
+  const joined = passChangesOn(sheet, index);
   return equalizeMeasureCounts({
-    ...sheet,
-    staves: sheet.staves.map(staff => ({
+    ...joined,
+    staves: joined.staves.map(staff => ({
       ...staff,
       measures: staff.measures.filter((_, measureIndex) => measureIndex !== index),
     })),
   });
+}
+
+/** Give the changes of bar `index` to the bar after it (unless that has its own), as `index` is about to go. */
+function passChangesOn(sheet: Sheet, index: number): Sheet {
+  const bars = sheet.staves[0]?.measures ?? [];
+  if (index < 0 || index + 1 >= bars.length) return sheet;
+  const next = barChanges(bars[index + 1]);
+  if (index === 0) {
+    // The bar after it becomes the first one: its changes are what the score opens with.
+    if (!Object.keys(next).length) return sheet;
+    return {
+      ...withBarChanges(sheet, 1, {}),
+      ...(next.keyChange !== undefined ? { keySignature: next.keyChange } : {}),
+      ...(next.timeChange !== undefined ? { timeSignature: next.timeChange } : {}),
+      ...(next.tempoChange !== undefined ? { tempo: next.tempoChange } : {}),
+    };
+  }
+  const gone = barChanges(bars[index]);
+  if (!Object.keys(gone).length) return sheet;
+  const changes = { ...gone, ...next };
+  // Back to what held before the bar: no change any more.
+  if (changes.keyChange === keyAt(sheet, index - 1)) delete changes.keyChange;
+  if (changes.timeChange !== undefined && sameTime(changes.timeChange, timeAt(sheet, index - 1))) delete changes.timeChange;
+  if (changes.tempoChange === tempoAt(sheet, index - 1)) delete changes.tempoChange;
+  return withBarChanges(sheet, index + 1, changes);
 }
 
 export function clearMeasure(sheet: Sheet, staffId: string, index: number): Sheet {
@@ -191,12 +221,16 @@ function mapStaff(sheet: Sheet, staffId: string, fn: (staff: Staff) => Staff): S
  * Push overflowing notes of one voice forward, starting at `startIndex`.
  * Notes are never pulled backwards; the cascade stops at the first measure that
  * has room. Returns null if a single chord group is longer than a measure.
+ * `capacity` is the bar length, or a function of the bar index when bars differ; `keyOf`
+ * is the key by bar index, so that a note pushed into another key keeps its sound.
  */
-/**
- * Move notes that no longer fit their bar into the next ones. `capacity` is the bar
- * length, or a function of the bar index when the first bar is a shorter pickup.
- */
-export function pushReflow(measures: Measure[], startIndex: number, voice: Voice, capacity: number | ((index: number) => number)): Measure[] | null {
+export function pushReflow(
+  measures: Measure[],
+  startIndex: number,
+  voice: Voice,
+  capacity: number | ((index: number) => number),
+  keyOf: (index: number) => number = () => 0,
+): Measure[] | null {
   const capacityAt = typeof capacity === 'number' ? () => capacity : capacity;
   const next = [...measures];
   let carry: Note[][] = [];
@@ -220,7 +254,7 @@ export function pushReflow(measures: Measure[], startIndex: number, voice: Voice
     }
     const changed = carry.length > 0 || overflow.length > 0;
     if (changed) next[index] = withVoiceNotes(next[index], voice, keep.flat());
-    carry = overflow;
+    carry = overflow.map(group => group.map(note => noteInKey(note, keyOf(index), keyOf(index + 1))));
     if (!carry.length && index >= startIndex) break;
   }
   return next;
@@ -251,6 +285,13 @@ export interface InsertResult {
   noteIds: string[];
 }
 
+/** The bar where a group of `beats` appended to bar `measureIndex` goes: that bar, or the next one when it has no room. */
+export function landingMeasure(sheet: Sheet, staff: Staff, voice: Voice, measureIndex: number, beats: number): number {
+  if (measureIndex >= staff.measures.length) return measureIndex;
+  const free = measureCapacity(sheet, measureIndex) - voiceBeats(staff.measures[measureIndex], voice);
+  return free + BEAT_EPS < beats ? measureIndex + 1 : measureIndex;
+}
+
 /**
  * Insert a chord group for a staff voice.
  * - `beforeNoteId`: insert in front of that note's chord group.
@@ -261,10 +302,7 @@ export function insertGroup(
   sheet: Sheet,
   options: { staffId: string; voice: Voice; measureIndex: number; beforeNoteId?: string | null; template: GroupTemplate },
 ): InsertResult | null {
-  const capacity = sheetCapacity(sheet);
   const group = buildGroup(options.template, options.voice);
-  if (groupBeats(group) > capacity + BEAT_EPS) return null;
-
   let base = equalizeMeasureCounts(sheet);
   const staff = base.staves.find(candidate => candidate.id === options.staffId);
   if (!staff) return null;
@@ -280,16 +318,10 @@ export function insertGroup(
     const groupIndex = groups.findIndex(candidate => candidate.some(note => note.id === beforeLocation.note.id));
     insertAt = groups.slice(0, Math.max(0, groupIndex)).reduce((sum, candidate) => sum + candidate.length, 0);
   } else {
-    if (targetIndex >= staff.measures.length) {
-      base = equalizeMeasureCounts(base, targetIndex + 1);
-    } else {
-      const free = measureCapacity(base, targetIndex) - voiceBeats(staff.measures[targetIndex], options.voice);
-      if (free + BEAT_EPS < groupBeats(group)) {
-        targetIndex += 1;
-        base = equalizeMeasureCounts(base, targetIndex + 1);
-        insertAt = 0;
-      }
-    }
+    const landing = landingMeasure(base, staff, options.voice, targetIndex, groupBeats(group));
+    if (landing > targetIndex) insertAt = 0;
+    targetIndex = landing;
+    base = equalizeMeasureCounts(base, targetIndex + 1);
   }
   insertAt ??= voiceNotes(base.staves.find(candidate => candidate.id === staff.id)!.measures[targetIndex], options.voice).length;
 
@@ -298,7 +330,7 @@ export function insertGroup(
   const notes = voiceNotes(measures[targetIndex], options.voice);
   notes.splice(insertAt, 0, ...group);
   measures[targetIndex] = withVoiceNotes(measures[targetIndex], options.voice, notes);
-  const reflowed = pushReflow(measures, targetIndex, options.voice, capacityOf(base));
+  const reflowed = pushReflow(measures, targetIndex, options.voice, ...barsOf(base));
   if (!reflowed) return null;
 
   const nextSheet = equalizeMeasureCounts(mapStaff(base, staff.id, value => ({ ...value, measures: reflowed })));
@@ -357,7 +389,6 @@ export type RhythmPatch = Partial<Pick<Note, 'duration' | 'dotted' | 'triplet'>>
 export function setGroupRhythm(sheet: Sheet, noteId: string, patch: RhythmPatch): Sheet | null {
   const location = locateNote(sheet, noteId);
   if (!location) return null;
-  const capacity = sheetCapacity(sheet);
   const ids = new Set(groupOf(location.measure, noteId).map(note => note.id));
   const measures = location.staff.measures.map((measure, index) => {
     if (index !== location.measureIndex) return measure;
@@ -369,7 +400,7 @@ export function setGroupRhythm(sheet: Sheet, noteId: string, patch: RhythmPatch)
     });
     return withVoiceNotes(measure, location.voice, notes);
   });
-  const reflowed = pushReflow(measures, location.measureIndex, location.voice, capacityOf(sheet));
+  const reflowed = pushReflow(measures, location.measureIndex, location.voice, ...barsOf(sheet));
   if (!reflowed) return null;
   return equalizeMeasureCounts(mapStaff(sheet, location.staff.id, staff => ({ ...staff, measures: reflowed })));
 }
@@ -443,8 +474,9 @@ export function addChordTone(sheet: Sheet, noteId: string, pitch: Pitch): { shee
   const group = groupOf(location.measure, noteId);
   const root = group[0];
   if (!root || root.isRest) return null;
-  const midi = noteToMidiInKey(pitch.name, pitch.accidental, pitch.octave, sheet.keySignature);
-  if (group.some(note => noteToMidiInKey(note.noteName, note.accidental, note.octave, sheet.keySignature) === midi)) {
+  const key = keyAt(sheet, location.measureIndex);
+  const midi = noteToMidiInKey(pitch.name, pitch.accidental, pitch.octave, key);
+  if (group.some(note => midiOf(note, key) === midi)) {
     return null;
   }
   const chordNote: Note = {
@@ -495,39 +527,51 @@ export function semitonesBetweenKeys(from: number, to: number): number {
 }
 
 /**
- * Move the whole score by `semitones` into `key`, its signature included. Every note keeps
- * its place in the scale, so it is spelled as it was (a raised fourth stays a raised fourth).
+ * Move the whole score by `semitones` into `key`, its signature included, and every later
+ * key with it. Every note keeps its place in the scale, so it is spelled as it was (a
+ * raised fourth stays a raised fourth).
  */
 export function transposeSheetToKey(sheet: Sheet, semitones: number, key = keyAfterTransposing(sheet.keySignature, semitones)): Sheet {
-  const from = sheet.keySignature;
-  if (!semitones && key === from) return sheet;
-  // Letters the keynote moves by: a fifth is four letters up.
-  const within = ((((key - from) * 4) % 7) + 7) % 7;
-  const letters = within + 7 * Math.round((semitones - within * 12 / 7) / 12);
+  if (!semitones && key === sheet.keySignature) return sheet;
+  // Later keys move by the same step in the circle of fifths; one past seven signs is written the other way (D♯ as E♭).
+  const moved = (from: number) => {
+    const to = from + key - sheet.keySignature;
+    return to > 7 ? to - 12 : to < -7 ? to + 12 : to;
+  };
   return {
     ...sheet,
     keySignature: key,
     staves: sheet.staves.map(staff => ({
       ...staff,
-      measures: staff.measures.map(measure => ({
-        ...measure,
-        notes: measure.notes.map(note => {
-          if (note.isRest) return note;
-          const midi = Math.max(12, Math.min(115, midiOf(note, from) + semitones));
-          const step = note.octave * 7 + LETTERS.indexOf(note.noteName) + letters;
-          const noteName = LETTERS[((step % 7) + 7) % 7];
-          const octave = Math.floor(step / 7);
-          const alter = midi - noteToMidiInKey(noteName, 'n', octave, key);
-          if (Math.abs(alter) > 1) { // a double sharp or flat: write it another way
-            const other = midiToNoteInKey(midi, key);
-            return { ...note, noteName: other.name, accidental: other.accidental, octave: other.octave };
-          }
-          const accidental: Accidental = alter === 1 ? '#' : alter === -1 ? 'b' : keySignatureAccidentalFor(noteName, key) ? 'n' : '';
-          return { ...note, noteName, accidental: normalizeAccidentalForKey(noteName, accidental, key), octave };
-        }),
-      })),
+      measures: staff.measures.map((measure, index) => {
+        const from = keyAt(sheet, index);
+        return {
+          ...measure,
+          ...(measure.keyChange !== undefined ? { keyChange: moved(measure.keyChange) } : {}),
+          notes: measure.notes.map(note => transposeNote(note, semitones, from, moved(from))),
+        };
+      }),
     })),
   };
+}
+
+/** A note moved by `semitones` from key `from` to key `to`, on the same step of the scale. */
+function transposeNote(note: Note, semitones: number, from: number, to: number): Note {
+  if (note.isRest) return note;
+  // Letters the keynote moves by: a fifth is four letters up.
+  const within = ((((to - from) * 4) % 7) + 7) % 7;
+  const letters = within + 7 * Math.round((semitones - within * 12 / 7) / 12);
+  const midi = Math.max(12, Math.min(115, midiOf(note, from) + semitones));
+  const step = note.octave * 7 + LETTERS.indexOf(note.noteName) + letters;
+  const noteName = LETTERS[((step % 7) + 7) % 7];
+  const octave = Math.floor(step / 7);
+  const alter = midi - noteToMidiInKey(noteName, 'n', octave, to);
+  if (Math.abs(alter) > 1) { // a double sharp or flat: write it another way
+    const other = midiToNoteInKey(midi, to);
+    return { ...note, noteName: other.name, accidental: other.accidental, octave: other.octave };
+  }
+  const accidental: Accidental = alter === 1 ? '#' : alter === -1 ? 'b' : keySignatureAccidentalFor(noteName, to) ? 'n' : '';
+  return { ...note, noteName, accidental: normalizeAccidentalForKey(noteName, accidental, to), octave };
 }
 
 const LETTERS: NoteName[] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
@@ -552,11 +596,11 @@ export function transposeSheet(sheet: Sheet, semitones: number): Sheet {
     ...sheet,
     staves: sheet.staves.map(staff => ({
       ...staff,
-      measures: staff.measures.map(measure => ({
+      measures: staff.measures.map((measure, index) => ({
         ...measure,
         notes: measure.notes.map(note => {
           if (note.isRest) return note;
-          const pitch = transposePitch({ name: note.noteName, accidental: note.accidental, octave: note.octave }, semitones, sheet.keySignature);
+          const pitch = transposePitch({ name: note.noteName, accidental: note.accidental, octave: note.octave }, semitones, keyAt(sheet, index));
           return { ...note, noteName: pitch.name, accidental: pitch.accidental, octave: pitch.octave };
         }),
       })),
@@ -604,14 +648,14 @@ export function tieTargets(sheet: Sheet, noteId: string): Note[] {
   const index = timeline.findIndex(entry => entry.group.some(note => note.id === noteId));
   const next = timeline[index + 1];
   if (!next) return [];
-  return tieLandsOn(location.note, next.group, sheet.keySignature);
+  return tieLandsOn(location.note, next.group, keyAt(sheet, location.measureIndex), keyAt(sheet, next.measureIndex));
 }
 
-/** The tie rule: a tied note continues into the same pitch in the next chord group of its voice. */
-export function tieLandsOn(note: Note, nextGroup: Note[], keySignature: number): Note[] {
+/** The tie rule: a tied note continues into the same pitch in the next chord group of its voice (which may be in another key). */
+export function tieLandsOn(note: Note, nextGroup: Note[], key: number, nextKey = key): Note[] {
   if (note.isRest || !note.tie) return [];
-  const midi = midiOf(note, keySignature);
-  return nextGroup.filter(candidate => !candidate.isRest && midiOf(candidate, keySignature) === midi);
+  const midi = midiOf(note, key);
+  return nextGroup.filter(candidate => !candidate.isRest && midiOf(candidate, nextKey) === midi);
 }
 
 /** Apply a lyric of `verse` (1-based) to a chord group root (empty string clears it). */
@@ -640,8 +684,12 @@ export function cloneMeasureContent(measure: Measure): Measure {
   return { ...measure, id: genId(), notes: measure.notes.map(note => ({ ...note, id: genId() })) };
 }
 
-/** Paste measure contents (one per measure) into a staff starting at measureIndex, overwriting its notes. Repeats and endings belong to the whole score and stay. */
-export function pasteMeasures(sheet: Sheet, staffId: string, measureIndex: number, content: Measure[]): Sheet {
+/**
+ * Paste measure contents (one per measure) into a staff starting at measureIndex, overwriting
+ * its notes. Repeats, endings and changes of key or time belong to the whole score and stay.
+ * `keys`: the key each copied bar was written in, so that it sounds the same in another one.
+ */
+export function pasteMeasures(sheet: Sheet, staffId: string, measureIndex: number, content: Measure[], keys?: number[]): Sheet {
   if (!content.length) return sheet;
   const padded = equalizeMeasureCounts(sheet, measureIndex + content.length);
   return mapStaff(padded, staffId, staff => ({
@@ -649,7 +697,9 @@ export function pasteMeasures(sheet: Sheet, staffId: string, measureIndex: numbe
     measures: staff.measures.map((measure, index) => {
       const source = content[index - measureIndex];
       if (!source) return measure;
-      return { ...measure, notes: normalizeChordFlags(source.notes.map(note => ({ ...note, id: genId() }))) };
+      const key = keyAt(padded, index);
+      const from = keys?.[index - measureIndex] ?? key;
+      return { ...measure, notes: normalizeChordFlags(source.notes.map(note => ({ ...noteInKey(note, from, key), id: genId() }))) };
     }),
   }));
 }
@@ -708,6 +758,7 @@ export function splitStaffVoices(sheet: Sheet, staffId: string): { sheet: Sheet;
       id: genId(),
       notes: normalizeChordFlags(voiceNotes(measure, 2).map(note => ({ ...note, voice: undefined }))),
       ...barSigns(measure),
+      ...barChanges(measure),
     })),
   };
   const staves = [...sheet.staves];
@@ -873,12 +924,11 @@ export function changeTimeSignature(sheet: Sheet, timeSignature: TimeSignature):
  */
 export function changePickup(sheet: Sheet, beats: number): Sheet {
   const next: Sheet = beats > 0 ? { ...sheet, pickup: beats } : withoutPickup(sheet);
-  const capacityAt = (index: number) => measureCapacity(next, index);
   return equalizeMeasureCounts({
     ...next,
     staves: next.staves.map(staff => {
       let measures = staff.measures;
-      for (const voice of [1, 2] as const) measures = pushReflow(measures, 0, voice, capacityAt) ?? measures;
+      for (const voice of [1, 2] as const) measures = pushReflow(measures, 0, voice, ...barsOf(next)) ?? measures;
       return { ...staff, measures };
     }),
   });
@@ -887,9 +937,9 @@ export function changePickup(sheet: Sheet, beats: number): Sheet {
 /** Insert a staff after `afterIndex` (−1 or out of range: at the end). */
 export function insertStaff(sheet: Sheet, staff: Staff, afterIndex: number): Sheet {
   const staves = [...sheet.staves];
-  // Repeats and endings are the same in every staff.
+  // Repeats, endings and changes of key or time are the same in every staff.
   const signs = staves[0]?.measures ?? [];
-  staff = { ...staff, measures: Array.from({ length: Math.max(signs.length, staff.measures.length) }, (_, index) => ({ ...(staff.measures[index] ?? createEmptyMeasure()), ...barSigns(signs[index]) })) };
+  staff = { ...staff, measures: Array.from({ length: Math.max(signs.length, staff.measures.length) }, (_, index) => ({ ...(staff.measures[index] ?? createEmptyMeasure()), ...barSigns(signs[index]), ...barChanges(signs[index]) })) };
   staves.splice(afterIndex >= 0 && afterIndex < staves.length ? afterIndex + 1 : staves.length, 0, staff);
   return { ...sheet, staves };
 }
@@ -973,6 +1023,21 @@ export function setBarSigns(sheet: Sheet, index: number, patch: { [K in keyof Ba
         if (at !== index) return measure;
         const { repeatStart: _start, repeatEnd: _end, ending: _ending, doubleBar: _double, ...rest } = measure;
         return { ...rest, ...barSigns({ ...measure, ...patch } as Measure) };
+      }),
+    })),
+  };
+}
+
+/** Bar `index` with exactly these changes, in every staff. What to change them to is decided in bar-changes.ts. */
+export function withBarChanges(sheet: Sheet, index: number, changes: BarChanges): Sheet {
+  return {
+    ...sheet,
+    staves: sheet.staves.map(staff => ({
+      ...staff,
+      measures: staff.measures.map((measure, at) => {
+        if (at !== index) return measure;
+        const { keyChange: _key, timeChange: _time, tempoChange: _tempo, ...rest } = measure;
+        return { ...rest, ...barChanges(changes as Measure) };
       }),
     })),
   };

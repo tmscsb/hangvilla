@@ -12,10 +12,16 @@
  * to make and where the cursor goes next.
  */
 import {
+  accidentalInKey,
   expressionOf,
+  keyAt,
   midiToNoteInKey,
+  getMeasureCapacity,
   nearestPitchForLetter,
   clefDefaultMidi,
+  noteDurationBeats,
+  noteInKey,
+  timeAt,
   type Accidental,
   type ChoirVoice,
   type Duration,
@@ -34,6 +40,7 @@ import {
   groupBeats,
   groupOf,
   insertGroup,
+  landingMeasure,
   lastGroupBefore,
   locateNote,
   measureCount,
@@ -148,8 +155,8 @@ export type EntryCommand =
   | { kind: 'text'; text: string }
   /** The same sound with another letter (F♯ ↔ G♭). */
   | { kind: 'respell' }
-  /** Insert copied notes (chord groups in order) at the insertion point. */
-  | { kind: 'pasteNotes'; notes: Note[] };
+  /** Insert copied notes (chord groups in order) at the insertion point. `key`: the one they are written in (absent: as it is there). */
+  | { kind: 'pasteNotes'; notes: Note[]; key?: number };
 
 /** Middle of each choir range: where letter entry starts in an empty part. */
 const ROLE_CENTER_MIDI: Record<ChoirVoice, number> = {
@@ -251,13 +258,32 @@ export function insertionPoint(state: Pick<EntryState, 'sheet' | 'cursor'>): Ins
 export function referenceMidi(state: Pick<EntryState, 'sheet' | 'cursor'>): number {
   const { sheet, cursor } = state;
   const focus = locateNote(sheet, focusNoteId(state));
-  if (focus && !focus.note.isRest) return midiOf(focus.note, sheet.keySignature);
+  if (focus && !focus.note.isRest) return midiOf(focus.note, keyAt(sheet, focus.measureIndex));
   const staff = sheet.staves.find(candidate => candidate.id === cursor.staffId);
   if (!staff) return 60;
   const previous = lastGroupBefore(staff, cursor.voice, cursor.measureIndex)?.find(note => !note.isRest);
-  if (previous) return midiOf(previous, sheet.keySignature);
+  if (previous) return midiOf(previous, keyOfNote(sheet, previous.id));
   const role = partRole(staff, cursor.voice);
   return role ? ROLE_CENTER_MIDI[role] : clefDefaultMidi(homeClef(staff, cursor.voice));
+}
+
+/** The key that holds where a note is. */
+export function keyOfNote(sheet: Sheet, noteId: string | null | undefined): number {
+  return keyAt(sheet, locateNote(sheet, noteId)?.measureIndex ?? 0);
+}
+
+/**
+ * The key the next pitch is written in: that of the note it changes or stacks on, otherwise
+ * that of the bar a note of `beats` (the palette's length) will go into.
+ */
+export function entryKey(state: EntryState, options: { chord?: boolean; beats?: number } = {}): number {
+  const { sheet, cursor, palette } = state;
+  const onto = options.chord || palette.chordMode ? focusNoteId(state) : cursor.selectedNoteId;
+  if (onto && locateNote(sheet, onto)) return keyOfNote(sheet, onto);
+  const point = insertionPoint(state);
+  if (!point) return keyAt(sheet, cursor.measureIndex);
+  if (point.beforeNoteId) return keyAt(sheet, point.measureIndex);
+  return keyAt(sheet, landingMeasure(sheet, sheet.staves[point.staffIndex], point.voice, point.measureIndex, options.beats ?? noteDurationBeats(palette)));
 }
 
 export function pitchForMidi(midi: number, keySignature: number): Pitch {
@@ -282,7 +308,7 @@ export function applyEntry(state: EntryState, command: EntryCommand): EntryResul
     else if (command.kind === 'select' && !next.cursor.selectedNoteId) audition = [];
     else {
       const focus = locateNote(next.sheet, focusNoteId(next));
-      if (focus && !focus.note.isRest) audition = [midiOf(focus.note, next.sheet.keySignature)];
+      if (focus && !focus.note.isRest) audition = [midiOf(focus.note, keyAt(next.sheet, focus.measureIndex))];
     }
   }
   return { state: next, audition, notice: draft.notice };
@@ -411,18 +437,22 @@ class Draft {
   }
 
   /** Change every sung note of a selection of several; false when there is just one note, or none. */
-  patchRange(patch: (pitch: Pitch) => Pitch): boolean {
+  patchRange(patch: (pitch: Pitch, key: number) => Pitch): boolean {
     if (!selectedRun(this) && !selectedBars(this)) return false;
     const ids = selectedParts(this).flatMap(part => part.groups.flat()).filter(note => !note.isRest).map(note => note.id);
+    const keys = new Map(this.sheet.staves.flatMap(staff => staff.measures.flatMap((measure, index) => {
+      const key = keyAt(this.sheet, index);
+      return measure.notes.map(note => [note.id, key] as const);
+    })));
     this.edit(sheet => patchNotes(sheet, ids, note => {
-      const next = patch({ name: note.noteName, accidental: note.accidental, octave: note.octave });
+      const next = patch({ name: note.noteName, accidental: note.accidental, octave: note.octave }, keys.get(note.id) ?? 0);
       return { ...note, noteName: next.name, accidental: next.accidental, octave: next.octave };
     }));
     return true;
   }
 
   /** Copied notes, after the selection or at the caret; what follows moves on. */
-  pasteNotes(notes: Note[]): void {
+  pasteNotes(notes: Note[], key?: number): void {
     const run = selectedRun(this)?.groups;
     const after = run ? run[run.length - 1][0].id : this.cursor.selectedNoteId;
     if (after) {
@@ -430,7 +460,9 @@ class Draft {
       Object.assign(this.cursor, { selectedNoteId: null, lastInputNoteId: groupRootId(this.sheet, after), measureIndex: location.measureIndex, voice: location.voice, staffId: location.staff.id, ...NO_RANGE });
     }
     const before = { sheet: this.sheet, cursor: { ...this.cursor } };
-    for (const group of chordGroups(notes)) {
+    for (const copied of chordGroups(notes)) {
+      const beats = groupBeats(copied);
+      const group = key === undefined ? copied : copied.map(note => noteInKey(note, key, entryKey({ ...this.result(), palette: { ...this.palette, chordMode: false } }, { beats })));
       const root = group[0];
       const id = this.insertTemplate({
         duration: root.duration,
@@ -504,7 +536,8 @@ class Draft {
       return inserted.sheet;
     });
     if (!ok || !result) {
-      this.warn('That note is longer than a measure');
+      const bar = getMeasureCapacity(timeAt(this.sheet, point.measureIndex));
+      this.warn(groupBeats([template as unknown as Note]) > bar ? 'That note is longer than a measure' : 'No room: a note after it is longer than the measure it would move to');
       return null;
     }
     const { measureIndex, noteIds } = result as { measureIndex: number; noteIds: string[] };
@@ -601,9 +634,11 @@ class Draft {
       selectedNoteId: null,
       lastInputNoteId: location.note.id,
     });
+    const key = keyAt(this.sheet, location.measureIndex);
+    const landing = entryKey(this);
     this.insert({
       isRest: false,
-      pitches: group.map(note => ({ name: note.noteName, accidental: note.accidental, octave: note.octave })),
+      pitches: group.map(note => ({ name: note.noteName, accidental: accidentalInKey(note.noteName, note.accidental, key, landing), octave: note.octave })),
     });
   }
 
@@ -614,10 +649,11 @@ class Draft {
    */
   endBar(): void {
     const { staff, sheet } = this;
-    if (!staff || sheet.timeSignature) return;
+    if (!staff) return;
     const focus = locateNote(sheet, this.focusNoteId());
     const voice = focus?.voice ?? this.cursor.voice;
     const measureIndex = focus?.measureIndex ?? this.cursor.measureIndex;
+    if (timeAt(sheet, measureIndex)) return;
     if (focus) {
       const groups = chordGroups(voiceNotes(focus.measure, voice));
       const at = groups.findIndex(group => group.some(note => note.id === focus.note.id));
@@ -726,15 +762,14 @@ class Draft {
 }
 
 function run(d: Draft, command: EntryCommand): void {
-  const key = d.sheet.keySignature;
   switch (command.kind) {
     case 'letter': {
-      const pitch = nearestPitchForLetter(command.name, referenceMidi(d), key);
+      const pitch = nearestPitchForLetter(command.name, referenceMidi(d), entryKey(d, { chord: command.chord }));
       d.enterPitch({ name: pitch.name, accidental: pitch.accidental, octave: pitch.octave }, !!command.chord);
       return;
     }
     case 'midi':
-      d.enterPitch(pitchForMidi(command.midi, key), !!command.chord);
+      d.enterPitch(pitchForMidi(command.midi, entryKey(d, { chord: command.chord })), !!command.chord);
       return;
     case 'pitch':
       d.enterPitch(command.pitch, !!command.chord);
@@ -753,7 +788,7 @@ function run(d: Draft, command: EntryCommand): void {
       });
       // Tapping another measure starts a new run there.
       if (locateNote(d.sheet, d.cursor.lastInputNoteId)?.measureIndex !== command.measureIndex) d.cursor.lastInputNoteId = null;
-      d.insert(command.midi === null ? { isRest: true, pitches: [] } : { isRest: false, pitches: [pitchForMidi(command.midi, key)] });
+      d.insert(command.midi === null ? { isRest: true, pitches: [] } : { isRest: false, pitches: [pitchForMidi(command.midi, entryKey({ ...d.result(), palette: { ...d.palette, chordMode: false } }))] });
       return;
     case 'insertBefore': {
       const selected = d.cursor.selectedNoteId;
@@ -800,11 +835,11 @@ function run(d: Draft, command: EntryCommand): void {
       return;
     }
     case 'transpose': {
-      if (d.patchRange(pitch => transposePitch(pitch, command.semitones, key))) return;
+      if (d.patchRange((pitch, key) => transposePitch(pitch, command.semitones, key))) return;
       const target = d.focusNoteId();
       const location = locateNote(d.sheet, target);
       if (!target || !location || location.note.isRest) return;
-      const pitch = transposePitch({ name: location.note.noteName, accidental: location.note.accidental, octave: location.note.octave }, command.semitones, key);
+      const pitch = transposePitch({ name: location.note.noteName, accidental: location.note.accidental, octave: location.note.octave }, command.semitones, keyAt(d.sheet, location.measureIndex));
       d.edit(sheet => setPitch(sheet, target, pitch));
       return;
     }
@@ -873,17 +908,17 @@ function run(d: Draft, command: EntryCommand): void {
       d.edit(sheet => setText(sheet, selectedParts(d), command.text));
       return;
     case 'respell': {
-      if (d.patchRange(pitch => respellPitch(pitch, key))) return;
+      if (d.patchRange((pitch, key) => respellPitch(pitch, key))) return;
       const location = locateNote(d.sheet, d.focusNoteId());
       if (!location || location.note.isRest) return;
       const { noteName: name, accidental, octave } = location.note;
-      const pitch = respellPitch({ name, accidental, octave }, key);
+      const pitch = respellPitch({ name, accidental, octave }, keyAt(d.sheet, location.measureIndex));
       if (pitch.name === name) d.warn('This note has no other spelling');
       d.edit(sheet => setPitch(sheet, location.note.id, pitch));
       return;
     }
     case 'pasteNotes':
-      d.pasteNotes(command.notes);
+      d.pasteNotes(command.notes, command.key);
       return;
     case 'staffFocus': {
       const staves = d.sheet.staves;

@@ -1,11 +1,13 @@
 <script lang="ts">
   /**
-   * Dynamics, marks, slurs, words and bar signs for what is selected. Takes the place of the
+   * Dynamics, marks, slurs, words, bar signs and changes of key, time and tempo for what is selected. Takes the place of the
    * note keys in the dock, so on a phone the score stays in view above it.
    */
   import { app } from '$lib/state.svelte';
   import { hasMark, hasSpan, selectedDynamic, selectedText } from '$lib/expression';
-  import type { Dynamic, Mark } from '$lib/music';
+  import { changesAt } from '$lib/bar-changes';
+  import { KEY_SIGNATURES, TIME_SIGNATURES, keyAt, sameTime, tempoAt, timeAt, timeSignatureFromKey, timeSignatureKey, timeSignatureLabel, type Dynamic, type Mark } from '$lib/music';
+  import { clampTempo } from '$lib/score';
   import NoteIcon from './NoteIcon.svelte';
   import X from '@lucide/svelte/icons/x';
 
@@ -34,6 +36,37 @@
   const barList = $derived(app.currentSheet.staves[0]?.measures.slice(bars.from, bars.to + 1) ?? []);
   const barLabel = $derived(bars.from === bars.to ? `Bar ${bars.from + 1}` : `Bars ${bars.from + 1}–${bars.to + 1}`);
   const endingOn = (ending: number) => barList.length > 0 && barList.every(bar => bar.ending === ending);
+
+  // Key, time signature and tempo from the first bar in hand on. In bar 1 they are the score's own.
+  const first = $derived(bars.from);
+  const sheet = $derived(app.currentSheet);
+  const changed = $derived({ key: changesAt(sheet, 'key', first), time: changesAt(sheet, 'time', first), tempo: changesAt(sheet, 'tempo', first) });
+  const keyHere = $derived(keyAt(sheet, first));
+  const timeHere = $derived(timeAt(sheet, first));
+  const tempoHere = $derived(tempoAt(sheet, first));
+  const times = $derived(TIME_SIGNATURES.some(time => sameTime(time, timeHere)) ? TIME_SIGNATURES : [timeHere, ...TIME_SIGNATURES]);
+  const keyName = (key: number) => KEY_SIGNATURES.find(entry => entry.value === key)?.label.split(' — ')[0] ?? 'C';
+  /** Only the bars in hand, or all that follow: as chosen for these bars; several bars selected are meant alone. */
+  let scope = $state<{ bars: string; only: boolean } | null>(null);
+  const only = $derived(scope?.bars === barLabel ? scope.only : bars.to > bars.from);
+  /** What a choice stands on when nothing changes here. */
+  const BEFORE = 'before';
+  const chosen = (kind: 'key' | 'time', value: string) => (first === 0 || changed[kind] ? value : BEFORE);
+
+  function setKey(value: string): void {
+    app.setBarChange('key', value === BEFORE ? undefined : Number(value), only);
+  }
+
+  function setTime(value: string): void {
+    app.setBarChange('time', value === BEFORE ? undefined : timeSignatureFromKey(value), only);
+  }
+
+  function setTempo(field: HTMLInputElement): void {
+    const bpm = Number(field.value.trim());
+    if (field.value.trim() && Number.isFinite(bpm)) app.setBarChange('tempo', clampTempo(bpm), only);
+    else if (first > 0 && !field.value.trim()) app.setBarChange('tempo', undefined, only);
+    field.value = String(tempoAt(app.currentSheet, first));
+  }
 
   function write(text: string): void {
     app.run({ kind: 'text', text });
@@ -70,6 +103,41 @@
     <button class="mark-key ending" class:on={endingOn(1)} aria-pressed={endingOn(1)} onclick={() => app.toggleEnding(1)} title="First ending: played the first time only" aria-label="First ending"><span>1.</span></button>
     <button class="mark-key ending" class:on={endingOn(2)} aria-pressed={endingOn(2)} onclick={() => app.toggleEnding(2)} title="Second ending: played the second time" aria-label="Second ending"><span>2.</span></button>
     <button class="mark-key" class:on={!!barList.at(-1)?.doubleBar} aria-pressed={!!barList.at(-1)?.doubleBar} onclick={() => app.toggleDoubleBar()} title="Double bar line: a new section follows" aria-label="Double bar line"><NoteIcon kind="doubleBar" size={24} /></button>
+  </div>
+
+  <div class="marks-set changes" role="group" aria-label="Key, time signature and tempo">
+    <span class="marks-title">{only ? barLabel : `From bar ${first + 1}`}</span>
+    <label class="change" class:on={changed.key} title="Key signature">
+      <span>Key</span><b>{keyName(keyHere)}</b>
+      <select aria-label="Key signature" value={chosen('key', String(keyHere))} onchange={event => setKey(event.currentTarget.value)}>
+        {#if first > 0}<option value={BEFORE}>As before ({keyName(keyAt(sheet, first - 1))})</option>{/if}
+        {#each KEY_SIGNATURES as key (key.value)}<option value={String(key.value)}>{key.label}</option>{/each}
+      </select>
+    </label>
+    <label class="change" class:on={changed.time} title="Time signature">
+      <span>Time</span><b>{timeHere ? timeHere.join('/') : 'none'}</b>
+      <select aria-label="Time signature" value={chosen('time', timeSignatureKey(timeHere))} onchange={event => setTime(event.currentTarget.value)}>
+        {#if first > 0}<option value={BEFORE}>As before ({timeSignatureLabel(timeAt(sheet, first - 1))})</option>{/if}
+        {#each times as time (timeSignatureKey(time))}<option value={timeSignatureKey(time)}>{timeSignatureLabel(time)}</option>{/each}
+      </select>
+    </label>
+    <span class="change tempo" class:on={changed.tempo}>
+      <label title="Tempo: quarter notes a minute"><span>♩ =</span>
+        <input
+          type="text"
+          inputmode="numeric"
+          maxlength="3"
+          value={tempoHere}
+          aria-label="Tempo, quarter notes a minute"
+          enterkeyhint="done"
+          onfocus={event => event.currentTarget.select()}
+          onchange={event => setTempo(event.currentTarget)}
+          onkeydown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+        />
+      </label>
+      {#if changed.tempo}<button onclick={() => app.setBarChange('tempo', undefined, only)} aria-label="Tempo as before" title="As before"><X size={16} /></button>{/if}
+    </span>
+    <button class="mark-key wide" class:on={only} aria-pressed={only} onclick={() => { scope = { bars: barLabel, only: !only }; }} title="A change is for these bars only; after them it is as it was">Only {barLabel.toLowerCase()}</button>
   </div>
 
   <div class="marks-set words" role="group" aria-label="Words above the staff">
@@ -167,6 +235,89 @@
     font: 600 12px 'Crimson Pro', Georgia, serif;
   }
 
+  .change {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 38px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--surface);
+    color: var(--ink);
+    font: 600 14px Inter, sans-serif;
+    white-space: nowrap;
+  }
+
+  .change span {
+    font-size: 12px;
+    font-weight: 500;
+    opacity: 0.7;
+  }
+
+  .change.on {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: white;
+  }
+
+  .change:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .change.on:focus-within {
+    outline-color: white;
+    outline-offset: -4px;
+  }
+
+  /* The phone's own list opens over the field; what is chosen is written under it. */
+  .change select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    opacity: 0;
+    font-size: 16px;
+    cursor: pointer;
+  }
+
+  .change.tempo {
+    padding: 0;
+  }
+
+  .change.tempo span {
+    font-size: 17px;
+  }
+
+  .change label {
+    display: inline-flex;
+    height: 100%;
+    align-items: center;
+    gap: 5px;
+    padding-left: 10px;
+  }
+
+  .change input {
+    width: 44px;
+    height: 100%;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: inherit;
+    font: 600 16px Inter, sans-serif;
+  }
+
+  .change button {
+    display: grid;
+    width: 32px;
+    height: 100%;
+    place-items: center;
+    border: 0;
+    background: transparent;
+    color: inherit;
+  }
+
   .words-field {
     position: relative;
     flex: 0 1 200px;
@@ -228,6 +379,12 @@
       display: none;
     }
 
+    .change {
+      flex: 1 0 auto;
+      height: 42px;
+      justify-content: center;
+    }
+
     .mark-key {
       flex: 1 0 36px;
       min-width: 36px;
@@ -277,6 +434,10 @@
 
     .marks-title {
       display: none;
+    }
+
+    .change {
+      flex: none;
     }
 
     .mark-key {

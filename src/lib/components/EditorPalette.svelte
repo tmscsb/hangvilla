@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
   import { locateNote } from '$lib/editor';
-  import { notePitchLabel, staffLabel, type Duration } from '$lib/music';
+  import { notePitchLabel, staffLabel, timeAt, type Duration } from '$lib/music';
   import NoteIcon from './NoteIcon.svelte';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
@@ -99,7 +99,7 @@
     <button class="tool" class:on={focusNote?.accidental === '#'} onclick={() => { app.run({ kind: 'accidental', accidental: '#' }); }} disabled={!hasFocusPitch} title="Sharp (#)" aria-label="Sharp"><NoteIcon kind="sharp" /></button>
     <button class="tool" class:on={focusNote?.accidental === 'b'} onclick={() => { app.run({ kind: 'accidental', accidental: 'b' }); }} disabled={!hasFocusPitch} title="Flat (-)" aria-label="Flat"><NoteIcon kind="flat" /></button>
     <button class="tool" class:on={focusNote?.accidental === 'n'} onclick={() => { app.run({ kind: 'accidental', accidental: 'n' }); }} disabled={!hasFocusPitch} title="Natural (=)" aria-label="Natural"><NoteIcon kind="natural" /></button>
-    {#if !app.currentSheet.timeSignature}
+    {#if !timeAt(app.currentSheet, focus?.measureIndex ?? app.cursorMeasureIndex)}
       <button class="tool wide" onclick={() => app.run({ kind: 'barline' })} title="End the measure here (|)"><span>Bar line</span></button>
     {/if}
   </div>
@@ -133,7 +133,7 @@
       <button class="tool wide" class:on={app.selecting} aria-pressed={app.selecting} onclick={() => app.setSelecting(!app.selecting)} title="Tap another note or bar to select everything up to it (Shift+click, Shift+arrows)">
         <BoxSelect size={16} /><span>Select more</span>
       </button>
-      <button class="tool wide" class:on={app.marksOpen} aria-pressed={app.marksOpen} onclick={() => app.setMarksOpen(!app.marksOpen)} title="Dynamics, slurs, fermatas, words, repeats and endings (M)">
+      <button class="tool wide" class:on={app.marksOpen} aria-pressed={app.marksOpen} onclick={() => app.setMarksOpen(!app.marksOpen)} title="Dynamics, slurs, fermatas, words, repeats, endings, and another key, time or tempo from a bar on (M)">
         <NoteIcon kind="mf" size={18} /><span>Marks</span>
       </button>
     </div>

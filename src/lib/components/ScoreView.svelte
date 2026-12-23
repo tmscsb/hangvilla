@@ -3,6 +3,7 @@
   import { SCORE_ZOOM_MAX, SCORE_ZOOM_MIN, app } from '$lib/state.svelte';
   import { locateNote, midiOf } from '$lib/editor';
   import { staffHasVoice2 } from '$lib/parts';
+  import { keyAt } from '$lib/music';
   import { trimmedSheet } from '$lib/export';
   import { pageWidthPx, spacingRules } from '$lib/page-layout';
   import type { RenderedGroup } from '$lib/musicxml';
@@ -347,7 +348,7 @@
   /** Sound a tapped note. */
   function sound(note: NoteGeo): void {
     const found = note.isRest ? null : locateNote(sheet, note.noteId);
-    if (found) app.onAudition([midiOf(found.note, sheet.keySignature)]);
+    if (found) app.onAudition([midiOf(found.note, keyAt(sheet, found.measureIndex))]);
   }
 
   function handleTap(x: number, y: number, note: NoteGeo | null, more = false): void {

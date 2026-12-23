@@ -143,7 +143,7 @@ describe('signs on the selection', () => {
     expect(loud[1]).toBeLessThan(loud[2]);
     expect(loud[2]).toBeLessThan(loud[3]);
     expect(loud.slice(3)).toEqual([1.1, 1.1, 1.1, 1.1, 1.1]);
-    const sounds = timelineSounds(timeline, [4, 4], 0.5);
+    const sounds = timelineSounds(timeline);
     expect(sounds[4].duration).toBeCloseTo(sounds[5].duration / 2);
     expect(Math.max(...sounds.map(sound => sound.velocity))).toBeLessThanOrEqual(1);
   });

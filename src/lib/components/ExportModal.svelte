@@ -281,7 +281,7 @@
               >{mix.label}</button>
             {/each}
           </div>
-          <span class="text-[11px] text-[var(--ink-3)]">One file per choice: in a voice's file that voice is loud. At the speed set for playback: {Math.round((sheet?.tempo ?? 0) * app.tempoFactor)} bpm{app.tempoFactor !== 1 ? ` (${Math.round(app.tempoFactor * 100)}% of ${sheet?.tempo})` : ''}.</span>
+          <span class="text-[11px] text-[var(--ink-3)]">One file per choice: in a voice's file that voice is loud. At the speed set for playback: {Math.round((sheet?.tempo ?? 0) * app.tempoFactor)} bpm{app.tempoFactor !== 1 ? ` (${Math.round(app.tempoFactor * 100)}% of ${sheet?.tempo})` : ''}{sheet && sheet.staves[0]?.measures.some(measure => measure.tempoChange) ? ' at the start' : ''}.</span>
         </div>
         <div class="flex flex-col gap-1.5">
           <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Other voices in a voice's file</span>

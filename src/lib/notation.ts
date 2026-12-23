@@ -12,10 +12,12 @@ import { lyricContinues, lyricPlaces, lyricsShown, lyricText, melismas, partNote
 import {
   countedBeatLength,
   getMeasureCapacity,
+  keyAt,
   keySignatureAccidentalFor,
   measureLength,
   noteDurationBeats,
   noteLyrics,
+  timeAt,
   type Accidental,
   type Clef,
   type Duration,
@@ -235,9 +237,10 @@ export function beamUnit(timeSignature: TimeSignature): number {
 
 /** Groups of chord roots of one voice in a bar that share a beam. */
 function beamRuns(sheet: Sheet, measureIndex: number, roots: Note[]): Note[][] {
-  const unit = beamUnit(sheet.timeSignature);
+  const time = timeAt(sheet, measureIndex);
+  const unit = beamUnit(time);
   // A pickup bar is the end of a full bar: its beats sit on the full bar's grid.
-  const gridOffset = sheet.timeSignature ? getMeasureCapacity(sheet.timeSignature) - measureLength(sheet, measureIndex) : 0;
+  const gridOffset = time ? getMeasureCapacity(time) - measureLength(sheet, measureIndex) : 0;
   const runs: Note[][] = [];
   let run: Note[] = [];
   let runBeat = -1;
@@ -292,7 +295,8 @@ export const REST_SPLIT: Array<{ duration: Duration; dotted: boolean; beats: num
   { duration: '16', dotted: false, beats: 0.25 },
 ];
 
-function splitRest(beats: number): Array<{ duration: Duration; dotted: boolean }> {
+/** A length as written note values, longest first. */
+export function splitRest(beats: number): Array<{ duration: Duration; dotted: boolean }> {
   const parts: Array<{ duration: Duration; dotted: boolean }> = [];
   let remaining = Math.round(beats * 1e6) / 1e6;
   while (remaining > 1e-4) {
@@ -324,6 +328,7 @@ function syllabicOf(previous: string | undefined, current: string): Syllabic {
 /** How one voice of one staff is written in one bar. */
 export function planVoiceMeasure(sheet: Sheet, staff: Staff, measureIndex: number, voice: Voice, score: ScorePlan): VoiceMeasurePlan {
   const measure = staff.measures[measureIndex];
+  const keySignature = keyAt(sheet, measureIndex);
   const groups = chordGroups(voiceNotes(measure, voice));
   const showLyrics = lyricsShown(sheet, sheet.staves.indexOf(staff), voice);
   const accidentalState = new Map<string, number>();
@@ -372,7 +377,7 @@ export function planVoiceMeasure(sheet: Sheet, staff: Staff, measureIndex: numbe
     }
     used += beats;
 
-    const sorted = root.isRest ? [root] : [...group].sort((a, b) => midiOf(a, sheet.keySignature) - midiOf(b, sheet.keySignature));
+    const sorted = root.isRest ? [root] : [...group].sort((a, b) => midiOf(a, keySignature) - midiOf(b, keySignature));
     const lyrics = !root.isRest && showLyrics
       ? noteLyrics(root).flatMap((lyric, index) => lyric && lyricText(lyric)
         ? [{ verse: index + 1, text: lyricText(lyric), syllabic: syllabicOf(previousLyrics[index], lyric), place: score.lyricPlaces.get(root.id) ?? 'below' }]
@@ -385,10 +390,10 @@ export function planVoiceMeasure(sheet: Sheet, staff: Staff, measureIndex: numbe
       let shownAccidental: Accidental | '' = '';
       const tieStop = tiedInto.has(note.id);
       if (!note.isRest) {
-        alter = effectiveAlter(note, sheet.keySignature);
+        alter = effectiveAlter(note, keySignature);
         // Show an accidental only when it differs from what the bar already implies.
         const key = `${note.noteName}${note.octave}`;
-        const implied = accidentalState.get(key) ?? alterOf(keySignatureAccidentalFor(note.noteName, sheet.keySignature));
+        const implied = accidentalState.get(key) ?? alterOf(keySignatureAccidentalFor(note.noteName, keySignature));
         if (alter !== implied && !tieStop) shownAccidental = alter === 1 ? '#' : alter === -1 ? 'b' : 'n';
         accidentalState.set(key, alter);
       }

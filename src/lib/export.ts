@@ -1,5 +1,5 @@
 import { clampTempo } from './score';
-import { staffLabel, type Sheet } from './music';
+import { keyAt, sameTime, staffLabel, type Sheet } from './music';
 import { contentMeasureCount } from './editor';
 import { sheetToMusicXml, type PartNameStyle } from './musicxml';
 import { createScoreDisplay, drawPage } from './engraving';
@@ -177,13 +177,19 @@ export function buildMidiBytes(sheet: Sheet, title: string): Uint8Array {
     last = tick;
   };
   write(tempoTrack, 0, metaText(0x03, title));
-  write(tempoTrack, 0, [0xff, 0x51, 0x03, ...u24(Math.round(60_000_000 / clampTempo(sheet.tempo)))]);
-  if (sheet.timeSignature) write(tempoTrack, 0, [0xff, 0x58, 0x04, sheet.timeSignature[0], Math.round(Math.log2(sheet.timeSignature[1])), 24, 8]);
-  write(tempoTrack, 0, [0xff, 0x59, 0x02, sheet.keySignature < 0 ? 0x100 + sheet.keySignature : sheet.keySignature, 0x00]);
-  write(tempoTrack, 0, [0xff, 0x2f, 0x00]);
+  // Tempo, time and key where they change, in the order the bars are played (a repeat goes back to those of its start).
+  const timeline = buildPlaybackTimeline(sheet);
+  timeline.bars.forEach(({ measureIndex, start, tempo, time }, position) => {
+    const before = timeline.bars[position - 1];
+    const tick = Math.round(start * MIDI_TICKS_PER_QUARTER);
+    const key = keyAt(sheet, measureIndex);
+    if (tempo !== before?.tempo) write(tempoTrack, tick, [0xff, 0x51, 0x03, ...u24(Math.round(60_000_000 / clampTempo(tempo)))]);
+    if (time && !(before && sameTime(time, before.time))) write(tempoTrack, tick, [0xff, 0x58, 0x04, time[0], Math.round(Math.log2(time[1])), 24, 8]);
+    if (!before || key !== keyAt(sheet, before.measureIndex)) write(tempoTrack, tick, [0xff, 0x59, 0x02, key < 0 ? 0x100 + key : key, 0x00]);
+  });
+  write(tempoTrack, last, [0xff, 0x2f, 0x00]);
   tracks.push(tempoTrack);
 
-  const timeline = buildPlaybackTimeline(sheet);
   sheet.staves.forEach((staff, staffIndex) => {
     const channel = staffIndex % 16 === 9 ? 10 : staffIndex % 16;
     const track: number[] = [];
