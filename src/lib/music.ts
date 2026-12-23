@@ -82,7 +82,7 @@ export function barSigns(measure: Measure | undefined): BarSigns {
 /** What changes from a bar on. Like the bar signs, the same in every staff. */
 export type BarChanges = Pick<Measure, 'keyChange' | 'timeChange' | 'tempoChange'>;
 
-export function barChanges(measure: Measure | undefined): BarChanges {
+export function barChanges(measure: BarChanges | undefined): BarChanges {
   return {
     ...(measure?.keyChange !== undefined ? { keyChange: measure.keyChange } : {}),
     ...(measure?.timeChange !== undefined ? { timeChange: measure.timeChange } : {}),
@@ -415,14 +415,16 @@ export function normalizeChordFlags(notes: Note[]): Note[] {
  * Greedy measure packing: items fill a measure in order; an item that would
  * overflow starts the next measure. An item longer than a measure gets a
  * measure of its own. This is the one packing rule for reflow and imports.
+ * `capacity`: the same for every measure, or by its number (0 = the first one packed).
  */
-export function packIntoMeasures<T>(items: T[], beatsOf: (item: T) => number, capacity: number): T[][] {
+export function packIntoMeasures<T>(items: T[], beatsOf: (item: T) => number, capacity: number | ((index: number) => number)): T[][] {
+  const capacityOf = typeof capacity === 'number' ? () => capacity : capacity;
   const packed: T[][] = [];
   let current: T[] = [];
   let used = 0;
   for (const item of items) {
     const beats = beatsOf(item);
-    if (current.length > 0 && used + beats > capacity + BEAT_EPS) {
+    if (current.length > 0 && used + beats > capacityOf(packed.length) + BEAT_EPS) {
       packed.push(current);
       current = [];
       used = 0;

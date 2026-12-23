@@ -13,7 +13,6 @@ import {
   type ChoirVoice,
   type Clef,
   type Duration,
-  type TimeSignature,
 } from '$lib/music';
 import {
   MAX_STAFF_STEP,
@@ -33,6 +32,7 @@ import {
   sortedTraceRows,
   syncRowMarks,
   traceProjectToStaffUpdates,
+  type BarTimes,
   type PagePoint,
   type RowHandle,
   type TraceMark,
@@ -194,8 +194,9 @@ export interface TraceSession {
   cancelGesture(): void;
 
   // apply
+  /** The traced parts, divided by the time signature of the bars they land on. */
   staffUpdates(
-    timeSignature: TimeSignature,
+    times: BarTimes,
     voiceOf: (row: TraceRow) => 1 | 2,
     staffIds?: ReadonlySet<string>,
     options?: TraceToNotesOptions,
@@ -898,14 +899,14 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
   // --- apply ----------------------------------------------------------------
 
   function staffUpdates(
-    timeSignature: TimeSignature,
+    times: BarTimes,
     voiceOf: (row: TraceRow) => 1 | 2,
     staffIds?: ReadonlySet<string>,
     options: TraceToNotesOptions = {},
   ): TraceStaffUpdate[] {
     const project = state.project;
     if (!project) return [];
-    return traceProjectToStaffUpdates(project, timeSignature, voiceOf, options)
+    return traceProjectToStaffUpdates(project, times, voiceOf, options)
       .filter(update => !staffIds || staffIds.has(update.staffId));
   }
 

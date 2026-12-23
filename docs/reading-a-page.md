@@ -62,6 +62,21 @@ in D♭ major `B4` means B♭; write `Bn4` only for a printed natural, `F#4` for
 Change only what is wrong. Every line of a system must keep the same number of bars, and
 every bar must add up (4 quarters in 4/4; the first bar may be a pickup: `pickup: 1`).
 
+When the key, the time signature or the tempo changes inside the piece, say so in a line of
+its own under the `system` line, with the bar's printed number (counted from 1, or from 0
+with a pickup), and only what is new:
+
+```
+system 3   (bars 9–12)
+bar 9: key 2, time 3/4, tempo 72
+S: F4:q G4:q A4:q | …
+```
+
+It holds until the next such line. From bar 9 on, `F4` is now F♯ and a bar needs 3 quarters.
+`time none` means no time signature from there on. What the piece opens with stays in the
+header (`key:`, `time:`, and `tempo:`, which may be left out). The note reader does not see
+such changes: add the line yourself, and correct the notes it read with the old key.
+
 ## 3. Lyrics (optional)
 
 Add one line per voice with the syllables in note order; a syllable followed by more of
@@ -99,3 +114,6 @@ says every bar adds up, then open the link (or import `score.json`) and listen.
 - In the browser instead (the tracer, "Type in from a picture"): `hangvillaTracer.autoDetect()`
   places everything and returns `checkBars`; fix those with `hangvillaTracer.setNotes(rowId, text)`.
   `hangvillaTracer.help()` explains the rest.
+- The tracer reads each row with the key and time of the bars it lands on in the score (the
+  rows of a voice follow one another from bar 1 on). If the piece changes key or time, set
+  that in the editor first (select the bar, open Marks), then trace or detect.

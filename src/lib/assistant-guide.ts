@@ -39,6 +39,12 @@ lyrics S: Ma- gasz- tal- juk Is- te- nün- ket
 - key: number of sharps (positive) or flats (negative) in the key signature. time: as printed, or
   "time: none" when the page prints no time signature (bars may then differ in length).
 - pickup: 1 (only when the piece starts with a short upbeat bar: its length in quarter notes).
+- bar 9: key 2, time 3/4 (only when the key or time signature changes inside the piece: a line
+  of its own under the "system" line, saying what is new from bar 9 on; key and time are written as in the
+  header). Bars are counted from 1, or from 0 when there is a pickup. Notes from that bar on
+  follow the new key signature, and its bars add up to the new time.
+- tempo: 90 (only when the page prints one: quarter notes a minute; a later change goes in the
+  bar line too: "bar 9: tempo 72").
 - staves: 2 when the page prints soprano+alto on the upper staff and tenor+bass on the
   lower one (hymn books); leave it out when every voice has its own staff.
 - One line per voice per system: S, A, T, B. Bars are separated by "|". Every line of a

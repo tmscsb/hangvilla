@@ -56,8 +56,8 @@ export interface PageDetection {
 }
 
 export interface DetectOptions {
-  /** Sharps or flats in the key signature (to skip the clef and key signature at each staff's start). */
-  keyAccidentals?: number;
+  /** Sharps or flats in the key signature (to skip the clef and key signature at each staff's start), or how many for each staff. */
+  keyAccidentals?: number | number[];
 }
 
 const INK = 158;
@@ -495,7 +495,9 @@ export function detectPage(gray: Uint8Array, width: number, height: number, opti
     const staff = model(raw);
     const sp = staff.spacing;
     // Skip the clef, key signature and time signature at the start of the staff.
-    const startX = staff.left + sp * (6 + Math.abs(options.keyAccidentals ?? 0) * 1.05);
+    const { keyAccidentals = 0 } = options;
+    const signs = typeof keyAccidentals === 'number' ? keyAccidentals : keyAccidentals[staffIndex] ?? 0;
+    const startX = staff.left + sp * (6 + Math.abs(signs) * 1.05);
     const found = findHeads(ink, staff, startX)
       .map(head => ({ ...head, step: Math.round(staff.stepAt(head.x, head.y)) }))
       .filter(head => head.step >= (head.hollow ? -5 : -7) && head.step <= (head.hollow ? 13 : 15));

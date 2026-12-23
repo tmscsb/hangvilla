@@ -13,7 +13,10 @@
     timeSignatureKey,
     timeSignatureLabel,
     choirVoiceClef,
+    keyAt,
     noteToMidiInKey,
+    sameTime,
+    timeAt,
     accidentalSymbol,
     type Accidental,
     type ChoirVoice,
@@ -25,6 +28,8 @@
   import { importSourceFile, rotatePageBlob } from '$lib/source-import';
   import {
     MIDDLE_LINE_STEP,
+    barOfMark,
+    firstBarOfPage,
     ledgerSteps,
     markPitch,
     markPoint,
@@ -35,10 +40,11 @@
     rowTopPoints,
     bendIndexOf,
     rowLineY,
-    rowMarksToMeasures,
     rowStepY,
     snapPointToRow,
     sortedTraceRows,
+    traceRowPlaces,
+    tracedExcerpt,
     type PagePoint,
     type RowHandle,
     type TraceMark,
@@ -48,6 +54,7 @@
   import { traceStorage } from '$lib/trace-storage';
   import OsmdStaffRenderer from '$lib/components/OsmdStaffRenderer.svelte';
   import { playPreview, stopPlayback } from '$lib/playback';
+  import { changesAt, hasBarChanges } from '$lib/bar-changes';
   import { replaceStaffVoices } from '$lib/editor';
   import type { Sheet, TimeSignature } from '$lib/music';
   import Play from '@lucide/svelte/icons/play';
@@ -55,8 +62,9 @@
   import { AI_TRACING_GUIDE, ROW_TEXT_HELP } from '$lib/trace-text';
   import { DEFAULT_DARKNESS, type PageView } from '$lib/page-enhance';
   import { detectPageBlob, enhancePageBlob } from '$lib/page-enhance-client';
-  import { detectionToRows, type DetectLayout } from '$lib/page-detect';
-  import { readDetection } from '$lib/page-read';
+  import { detectionToRows, type DetectLayout, type PageDetection } from '$lib/page-detect';
+  import { readDetection, staffFirstBars } from '$lib/page-read';
+  import { changesFrom } from '$lib/score-text';
   import WandSparkles from '@lucide/svelte/icons/wand-sparkles';
 
   import Square from '@lucide/svelte/icons/square';
@@ -232,12 +240,11 @@
     const sheet = app.currentSheet;
     if (!project) return null;
     if (scope === 'row') {
-      if (!selectedRow || !targetStaff) return null;
-      const measures = rowMarksToMeasures(selectedRow, project.marks, sheet.timeSignature, { keepMarkIds: true });
-      return { ...sheet, staves: [{ ...targetStaff, measures }] };
+      if (!selectedPlace || !targetStaff) return null;
+      return tracedExcerpt(sheet, targetStaff, selectedPlace.firstBar, selectedPlace.measures);
     }
     const validStaffIds = new Set(sheet.staves.map(staff => staff.id));
-    const updates = session.staffUpdates(sheet.timeSignature, voiceForRow, validStaffIds, { keepMarkIds: true });
+    const updates = session.staffUpdates(timeOfBar, voiceForRow, validStaffIds, { keepMarkIds: true });
     const traced = new Set(project.marks.map(mark => mark.id));
     const touched = new Set(updates.map(update => update.staffId));
     const merged = replaceStaffVoices(sheet, updates).sheet;
@@ -272,7 +279,9 @@
     });
   }
 
-  // The picture's key and time signature are the score's: notes are read and applied with them.
+  // The picture's key and time signature are the score's: notes are read and applied with those of the bars they land on.
+  const timeOfBar = (bar: number): TimeSignature => timeAt(app.currentSheet, bar);
+
   const CLEF_CHOICES: Array<{ clef: Clef; label: string; short: string }> = [
     { clef: 'treble', label: 'Treble', short: 'Treble' },
     { clef: 'bass', label: 'Bass', short: 'Bass' },
@@ -293,7 +302,7 @@
   }
 
   function isTime(ts: TimeSignature): boolean {
-    return timeSignatureKey(ts) === timeSignatureKey(app.currentSheet.timeSignature);
+    return sameTime(ts, app.currentSheet.timeSignature);
   }
 
   // Dashed ledger-line guides drawn above and below every staff row (0–3 each side).
@@ -443,16 +452,24 @@
   const targetStaff = $derived(selectedRow
     ? app.currentSheet.staves.find(staff => staff.id === selectedRow.targetStaffId) ?? null
     : null);
-  const previewMeasures = $derived(project && selectedRow
-    ? rowMarksToMeasures(selectedRow, project.marks, app.currentSheet.timeSignature)
-    : []);
-  const previewStaff = $derived(targetStaff ? {
-    ...targetStaff,
-    measures: previewMeasures.length ? previewMeasures : targetStaff.measures.slice(0, 1),
-  } : null);
-  const previewSheet = $derived({
-    ...app.currentSheet,
-    staves: previewStaff ? [previewStaff] : [],
+  /** Every row with the bars of the score it lands on; note ids are mark ids. */
+  const rowPlaces = $derived(project ? traceRowPlaces(project, timeOfBar, voiceForRow, { keepMarkIds: true }) : []);
+  const selectedPlace = $derived(rowPlaces.find(place => place.row.id === selectedRowId) ?? null);
+  const previewMeasures = $derived(selectedPlace?.measures ?? []);
+  /** The selected row as it will be in the score; without notes yet, the first bar of its staff. */
+  const previewSheet = $derived(!targetStaff || !selectedPlace ? null : previewMeasures.length
+    ? tracedExcerpt(app.currentSheet, targetStaff, selectedPlace.firstBar, previewMeasures)
+    : tracedExcerpt(app.currentSheet, targetStaff, 0, targetStaff.measures.slice(0, 1)));
+  /** Which key and time the selected row is read with, when the score changes them: "2♯, 3/4 from bar 9". */
+  const rowSignatures = $derived.by(() => {
+    const sheet = app.currentSheet;
+    if (!selectedPlace || !hasBarChanges(sheet)) return '';
+    const { firstBar, measures } = selectedPlace;
+    const bars = Array.from({ length: Math.max(1, measures.length) }, (_, index) => firstBar + index);
+    return bars
+      .filter(bar => bar === firstBar || changesAt(sheet, 'key', bar) || changesAt(sheet, 'time', bar))
+      .map(bar => `${keyShort(keyAt(sheet, bar))}, ${timeSignatureLabel(timeAt(sheet, bar))} from bar ${bar + 1}`)
+      .join(' · ');
   });
   const zoomPercent = $derived(Math.round((zoom / Math.max(fitZoom, 1e-6)) * 100));
   const stageWidth = $derived(currentPage ? currentPage.width * zoom : 0);
@@ -527,12 +544,25 @@
     detectMessage = '';
     try {
       const blob = await (await fetch(url)).blob();
-      const detection = await detectPageBlob(blob, { keyAccidentals: Math.abs(app.currentSheet.keySignature) });
+      // The page is read with the key and time of the bars it lands on.
+      const sheet = app.currentSheet;
+      const firstBar = project ? firstBarOfPage(project, rowPlaces, page.id) : 0;
+      const signsAt = (bar: number) => Math.abs(keyAt(sheet, firstBar + bar));
+      const readBars = (found: PageDetection) => readDetection(found, {
+        keySignature: keyAt(sheet, firstBar), timeSignature: timeAt(sheet, firstBar), changes: changesFrom(sheet, firstBar), layout: detectLayout,
+      });
+      let detection = await detectPageBlob(blob, { keyAccidentals: signsAt(0) });
+      let reading = readBars(detection);
+      // Staffs further down may start in another key, with more or fewer signs to skip: look again with those.
+      const signs = staffFirstBars(reading, detectLayout, detection.staffs.length).map(signsAt);
+      if (signs.some(count => count !== signsAt(0))) {
+        detection = await detectPageBlob(blob, { keyAccidentals: signs });
+        reading = readBars(detection);
+      }
       const plans = detectionToRows(detection, detectLayout, clefForVoice);
       const rows = session.addDetectedRows(page.id, plans, replace);
       const notes = plans.reduce((sum, plan) => sum + plan.marks.filter(mark => !mark.barline).length, 0);
       // Bars whose beats do not add up, or with notes unusual for the voice: where to look first.
-      const reading = readDetection(detection, { keySignature: app.currentSheet.keySignature, timeSignature: app.currentSheet.timeSignature, layout: detectLayout });
       const checkBars = [...new Set(reading.problems.map(problem => `system ${problem.system} bar ${problem.position}`))];
       detectMessage = rows.length
         ? `Found ${detection.staffs.length} staffs, ${notes} notes. ${checkBars.length ? `Check first: ${checkBars.join(', ')}.` : 'Every bar adds up.'} Rests, accidentals and ties are not read. Undo removes it.`
@@ -865,7 +895,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
     if (mark.isRest || mark.barline) return;
     const pitch = markPitch(row, mark);
     await ensureAudioReady();
-    playMidi(noteToMidiInKey(pitch.noteName, mark.accidental, pitch.octave, app.currentSheet.keySignature), 0.5);
+    playMidi(noteToMidiInKey(pitch.noteName, mark.accidental, pitch.octave, keyAt(app.currentSheet, barOfMark(rowPlaces, mark))), 0.5);
   }
 
   const chooseDuration = (duration: Duration) => session.chooseDuration(duration);
@@ -973,7 +1003,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
   async function applyToSheet(): Promise<void> {
     if (!project) return;
     const validStaffIds = new Set(app.currentSheet.staves.map(staff => staff.id));
-    const updates = session.staffUpdates(app.currentSheet.timeSignature, voiceForRow, validStaffIds);
+    const updates = session.staffUpdates(timeOfBar, voiceForRow, validStaffIds);
     if (!updates.length) {
       errorMessage = 'Place at least one note in a row assigned to a staff of this score';
       return;
@@ -1654,7 +1684,17 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
     {@render keyStepper(false)}
     <div class="control-label">Time</div>
     {@render timeChips()}
+    {#if rowSignatures}
+      <p class="muted-text">This row is read with {rowSignatures}. The choices above are what the score opens with; to change another bar, select it in the editor and open Marks.</p>
+    {/if}
   </div>
+{/snippet}
+
+{#snippet signaturesHint()}
+  {#if rowSignatures}
+    <span class="sep"></span>
+    <span class="dock-hint signatures-hint">Row: {rowSignatures}</span>
+  {/if}
 {/snippet}
 
 {#snippet autoDetect()}
@@ -1863,7 +1903,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 {/snippet}
 
 {#snippet preview()}
-  {#if previewStaff && selectedRow}
+  {#if previewSheet && selectedRow}
     <section class="preview-card">
       <div class="preview-heading">
         <strong>{rowNames.get(selectedRow.id)} preview</strong>
@@ -1874,7 +1914,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
       </div>
       <div class="preview-scroll">
         {#key selectedRow.id}
-          <OsmdStaffRenderer staff={previewStaff} sheet={previewSheet} />
+          <OsmdStaffRenderer staff={previewSheet.staves[0]} sheet={previewSheet} />
         {/key}
       </div>
     </section>
@@ -2190,6 +2230,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                       {@render keyStepper(true)}
                       <span class="sep"></span>
                       {@render timeSelect()}
+                      {@render signaturesHint()}
                     </div>
                   {:else if tool === 'note' || selectedMark}
                     <div class="dock-line scroll-x">
@@ -2220,7 +2261,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                         {#if activeBend !== null}
                           <button type="button" class="chip text-chip" onclick={removeSelectedBend} aria-label="Remove the bend point">− Bend</button>
                         {:else}
-                          <span class="dock-hint">Double-tap row: bend</span>
+                          <span class="dock-hint">{rowSignatures || 'Double-tap row: bend'}</span>
                         {/if}
                       </div>
                       <div class="dock-line scroll-x">
@@ -2697,6 +2738,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
   .trace-dock .chip.text-chip { padding: 0 10px; }
   .trace-dock .mark-pill { min-height: 42px; }
   .dock-hint { min-width: 0; overflow: hidden; color: var(--ink-3); font-size: 12px; line-height: 1.3; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; }
+  .signatures-hint { flex: none; display: block; white-space: nowrap; }
   .sep { width: 1px; height: 26px; flex: none; background: var(--line); }
   .row-pill { display: inline-flex; min-width: 0; align-items: center; gap: 7px; overflow: hidden; color: var(--ink); font: 650 13px Inter, sans-serif; text-overflow: ellipsis; white-space: nowrap; }
   .dock-line .button { min-height: 42px; flex: none; }

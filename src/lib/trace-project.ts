@@ -1,17 +1,24 @@
+import { hasBarChanges } from '$lib/bar-changes';
 import {
   CHOIR_VOICES,
+  barChanges,
   choirVoiceClef,
   durationToBeats,
   genId,
   getMeasureCapacity,
+  keyAt,
   packIntoMeasures,
   staffStepToNote,
+  tempoAt,
+  timeAt,
   type Accidental,
   type ChoirVoice,
   type Clef,
   type Duration,
   type Measure,
   type Note,
+  type Sheet,
+  type Staff,
   type TimeSignature,
 } from '$lib/music';
 
@@ -408,25 +415,31 @@ export function syncRowMarks(row: TraceRow, marks: TraceMark[], dx = 0): TraceMa
   });
 }
 
+/** One time signature for every bar, or the one that holds in each bar of the score (0-based). */
+export type BarTimes = TimeSignature | ((bar: number) => TimeSignature);
+
 /**
  * Turn the marks of one row into measures.
  * Marks are read left to right (by x, which is the position along the row even
  * when it is tilted). A chord mark stacks on the closest onset to its left
  * (with a small tolerance for imprecise taps). Measures are packed by the time
- * signature: a note that does not fit starts a new measure.
+ * signature of the bar they become: a note that does not fit starts a new measure.
  */
 export interface TraceToNotesOptions {
   /** Give each note its mark's id (for previews that point back at the picture). */
   keepMarkIds?: boolean;
+  /** The bar of the score the row starts in (0-based). */
+  firstBar?: number;
 }
 
 export function rowMarksToMeasures(
   row: TraceRow,
   marks: TraceMark[],
-  timeSignature: TimeSignature,
+  times: BarTimes,
   options: TraceToNotesOptions = {},
 ): Measure[] {
-  const capacity = getMeasureCapacity(timeSignature);
+  const firstBar = options.firstBar ?? 0;
+  const capacityOf = (bar: number) => getMeasureCapacity(typeof times === 'function' ? times(firstBar + bar) : times);
   const rowMarks = marks.filter(mark => mark.rowId === row.id && !mark.barline);
   if (!rowMarks.length) return [];
   const barlineXs = marks.filter(mark => mark.rowId === row.id && mark.barline).map(mark => mark.x).sort((a, b) => a - b);
@@ -481,16 +494,18 @@ export function rowMarksToMeasures(
     bars[bars.length - 1].push(group);
   }
 
-  return bars
-    .filter(bar => bar.length)
-    .flatMap(bar => packIntoMeasures(bar, group => durationToBeats(group.root.duration, group.root.dotted), capacity))
-    .map(measureGroups => ({
-      id: genId(),
-      notes: measureGroups.flatMap(group => [
-        toNote(group.root, false),
-        ...group.stacked.map(stacked => toNote({ ...stacked, duration: group.root.duration, dotted: group.root.dotted }, true)),
-      ]),
-    }));
+  const packed: Array<typeof groups> = [];
+  for (const bar of bars) {
+    const before = packed.length;
+    if (bar.length) packed.push(...packIntoMeasures(bar, group => durationToBeats(group.root.duration, group.root.dotted), index => capacityOf(before + index)));
+  }
+  return packed.map(measureGroups => ({
+    id: genId(),
+    notes: measureGroups.flatMap(group => [
+      toNote(group.root, false),
+      ...group.stacked.map(stacked => toNote({ ...stacked, duration: group.root.duration, dotted: group.root.dotted }, true)),
+    ]),
+  }));
 }
 
 export function sortedTraceRows(project: TraceProject): TraceRow[] {
@@ -502,23 +517,84 @@ export function sortedTraceRows(project: TraceProject): TraceRow[] {
   );
 }
 
+/** Where a row lands in the score, and the measures its marks make there. */
+export interface TraceRowPlace {
+  row: TraceRow;
+  /** Notation voice the notes belong to. */
+  voice: 1 | 2;
+  /** The bar its first note goes to (0-based): the rows of a part follow one another from bar 1 on. */
+  firstBar: number;
+  measures: Measure[];
+}
+
+/** Every row with the bars it lands on, in reading order. A row without notes yet: where they will go. */
+export function traceRowPlaces(
+  project: TraceProject,
+  times: BarTimes,
+  voiceOf: (row: TraceRow) => 1 | 2 = () => 1,
+  options: TraceToNotesOptions = {},
+): TraceRowPlace[] {
+  const nextBar = new Map<string, number>();
+  return sortedTraceRows(project).map(row => {
+    const voice = voiceOf(row);
+    const part = `${row.targetStaffId}|${voice}`;
+    const firstBar = nextBar.get(part) ?? 0;
+    const measures = rowMarksToMeasures(row, project.marks, times, { ...options, firstBar });
+    nextBar.set(part, firstBar + measures.length);
+    return { row, voice, firstBar, measures };
+  });
+}
+
 export function traceProjectToStaffUpdates(
   project: TraceProject,
-  timeSignature: TimeSignature,
+  times: BarTimes,
   voiceOf: (row: TraceRow) => 1 | 2 = () => 1,
   options: TraceToNotesOptions = {},
 ): TraceStaffUpdate[] {
   const updates = new Map<string, TraceStaffUpdate>();
-  for (const row of sortedTraceRows(project)) {
-    const measures = rowMarksToMeasures(row, project.marks, timeSignature, options);
+  for (const { row, voice, measures } of traceRowPlaces(project, times, voiceOf, options)) {
     if (!measures.length) continue;
-    const voice = voiceOf(row);
     const key = `${row.targetStaffId}|${voice}`;
     const update = updates.get(key) ?? { staffId: row.targetStaffId, voice, measures: [] };
     update.measures = [...update.measures, ...measures];
     updates.set(key, update);
   }
   return [...updates.values()];
+}
+
+/** The bar of the score a mark's note is in. Needs places made with `keepMarkIds`. */
+export function barOfMark(places: TraceRowPlace[], mark: Pick<TraceMark, 'id' | 'rowId'>): number {
+  const place = places.find(candidate => candidate.row.id === mark.rowId);
+  if (!place) return 0;
+  return place.firstBar + Math.max(0, place.measures.findIndex(measure => measure.notes.some(note => note.id === mark.id)));
+}
+
+/** The first bar a page adds to: after the longest part traced on the pages before it. */
+export function firstBarOfPage(project: TraceProject, places: TraceRowPlace[], pageId: string): number {
+  const page = project.pages.findIndex(candidate => candidate.id === pageId);
+  const earlier = new Set(project.pages.slice(0, Math.max(0, page)).map(candidate => candidate.id));
+  return Math.max(0, ...places.filter(place => earlier.has(place.row.pageId)).map(place => place.firstBar + place.measures.length));
+}
+
+/**
+ * Traced measures alone on their staff, as a score to show or play: it opens with what
+ * holds in bar `firstBar`, and changes where the score does.
+ */
+export function tracedExcerpt(sheet: Sheet, staff: Staff, firstBar: number, measures: Measure[]): Sheet {
+  if (!hasBarChanges(sheet)) return { ...sheet, staves: [{ ...staff, measures }] };
+  const { pickup, ...rest } = sheet;
+  const bars = sheet.staves[0].measures;
+  return {
+    ...rest,
+    ...(pickup && firstBar === 0 ? { pickup } : {}),
+    keySignature: keyAt(sheet, firstBar),
+    timeSignature: timeAt(sheet, firstBar),
+    tempo: tempoAt(sheet, firstBar),
+    staves: [{
+      ...staff,
+      measures: measures.map((measure, index) => ({ ...measure, ...(index > 0 ? barChanges(bars[firstBar + index]) : {}) })),
+    }],
+  };
 }
 
 // ---------------------------------------------------------------------------

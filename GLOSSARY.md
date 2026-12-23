@@ -38,7 +38,7 @@ double bar. The same in every staff.
 **Bar change** (`BarChanges`, `bar-changes.ts`): another key signature, time signature or tempo
 from a bar on, until the next change of the same kind. Stored on that bar, the same in every
 staff; never on bar 1, where the score's own fields say what it *opens* with. What holds in
-bar N: `keyAt`, `timeAt`, `tempoAt`. (The picture tracer and page text know only the opening ones.)
+bar N: `keyAt`, `timeAt`, `tempoAt`.
 - A change that says what already holds is kept but not printed.
 - A new time signature *divides the bars again*, all parts together: a note over a new bar line
   becomes two tied ones. Repeats, endings and other changes stay at their music.
@@ -55,7 +55,9 @@ it. Changing only the key signature leaves the notes as written, and the new sig
 
 **Gesture**: a continuous user action (e.g. dragging a note) that counts as one undo step.
 
-**Trace project** (`trace-project.ts`, `trace-session.ts`): the photographed pages, staff rows and note marks the user draws when copying music from a picture. Applying it replaces parts of the score.
+**Trace project** (`trace-project.ts`, `trace-session.ts`): the photographed pages, staff rows and note marks the user draws when copying music from a picture. Applying it replaces parts of the score; bar changes stay.
+- *Row place* (`traceRowPlaces`): the bars a row *lands on*. The rows of a part follow one
+  another from bar 1 on, and each is read, played and divided with the key and time of its bars.
 
 **Row text** (`trace-text.ts`): a traced row's notes written as plain text (`G4:q A4:e | C5:h r:q`), as printed on the page. Typing it replaces the row's marks; it is how an AI assistant traces without pixel-exact taps (also via `window.hangvillaTracer`).
 
@@ -65,7 +67,8 @@ it. Changing only the key signature leaves the notes as written, and the new sig
 
 **Page text**: a whole page of a choir score as short text, one line per voice per
 system, bars separated by `|` (`S: A4:q | A4:q. B4:e …`), plus optional `lyrics S: …`
-lines. What `scripts/read-page.ts` writes and reads back (`score-text.ts`); notes are
+lines. A bar change is a line of its own: `bar 9: key 2, time 3/4, tempo 72`, with the bar
+number as printed. What `scripts/read-page.ts` writes and reads back (`score-text.ts`); notes are
 written as printed, the key signature applies. See docs/reading-a-page.md.
 
 **Pickup bar**: a shorter first bar (upbeat), `Sheet.pickup` in quarter beats. Drawn

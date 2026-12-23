@@ -4,7 +4,7 @@
  */
 import { getMeasureCapacity, noteDurationBeats, staffStepToNote, type ChoirVoice, type Duration, type TimeSignature } from './music';
 import { detectionToRows, type DetectLayout, type DetectedRowPlan, type PageDetection } from './page-detect';
-import { checkPage, type BarProblem, type PageText, type PageTextVoiceLine } from './score-text';
+import { checkPage, type BarProblem, type PageText, type PageTextChange, type PageTextVoiceLine } from './score-text';
 
 export interface BarBox {
   /** Bar number as on the page (0 = pickup). */
@@ -28,7 +28,23 @@ export interface ReadOptions {
   title?: string;
   keySignature?: number;
   timeSignature?: TimeSignature;
+  /** Where key or time change on this page, when that is known already. */
+  changes?: PageTextChange[];
   layout?: DetectLayout;
+}
+
+/** How many staffs of the page sound together. */
+const staffsPerSystem = (layout: DetectLayout) => (layout === 'satb-2' ? 2 : 4);
+
+/** For each staff found on the page: the bar of the page it starts with (0-based). */
+export function staffFirstBars(reading: PageReading, layout: DetectLayout, staffs: number): number[] {
+  const starts: number[] = [];
+  let bar = 0;
+  for (const system of reading.page.systems) {
+    starts.push(bar);
+    bar += Math.max(0, ...system.map(line => line.bars.length));
+  }
+  return Array.from({ length: staffs }, (_, staff) => starts[Math.floor(staff / staffsPerSystem(layout))] ?? 0);
 }
 
 const LETTER: Record<Duration, string> = { '1': 'w', '2': 'h', '4': 'q', '8': 'e', '16': 's' };
@@ -39,7 +55,7 @@ export function readDetection(detection: PageDetection, options: ReadOptions = {
   // The clef a photographed page most likely prints, which can differ from the app's default
   // (choirVoiceClef): a tenor on a staff of its own is usually written in treble 8vb.
   const plans = detectionToRows(detection, layout, voice => (voice === 'tenor' ? 'treble8' : voice === 'bass' ? 'bass' : 'treble'));
-  const perSystem = layout === 'satb-2' ? 2 : 4;
+  const perSystem = staffsPerSystem(layout);
   const staffsPerPlan = layout === 'satb-2' ? 0.5 : 1; // satb-2: two rows share a staff
   const systems: Array<{ plans: DetectedRowPlan[]; staffs: number[] }> = [];
   for (let staff = 0; staff < detection.staffs.length; staff += perSystem) {
@@ -53,6 +69,7 @@ export function readDetection(detection: PageDetection, options: ReadOptions = {
     title: options.title ?? 'Read page',
     keySignature: options.keySignature ?? 0,
     timeSignature,
+    ...(options.changes?.length ? { changes: options.changes } : {}),
     clefs: {},
     systems: [],
     lyrics: {},

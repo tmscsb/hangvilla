@@ -244,7 +244,7 @@ export const AI_TRACING_GUIDE = `You are helping me type in a choir score in Han
 
 For each staff line (one row per staff per system, top to bottom):
 1. Pick the voice in the left panel (Soprano, Alto, Tenor, Bass), choose the "Row" tool, and drag from the LEFT end of the TOP staff line to the RIGHT end of the BOTTOM staff line of that staff. Zoom in first if the staff is small.
-2. Check the row's clef buttons (Treble / Bass / 8vb) match the printed clef. Set the key signature and time signature once under "Key & time".
+2. Check the row's clef buttons (Treble / Bass / 8vb) match the printed clef. Set the key signature and time signature once under "Key & time" (what the piece opens with). If the key or time changes later in the piece, set that in the editor before tracing: select the bar it changes at and open Marks. Each row is then read with the key and time of the bars it lands on.
 3. With the row selected, press "Type notes" (or the T key). Type that staff's notes and press Apply (Ctrl+Enter).
    Notation: ${ROW_TEXT_HELP}
    Write what is printed: only accidentals printed in front of a note (the key signature is added by the app). If two voices share a staff, draw two rows on it (one per voice) and type each voice's notes.
