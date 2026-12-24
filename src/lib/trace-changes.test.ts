@@ -1,10 +1,10 @@
-/** The picture tracer and page text on scores whose key, time signature or tempo changes at a bar. */
+/** The picture tracer and page text on whole scores, also where key, time signature or tempo changes at a bar. */
 import { describe, expect, test } from 'bun:test';
 import { setBarChange } from './bar-changes';
-import { chordGroups, replaceStaffVoices, voiceBeats, voiceNotes } from './editor';
+import { chordGroups, replaceStaffVoices, setBarSigns, voiceBeats, voiceNotes } from './editor';
 import { SONGS } from './fixtures/songs';
 import { scoreFromPageLink } from './interchange';
-import { barChanges, getMeasureCapacity, keyAt, noteToMidiInKey, timeAt, timeSignatureKey, type Measure, type Sheet, type Staff } from './music';
+import { barChanges, barSigns, getMeasureCapacity, keyAt, noteToMidiInKey, timeAt, timeSignatureKey, type Measure, type Sheet, type Staff } from './music';
 import { detectPage, type PageDetection } from './page-detect';
 import { readDetection, staffFirstBars, type PageReading } from './page-read';
 import { buildPlaybackTimeline } from './playback-timeline';
@@ -106,7 +106,6 @@ describe('tracing into a score that changes', () => {
           const staff = untied(sheet.staves.find(candidate => candidate.id === place.row.targetStaffId)!);
           const row = tracedExcerpt(sheet, staff, place.firstBar, place.measures);
           const whole = { ...sheet, staves: [staff] };
-          if (kind === 'without changes' && sheet.pickup && place.firstBar > 0) continue; // The pickup is kept there, as before.
           expect(music(row)).toEqual(music(whole, { startMeasure: place.firstBar, endMeasure: place.firstBar + place.measures.length - 1 }));
         }
       });
@@ -147,6 +146,21 @@ describe('tracing into a score that changes', () => {
     }
     expect(written(result)[0].slice(0, count)).toEqual(written(sheet)[0]);
   });
+
+  for (const [name, song] of songs) {
+    test(`${name}: replacing one part keeps the repeats, endings and double bars in every staff`, () => {
+      let sheet = setBarSigns(song, 1, { repeatStart: true });
+      sheet = setBarSigns(sheet, 3, { repeatEnd: true, ending: 1 });
+      sheet = setBarSigns(sheet, 4, { ending: 2, doubleBar: true });
+      const signs = sheet.staves[0].measures.map(barSigns);
+      for (const staff of sheet.staves) {
+        const updates = traceProjectToStaffUpdates(traced(sheet), timeOf(sheet)).filter(update => update.staffId === staff.id);
+        const result = replaceStaffVoices(sheet, updates).sheet;
+        for (const after of result.staves) expect(after.measures.map(barSigns)).toEqual(signs);
+        expect(written(result)).toEqual(written(sheet));
+      }
+    });
+  }
 
   test('a page starts where the longest part of the pages before it ends; an empty row waits there', () => {
     const sheet = withChanges(songs[1][1]);

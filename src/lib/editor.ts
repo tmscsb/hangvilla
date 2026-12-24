@@ -788,7 +788,8 @@ export interface StaffVoiceUpdate {
 /**
  * Replace whole parts (a staff voice) with new measures, e.g. from a traced picture.
  * On a staff that carries two parts only the replaced voice changes; the other
- * voice, measure ids and repeat marks stay. Returns the sheet and how many staves changed.
+ * voice stays. Repeats, endings and changes of key or time belong to the whole score, so they
+ * are never taken from the new measures. Returns the sheet and how many staves changed.
  */
 export function replaceStaffVoices(sheet: Sheet, updates: StaffVoiceUpdate[]): { sheet: Sheet; staves: number } {
   let changed = 0;
@@ -812,7 +813,6 @@ export function replaceStaffVoices(sheet: Sheet, updates: StaffVoiceUpdate[]): {
       const source = staffUpdates.find(update => update.measures[index])?.measures[index];
       measures.push({
         ...(existing ?? {}),
-        ...(source ? { repeatStart: source.repeatStart, repeatEnd: source.repeatEnd } : {}),
         id: existing?.id ?? source?.id ?? genId(),
         notes: normalizeChordFlags([...kept, ...incoming]),
       });

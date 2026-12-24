@@ -1,4 +1,3 @@
-import { hasBarChanges } from '$lib/bar-changes';
 import {
   CHOIR_VOICES,
   barChanges,
@@ -578,10 +577,10 @@ export function firstBarOfPage(project: TraceProject, places: TraceRowPlace[], p
 
 /**
  * Traced measures alone on their staff, as a score to show or play: it opens with what
- * holds in bar `firstBar`, and changes where the score does.
+ * holds in bar `firstBar`, and changes where the score does. Only the first bar of the
+ * score is a pickup.
  */
 export function tracedExcerpt(sheet: Sheet, staff: Staff, firstBar: number, measures: Measure[]): Sheet {
-  if (!hasBarChanges(sheet)) return { ...sheet, staves: [{ ...staff, measures }] };
   const { pickup, ...rest } = sheet;
   const bars = sheet.staves[0].measures;
   return {

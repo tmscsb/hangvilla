@@ -12,6 +12,7 @@
     timeSignatureFromKey,
     timeSignatureKey,
     timeSignatureLabel,
+    barChanges,
     choirVoiceClef,
     keyAt,
     noteToMidiInKey,
@@ -250,10 +251,10 @@
     const merged = replaceStaffVoices(sheet, updates).sheet;
     return {
       ...merged,
-      // Only what was traced: drop untouched staves and the score's own notes on shared staves.
+      // Only what was traced, heard once: drop untouched staves, the score's own notes on shared staves, and repeats and endings.
       staves: merged.staves
         .filter(staff => touched.has(staff.id))
-        .map(staff => ({ ...staff, measures: staff.measures.map(measure => ({ ...measure, notes: measure.notes.filter(note => traced.has(note.id)) })) })),
+        .map(staff => ({ ...staff, measures: staff.measures.map(measure => ({ id: measure.id, notes: measure.notes.filter(note => traced.has(note.id)), ...barChanges(measure) })) })),
     };
   }
 
