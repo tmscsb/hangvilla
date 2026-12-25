@@ -10,7 +10,7 @@
  * 4. Bars that do not add up, and pitches Auto-detect's own note heads do not confirm,
  *    are listed for checking (page-read.ts).
  *
- * Step 2 is the slow part (a second or two per staff on a laptop, more on a phone), so it
+ * Step 2 is the slow part (under a second per staff on a laptop, more on a phone), so it
  * is separate from step 3: choosing another layout or key afterwards re-does only 3 and 4.
  */
 import { getMeasureCapacity, type Clef, type TimeSignature } from '../music';
@@ -56,15 +56,22 @@ export interface ReadProgress {
   /** Staffs read so far, of how many. */
   staff: number;
   staffs: number;
-  /** Symbols read on the staff being read. */
-  symbols: number;
+  /** How much of the staff being read is done, 0…1. */
+  part: number;
   /** A second look at a staff whose bars did not add up. */
   again: boolean;
 }
 
-/** Bars of a staff whose first voice is exactly `full` long (in symbols.ts divisions). */
-function barsThatAddUp(symbols: StaffSymbol[], full: number): number {
-  return barLengths(symbols).filter(length => length === full).length;
+/**
+ * Bars of a staff that were read as long as they should be (`lengths`, in symbols.ts
+ * divisions): `full`, or, for the first and last bar, as short as the same bar on a staff
+ * joined to this one (`beside`). Two staffs are read separately, so a pickup, or a bar that
+ * goes on in the next line, is really that short when both say so.
+ */
+export function barsThatAddUp(lengths: number[], full: number, beside: number[][] = []): number {
+  return lengths.filter((length, bar) => length === full
+    || ((bar === 0 || bar === lengths.length - 1) && length < full
+      && beside.some(other => other.length === lengths.length && other[bar] === length))).length;
 }
 
 function barLengths(symbols: StaffSymbol[]): number[] {
@@ -86,8 +93,8 @@ export async function readPageSymbols(
   const pictures = whole.map((staff, index) => cutStaffPicture(gray, width, height, staff, rooms[index].above, rooms[index].below));
   let stopped = false;
   const read = async (index: number, view: StaffView, done: number, again: boolean): Promise<StaffSymbol[]> => {
-    const symbols = await readStaffPicture(reader, staffPictureToInput(STAFF_VIEWS[view](pictures[index].gray)), count => {
-      if (onProgress?.({ staff: done, staffs: whole.length, symbols: count, again }) === false) stopped = true;
+    const symbols = await readStaffPicture(reader, staffPictureToInput(STAFF_VIEWS[view](pictures[index].gray)), () => {
+      if (onProgress?.({ staff: done, staffs: whole.length, part: 0.5, again }) === false) stopped = true;
       return !stopped;
     });
     return symbols;
@@ -96,7 +103,7 @@ export async function readPageSymbols(
   // First every staff once, mended (the view that reads most staffs right).
   const staffs: StaffSymbol[][] = [];
   for (let index = 0; index < whole.length && !stopped; index++) {
-    if (onProgress?.({ staff: index, staffs: whole.length, symbols: 0, again: false }) === false) break;
+    if (onProgress?.({ staff: index, staffs: whole.length, part: 0, again: false }) === false) break;
     staffs.push(await read(index, 'mended', index, false));
   }
   // How long a bar is on this page: the length most bars were read with.
@@ -104,17 +111,20 @@ export async function readPageSymbols(
   // Then a second and third look at the staffs with bars that do not add up.
   if (full !== undefined) {
     for (let index = 0; index < staffs.length && !stopped; index++) {
-      let best = barsThatAddUp(staffs[index], full);
+      const beside = [index - 1, index + 1]
+        .filter(other => staffs[other] && detection.joined?.[Math.min(index, other)])
+        .map(other => barLengths(staffs[other]));
+      let best = barsThatAddUp(barLengths(staffs[index]), full, beside);
       for (const view of ['darkened', 'plain'] as const) {
         if (stopped || best >= barLengths(staffs[index]).length) break;
         const again = await read(index, view, index, true);
         if (stopped) break;
-        const score = barsThatAddUp(again, full);
+        const score = barsThatAddUp(barLengths(again), full, beside);
         if (score > best) { best = score; staffs[index] = again; }
       }
     }
   }
-  onProgress?.({ staff: staffs.length, staffs: whole.length, symbols: 0, again: false });
+  onProgress?.({ staff: staffs.length, staffs: whole.length, part: 0, again: false });
   return {
     width,
     height,

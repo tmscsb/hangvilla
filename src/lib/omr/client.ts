@@ -10,8 +10,8 @@ export type OmrProgress =
   | { phase: 'download'; loaded: number; total: number }
   /** Starting the engine (a few seconds). */
   | { phase: 'start' }
-  /** Reading: staffs done of how many, and symbols read on the current one. */
-  | { phase: 'read'; staff: number; staffs: number; symbols: number; again: boolean };
+  /** Reading: staffs done of how many, and how much of the current one (0…1). */
+  | { phase: 'read'; staff: number; staffs: number; part: number; again: boolean };
 
 /** `scale`: the picture was read at this fraction of its size; positions are in that smaller picture. */
 export type ReadPage = PageSymbols & { scale: number };
@@ -65,6 +65,12 @@ function ask<T>(message: Omit<OmrRequest, 'id'>, onProgress?: (progress: OmrProg
 /** Megabytes-to-be: how much the reader still has to download before it can read (0 when ready). */
 export function readerDownloadSize(): Promise<number> {
   return ask<{ toDownload: number }>({ kind: 'status' } as never).done.then(status => status.toDownload);
+}
+
+/** Starts the engine now, so that the first reading need not wait for it. Never downloads the models. */
+export function warmUpReader(): void {
+  // Nothing to report: if it fails, the reading tries again and says why.
+  ask({ kind: 'warm' } as never).done.catch(() => {});
 }
 
 /** Reads one page picture. `signal` stops it (the promise then rejects with ReadingCancelled). */

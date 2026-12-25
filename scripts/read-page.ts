@@ -157,7 +157,7 @@ async function staffReader(): Promise<StaffReader> {
   if (!existsSync(join(models, 'decoder.onnx'))) throw new Error('its models could not be downloaded');
   const ort = await import('onnxruntime-node');
   const encoder = await ort.InferenceSession.create(join(models, 'encoder-q8.onnx'));
-  const decoder = await ort.InferenceSession.create(join(models, 'decoder.onnx'));
+  const decoder = await ort.InferenceSession.create(join(models, 'decoder-loop.onnx'));
   return { ort: ort as never, encoder: encoder as never, decoder: decoder as never };
 }
 

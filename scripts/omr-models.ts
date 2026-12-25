@@ -16,6 +16,8 @@ import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 
 const HOMR_MODEL = 'pytorch_model_617-b37c78a93962ecd3b4d64c17c1e4e9452e695497';
+/** The decoder that omr-models/decoder-loop.onnx points into: with any other, its weights would be read from the wrong places. */
+const DECODER_SHA256 = 'a9ec701ded132e720807b1d0910bc6ee0677cba1c2807a4d4c82cdf5ba48c691';
 const RELEASE = 'https://github.com/liebharc/homr/releases/download/onnx_checkpoints';
 const PIECE = 20 * 1024 * 1024;
 const OUT = 'public/omr';
@@ -92,7 +94,9 @@ try {
   mkdirSync(join(OUT, engine), { recursive: true });
   for (const file of ENGINE_FILES) await Bun.write(join(OUT, engine, file), Bun.file(join(ORT, 'dist', file)));
   const encoder = new Uint8Array(await Bun.file(join(CACHE, 'encoder-q8.onnx')).arrayBuffer());
-  const models = { encoder: await publish('encoder', encoder), decoder: await publish('decoder', await decoder()) };
+  const decoderBytes = await decoder();
+  if (createHash('sha256').update(decoderBytes).digest('hex') !== DECODER_SHA256) throw new Error('decoder.onnx is not the one decoder-loop.onnx was made for: run omr-models/loop.py and update DECODER_SHA256');
+  const models = { encoder: await publish('encoder', encoder), decoder: await publish('decoder', decoderBytes) };
   await Bun.write(manifest, JSON.stringify({ reader: 'homr 1.0.0 (AGPL-3.0), https://github.com/liebharc/homr', engine, models }, null, 1));
   console.log(`Note reader models ready in ${OUT}: ${Object.entries(models).map(([name, model]) => `${name} ${(model.bytes / 1e6).toFixed(0)} MB`).join(', ')}`);
 } catch (error) {

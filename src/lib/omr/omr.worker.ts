@@ -1,16 +1,20 @@
 /// <reference lib="webworker" />
 /**
  * The note reader, off the main thread: a page picture comes in, its symbols go out
- * (reader.ts readPageSymbols). The engine (onnxruntime) and the models are loaded the
- * first time a page is read and stay loaded for the next ones.
+ * (reader.ts readPageSymbols). The engine (onnxruntime) and the models are loaded when
+ * the photo dialog opens (once they are on the device) or a page is first read, and stay loaded.
  */
 import { rgbaToGray } from '../page-enhance';
 import { loadModels, modelsToDownload } from './models';
 import { readPageSymbols } from './reader';
 import type { StaffReader } from './tromr';
+/** The decoder's symbol loop: small, part of the app; its weights are the downloaded decoder's (omr-models/loop.py). */
+import decoderLoop from '../../../omr-models/decoder-loop.onnx?url';
 
 export type OmrRequest =
   | { id: number; kind: 'status' }
+  /** Start the engine ahead of a reading; does nothing while the models are not on the device. */
+  | { id: number; kind: 'warm' }
   | { id: number; kind: 'read'; blob: Blob }
   | { id: number; kind: 'cancel' };
 
@@ -32,8 +36,13 @@ function startReader(id: number): Promise<StaffReader> {
     ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
     const options = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' } as const;
     const encoder = await ort.InferenceSession.create(models.encoder, options);
-    const decoder = await ort.InferenceSession.create(models.decoder, options);
-    return { ort: ort as never, encoder: encoder as never, decoder: decoder as never };
+    const decoder = await ort.InferenceSession.create(decoderLoop, { ...options, externalData: [{ path: 'decoder.onnx', data: models.decoder }] });
+    return {
+      ort: ort as never,
+      // The engine keeps this worker busy without a break: let a waiting "cancel" in before each staff.
+      encoder: { run: async (feeds: never) => { await new Promise(resolve => setTimeout(resolve)); return encoder.run(feeds) as never; } },
+      decoder: decoder as never,
+    };
   })();
   reader.catch(() => { reader = null; });
   return reader;
@@ -49,6 +58,11 @@ self.onmessage = async (event: MessageEvent<OmrRequest>) => {
     }
     if (request.kind === 'status') {
       post({ id, result: { toDownload: await modelsToDownload() } });
+      return;
+    }
+    if (request.kind === 'warm') {
+      if (!await modelsToDownload()) await startReader(id);
+      post({ id, result: {} });
       return;
     }
     const staffReader = await startReader(id);

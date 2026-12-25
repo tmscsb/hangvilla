@@ -2,9 +2,10 @@
  * Reading one staff with homr's transformer ("TrOMR"): a picture of a single straightened
  * staff goes in, the symbols on it come out, left to right.
  *
- * The encoder looks at the picture once; the decoder then writes one symbol per step, each
- * step seeing the symbols before it (kept in the `cache_*` tensors, so a step costs the same
- * however long the staff is). A symbol has several parts decided together: what it is
+ * The encoder looks at the picture once; the decoder then writes the symbols one after the
+ * other, each seeing the ones before it. All of a staff's symbols come from one call: the
+ * loop is inside the model (omr-models/loop.py), which saves handing the decoder its 42 MB
+ * memory of the picture for every symbol. A symbol has several parts decided together: what it is
  * (`rhythm`: note_4, rest_8, barline, clef_G2…), its pitch as written, its accidental
  * (`lift`), slur and beam, and which voice of the staff it belongs to (`position`).
  *
@@ -15,11 +16,9 @@ import { LIFT_TOKENS, PITCH_TOKENS, POSITION_TOKENS, RHYTHM_TOKENS, SLUR_TOKENS 
 
 export const STAFF_IMAGE_WIDTH = 1280;
 export const STAFF_IMAGE_HEIGHT = 256;
-const MAX_SYMBOLS = 608;
 const EOS = 2;
-const DECODER_LAYERS = 8;
-const HEADS = 8;
-const HEAD_SIZE = 64;
+/** Numbers per symbol in the decoder's output: rhythm, pitch, lift, articulation, slur, position. */
+const PARTS = 6;
 /** The picture is normalised with the mean and spread the model was trained with. */
 const MEAN = 0.7931;
 const SPREAD = 0.1738;
@@ -28,7 +27,6 @@ const SPREAD = 0.1738;
 export interface OrtTensor {
   readonly data: ArrayLike<number | bigint>;
   readonly dims: readonly number[];
-  dispose?(): void;
 }
 
 export interface OrtSession {
@@ -36,12 +34,14 @@ export interface OrtSession {
 }
 
 export interface Ort {
-  Tensor: new (type: 'float32' | 'int64', data: Float32Array | BigInt64Array, dims: readonly number[]) => OrtTensor;
+  Tensor: new (type: 'float32', data: Float32Array, dims: readonly number[]) => OrtTensor;
 }
 
 export interface StaffReader {
   ort: Ort;
+  /** `input` (the staff picture) → `output`. */
   encoder: OrtSession;
+  /** `context` (the encoder's output) → `symbols`, `attention` (omr-models/decoder-loop.onnx). */
   decoder: OrtSession;
 }
 
@@ -68,77 +68,37 @@ export function staffPictureToInput(gray: Uint8Array | Uint8ClampedArray): Float
   return input;
 }
 
-function best(tensor: OrtTensor): number {
-  // [1, 1, classes]: the last (only) position's scores.
-  const data = tensor.data as ArrayLike<number>;
-  const classes = tensor.dims[tensor.dims.length - 1];
-  const from = data.length - classes;
-  let index = 0;
-  for (let i = 1; i < classes; i++) if (data[from + i] > data[from + index]) index = i;
-  return index;
-}
-
 const visible = (name: string | undefined) => (name === undefined || name === 'PAD' || name === 'BOS' || name === 'EOS' ? '' : name);
 
 /**
- * The symbols of one staff picture (see staffPictureToInput). `onSymbol` is called after
- * every symbol with how many have been read; returning false stops the reading there.
+ * The symbols of one staff picture (see staffPictureToInput). `onLooked` is called when the
+ * encoder is done, about halfway; returning false stops the reading there.
  */
 export async function readStaffPicture(
-  reader: StaffReader,
+  { ort, encoder, decoder }: StaffReader,
   input: Float32Array,
-  onSymbol?: (count: number) => boolean | void,
+  onLooked?: () => boolean | void,
 ): Promise<StaffSymbol[]> {
-  const { ort, encoder, decoder } = reader;
   const picture = new ort.Tensor('float32', input, [1, 1, STAFF_IMAGE_HEIGHT, STAFF_IMAGE_WIDTH]);
   const context = (await encoder.run({ input: picture })).output;
-  const width = context.dims[2];
-  // After the first step the decoder has the picture in its cache: a one-row stand-in is enough.
-  const contextStub = new ort.Tensor('float32', (context.data as Float32Array).slice(0, width), [1, 1, width]);
-  const one = (value: number) => new ort.Tensor('int64', BigInt64Array.from([BigInt(value)]), [1, 1]);
+  if (onLooked?.() === false) return [];
+  const { symbols: rows, attention } = await decoder.run({ context });
 
-  let cache: OrtTensor[] = Array.from({ length: DECODER_LAYERS * 4 }, () => new ort.Tensor('float32', new Float32Array(0), [1, HEADS, 0, HEAD_SIZE]));
-  let previous = { rhythm: 1, pitch: 0, lift: 0, articulation: 0, slur: 0 };
   const symbols: StaffSymbol[] = [];
-
-  for (let step = 0; step < MAX_SYMBOLS; step++) {
-    const feeds: Record<string, OrtTensor> = {
-      rhythms: one(previous.rhythm),
-      pitchs: one(previous.pitch),
-      lifts: one(previous.lift),
-      articulations: one(previous.articulation),
-      slurs: one(previous.slur),
-      context: step === 0 ? context : contextStub,
-      cache_len: new ort.Tensor('int64', BigInt64Array.from([BigInt(step)]), [1]),
-    };
-    cache.forEach((tensor, index) => { feeds[`cache_in${index}`] = tensor; });
-    const out = await decoder.run(feeds);
-    for (const tensor of cache) tensor.dispose?.();
-    cache = cache.map((_, index) => out[`cache_out${index}`]);
-
-    previous = {
-      rhythm: best(out.out_rhythms),
-      pitch: best(out.out_pitchs),
-      lift: best(out.out_lifts),
-      articulation: best(out.out_articulations),
-      slur: best(out.out_slurs),
-    };
-    if (previous.rhythm === EOS) break;
-    const where = out.attention.data as ArrayLike<number>;
-    const rhythm = visible(RHYTHM_TOKENS[previous.rhythm]);
-    if (rhythm) {
-      symbols.push({
-        rhythm,
-        pitch: PITCH_TOKENS[previous.pitch] ?? '.',
-        lift: LIFT_TOKENS[previous.lift] ?? '.',
-        slur: SLUR_TOKENS[previous.slur] ?? '.',
-        position: POSITION_TOKENS[best(out.out_positions)] ?? '.',
-        x: Number(where[0]),
-        y: Number(where[1]),
-      });
-    }
-    if (onSymbol?.(symbols.length) === false) break;
+  for (let row = 0; row < rows.dims[0]; row++) {
+    const [rhythmToken, pitch, lift, , slur, position] = Array.from({ length: PARTS }, (_, part) => Number(rows.data[row * PARTS + part]));
+    if (rhythmToken === EOS) break;
+    const rhythm = visible(RHYTHM_TOKENS[rhythmToken]);
+    if (!rhythm) continue;
+    symbols.push({
+      rhythm,
+      pitch: PITCH_TOKENS[pitch] ?? '.',
+      lift: LIFT_TOKENS[lift] ?? '.',
+      slur: SLUR_TOKENS[slur] ?? '.',
+      position: POSITION_TOKENS[position] ?? '.',
+      x: Number(attention.data[row * 2]),
+      y: Number(attention.data[row * 2 + 1]),
+    });
   }
-  for (const tensor of cache) tensor.dispose?.();
   return symbols;
 }

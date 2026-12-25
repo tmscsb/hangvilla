@@ -14,7 +14,7 @@
   import { createTraceProject } from '$lib/trace-project';
   import { traceStorage } from '$lib/trace-storage';
   import { readingCheck, toReadingCheck } from '$lib/reading-check.svelte';
-  import { ReadingCancelled, readPagePicture, readerDownloadSize, type OmrProgress, type ReadPage } from '$lib/omr/client';
+  import { ReadingCancelled, readPagePicture, readerDownloadSize, warmUpReader, type OmrProgress, type ReadPage } from '$lib/omr/client';
   import { buildScoreReading } from '$lib/omr/score-from-pages';
   import X from '@lucide/svelte/icons/x';
   import Camera from '@lucide/svelte/icons/camera';
@@ -92,7 +92,7 @@
 
   const overall = $derived.by(() => {
     if (!progress || progress.phase !== 'read' || !pages.length) return 0;
-    const within = progress.staffs ? Math.min(1, (progress.staff + Math.min(0.9, progress.symbols / 70)) / progress.staffs) : 0;
+    const within = progress.staffs ? Math.min(1, (progress.staff + progress.part) / progress.staffs) : 0;
     return (readingPage + (progress.again ? 0.75 + within * 0.25 : within * 0.75)) / pages.length;
   });
 
@@ -124,7 +124,7 @@
     const handed = app.readerFiles;
     if (handed.length) void addFiles(handed);
     readerDownloadSize().then(
-      size => { toDownload = size; unavailable = null; },
+      size => { toDownload = size; unavailable = null; if (!size) warmUpReader(); },
       (reason: unknown) => { toDownload = -1; unavailable = reason instanceof Error ? reason.message : String(reason); },
     );
   }
@@ -207,7 +207,7 @@
         if (page.read) continue;
         const read = await readPagePicture(page.blob, update => { progress = update; }, abort.signal);
         pages = pages.map(candidate => candidate.id === page.id ? { ...candidate, read } : candidate);
-        progress = { phase: 'read', staff: 0, staffs: 0, symbols: 0, again: false };
+        progress = { phase: 'read', staff: 0, staffs: 0, part: 0, again: false };
       }
       toDownload = 0;
       stage = 'result';
