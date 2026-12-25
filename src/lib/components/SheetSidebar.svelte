@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { app } from '$lib/state.svelte';
+  import { app, KEEP_DELETED_DAYS } from '$lib/state.svelte';
+  import { backupFileName, writeBackup } from '$lib/backup';
+  import { shortLink } from '$lib/short-link';
   import { pwa } from '$lib/pwa.svelte';
-  import { readChoice, writePref } from '$lib/prefs';
+  import { readChoice, readNumber, writePref } from '$lib/prefs';
   import { getShareUrl } from '$lib/sheet-url';
   import { KEY_SIGNATURES, timeSignatureLabel, type Sheet } from '$lib/music';
   import Copy from '@lucide/svelte/icons/copy';
@@ -18,6 +20,10 @@
   import MonitorDown from '@lucide/svelte/icons/monitor-down';
   import ArrowDownAZ from '@lucide/svelte/icons/arrow-down-a-z';
   import Clock from '@lucide/svelte/icons/clock';
+  import ArchiveRestore from '@lucide/svelte/icons/archive-restore';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Link from '@lucide/svelte/icons/link';
+  import ShieldCheck from '@lucide/svelte/icons/shield-check';
 
   type Order = 'recent' | 'name';
 
@@ -29,6 +35,15 @@
   let actionsId = $state<string | null>(null);
   let deletingId = $state<string | null>(null);
   let copiedSheetId = $state<string | null>(null);
+  let sharingId = $state<string | null>(null);
+  let deletedOpen = $state(false);
+  let lastBackup = $state(readNumber('lastBackup', 0, Number.MAX_SAFE_INTEGER, 0));
+
+  const DAY = 24 * 60 * 60_000;
+  /** Something would be lost with the phone: scores changed since the last backup, some time ago. */
+  const backupDue = $derived(lastBackup
+    ? Date.now() - lastBackup > 14 * DAY && Object.values(app.sheetTimes).some(time => time > lastBackup)
+    : app.sheets.length > 2);
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -92,14 +107,23 @@
     deletingId = null;
   }
 
-  function handleExport(id: string) {
-    const json = app.exportSheet(id);
+  function download(json: string, name: string): void {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
-    const s = app.sheets.find(x => x.id === id);
-    a.download = `${s?.title ?? 'sheet'}.json`;
+    a.download = name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  function handleExport(id: string) {
+    download(app.exportSheet(id), `${app.sheets.find(sheet => sheet.id === id)?.title ?? 'sheet'}.json`);
+  }
+
+  function backUp(): void {
+    download(writeBackup(app.sheets), backupFileName());
+    lastBackup = Date.now();
+    writePref('lastBackup', lastBackup);
+    app.notify('Backup saved to your downloads. Keep a copy outside this device too.');
   }
 
   function copyWithFallback(text: string): void {
@@ -114,8 +138,17 @@
     document.body.removeChild(textarea);
   }
 
-  async function handleShare(sheet: Sheet) {
-    const url = getShareUrl(sheet);
+  /** `full`: the link that carries the score itself, without asking a link shortener. */
+  async function handleShare(sheet: Sheet, full = false) {
+    if (sharingId) return;
+    let url = getShareUrl(sheet);
+    let short: string | null = null;
+    if (!full) {
+      sharingId = sheet.id;
+      short = await shortLink(url);
+      sharingId = null;
+      url = short ?? url;
+    }
     // A phone's own share sheet (WhatsApp, e-mail…) when there is one.
     if (typeof navigator.share === 'function' && window.matchMedia?.('(pointer: coarse)').matches) {
       try {
@@ -132,13 +165,13 @@
       copyWithFallback(url);
     }
     copiedSheetId = sheet.id;
-    app.notify('Link copied: anyone with it can open this score');
+    app.notify(short || full ? 'Link copied: anyone with it can open this score' : 'No short link just now: the full link is copied', short || full ? 'info' : 'warn');
     if (copiedTimer) clearTimeout(copiedTimer);
     copiedTimer = setTimeout(() => { copiedSheetId = null; }, 1600);
   }
 
   function remove(id: string): void {
-    app.deleteSheet(id);
+    void app.deleteSheet(id);
     deletingId = null;
     actionsId = null;
   }
@@ -205,7 +238,7 @@
           {#if actionsId === sheet.id}
             {#if deletingId === sheet.id}
               <div class="sheet-confirm">
-                <span>Delete “{sheet.title}” for good?</span>
+                <span>Delete “{sheet.title}”? You can bring it back for {KEEP_DELETED_DAYS} days.</span>
                 <button class="danger" onclick={() => remove(sheet.id)}>Delete</button>
                 <button onclick={() => { deletingId = null; }}>Keep</button>
               </div>
@@ -213,7 +246,8 @@
               <div class="sheet-actions">
                 <button onclick={() => startEdit(sheet.id, sheet.title)}><PencilLine size={15} /> Rename</button>
                 <button onclick={() => { app.duplicateSheet(sheet.id); actionsId = null; app.notify('Copy added to your scores'); }}><Copy size={15} /> Duplicate</button>
-                <button onclick={() => handleShare(sheet)}><Share2 size={15} /> {copiedSheetId === sheet.id ? 'Copied' : 'Share link'}</button>
+                <button onclick={() => handleShare(sheet)} disabled={sharingId !== null} title="A short link, kept by TinyURL"><Share2 size={15} /> {sharingId === sheet.id ? 'Making the link…' : copiedSheetId === sheet.id ? 'Copied' : 'Share link'}</button>
+                <button onclick={() => handleShare(sheet, true)} title="A long link that carries the score itself: no other service sees it"><Link size={15} /> Full link</button>
                 <button onclick={() => handleExport(sheet.id)}><Download size={15} /> Save file</button>
                 {#if app.sheets.length > 1}
                   <button class="danger" onclick={() => { deletingId = sheet.id; }}><Trash2 size={15} /> Delete</button>
@@ -226,6 +260,28 @@
     {:else}
       <p class="sheet-empty">No score is called “{query}”.</p>
     {/each}
+
+    {#if app.deletedScores.length}
+      <button class="deleted-toggle" class:open={deletedOpen} aria-expanded={deletedOpen} onclick={() => { deletedOpen = !deletedOpen; }}>
+        <ChevronRight size={14} /> Recently deleted ({app.deletedScores.length})
+      </button>
+      {#if deletedOpen}
+        {#each app.deletedScores as entry (entry.sheet.id)}
+          <div class="sheet-item">
+            <span class="sheet-title deleted-title">{entry.sheet.title}</span>
+            <span class="sheet-meta">{metaOf(entry.sheet)} · deleted {ago(entry.deletedAt)}</span>
+            <div class="sheet-actions">
+              <button onclick={() => app.restoreSheet(entry.sheet.id)}><ArchiveRestore size={15} /> Bring back</button>
+              {#if deletingId === entry.sheet.id}
+                <button class="danger" onclick={() => { deletingId = null; void app.forgetSheet(entry.sheet.id); }}><Trash2 size={15} /> Really delete</button>
+              {:else}
+                <button class="danger" onclick={() => { deletingId = entry.sheet.id; }}><Trash2 size={15} /> Delete for good</button>
+              {/if}
+            </div>
+          </div>
+        {/each}
+      {/if}
+    {/if}
   </div>
 
   <div class="sheet-sidebar__footer">
@@ -244,6 +300,12 @@
       <button class="btn btn-small btn-ghost" onclick={() => app.openReader()}><ScanLine size={14} strokeWidth={1.8} />From a photo</button>
       <button class="btn btn-small btn-ghost" onclick={() => { app.importOpen = true; }}><Upload size={14} strokeWidth={1.8} />From a file</button>
     </div>
+
+    <button class="sheet-install sheet-backup" class:due={backupDue} onclick={backUp}><ShieldCheck size={15} /> Back up all scores</button>
+    <p class="sheet-offline">
+      {lastBackup ? `Last backup: ${ago(lastBackup)}.` : 'No backup yet.'}
+      {app.storageKept === false ? 'The browser may clear scores when space runs low; a backup file is safe from that.' : 'Open the file with “From a file” to bring scores back.'}
+    </p>
 
     {#if pwa.canInstall}
       <button class="sheet-install" onclick={() => pwa.install()}><MonitorDown size={15} /> Install Hangvilla as an app</button>
@@ -456,6 +518,34 @@
     color: var(--ink);
     font: 600 13px Inter, ui-sans-serif, system-ui, sans-serif;
     cursor: pointer;
+  }
+
+  .sheet-backup:not(.due) {
+    border-color: var(--line);
+    background: var(--surface);
+  }
+
+  .deleted-toggle {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 6px;
+    min-height: 38px;
+    margin-top: 10px;
+    padding: 0 8px;
+    border: 0;
+    border-top: 1px solid var(--line);
+    background: transparent;
+    color: var(--ink-2);
+    font: 500 13px Inter, ui-sans-serif, system-ui, sans-serif;
+    cursor: pointer;
+  }
+
+  .deleted-toggle.open :global(svg) { transform: rotate(90deg); }
+
+  .deleted-title {
+    display: block;
+    color: var(--ink-2);
   }
 
   .sheet-offline {

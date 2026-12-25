@@ -42,6 +42,7 @@
   import { stopPlayback } from '$lib/playback';
   import { untrack } from 'svelte';
   import { importScore } from '$lib/interchange';
+  import { readBackup } from '$lib/backup';
   import { onFilesOpened, pwa, restoreScroll, takeSharedFiles } from '$lib/pwa.svelte';
   import ReadPageModal from '$lib/components/ReadPageModal.svelte';
   import CheckStrip from '$lib/components/CheckStrip.svelte';
@@ -132,7 +133,13 @@
   async function receiveFiles(files: File[]): Promise<void> {
     const pictures = files.filter(file => file.type.startsWith('image/') || file.type === 'application/pdf' || /\.(pdf|png|jpe?g|webp|heic)$/i.test(file.name));
     for (const file of files.filter(file => !pictures.includes(file))) {
-      const result = importScore(await file.text().catch(() => ''));
+      const text = await file.text().catch(() => '');
+      const backup = readBackup(text);
+      if (backup) {
+        app.addBackup(backup);
+        continue;
+      }
+      const result = importScore(text);
       if (result.ok) app.addImportedSheet(result.sheet);
       else app.notify(`${file.name}: ${result.error}`, 'warn');
     }
@@ -175,8 +182,13 @@
     const onResize = () => { viewportW = window.innerWidth; viewportH = window.innerHeight; };
     window.addEventListener('resize', onResize);
     const onHide = () => { app.saveNow(); };
-    const onVisibility = () => { if (document.visibilityState === 'hidden') app.saveNow(); };
+    // Coming back (also with the browser's Back and Forward, which can show a page as it was
+    // left): first catch up with what another open copy of the app has saved since.
+    const onShow = () => { void app.refresh(); };
+    const onVisibility = () => { if (document.visibilityState === 'hidden') app.saveNow(); else onShow(); };
     window.addEventListener('pagehide', onHide);
+    window.addEventListener('pageshow', onShow);
+    window.addEventListener('focus', onShow);
     document.addEventListener('visibilitychange', onVisibility);
 
     if (urlSheet) {
@@ -192,6 +204,8 @@
     return () => {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('pagehide', onHide);
+      window.removeEventListener('pageshow', onShow);
+      window.removeEventListener('focus', onShow);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   });

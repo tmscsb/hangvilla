@@ -73,6 +73,7 @@
     }
   }
 
+  const LAYOUT_LABELS: Record<DetectLayout, string> = { melody: 'one voice', 'satb-2': 'two staffs', 'one-per-staff': 'four staffs' };
   const megabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / 1e6))} MB`;
   const keyLabel = (value: number) => KEY_SIGNATURES.find(key => key.value === value)?.label ?? String(value);
 
@@ -391,9 +392,10 @@
           <label class="rp-field">
             <span>Staffs</span>
             <select bind:value={layoutChoice}>
-              <option value="auto">Auto ({reading.found.layout === 'satb-2' ? 'two staffs' : 'four staffs'})</option>
+              <option value="auto">Auto ({LAYOUT_LABELS[reading.found.layout]})</option>
+              <option value="melody">One voice (melody only)</option>
               <option value="satb-2">Two staffs (S+A, T+B)</option>
-              <option value="one-per-staff">One voice per staff</option>
+              <option value="one-per-staff">Four staffs (S, A, T, B)</option>
             </select>
           </label>
           <label class="rp-field">
@@ -417,7 +419,7 @@
         </div>
       </div>
       <footer class="rp-foot">
-        <p class="rp-note">Wrong key or time? Change it here: the bars are counted again at once.</p>
+        <p class="rp-note">Wrong staffs, key or time? Change it here: the bars are counted again at once.</p>
         <button class="rp-primary" onclick={create} disabled={!reading.bars}><Check size={16} /> Open the score</button>
       </footer>
     {/if}

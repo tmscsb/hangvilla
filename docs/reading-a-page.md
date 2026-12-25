@@ -37,7 +37,8 @@ bun scripts/read-page.ts photo.jpg --title "87. Magasztaljuk Istenünket" --out 
 
 Options: `--key -5` (flats −, sharps +; read from the page when left out), `--time 3/4`,
 `--layout one-per-staff` (default: as the page looks; `satb-2` is soprano+alto on the upper
-staff, tenor+bass on the lower), `--no-reader` (Hangvilla's own Auto-detect alone, weaker
+staff, tenor+bass on the lower; `melody` is one voice, every staff going on where the one above
+ended), `--no-reader` (Hangvilla's own Auto-detect alone, weaker
 on rhythm).
 
 It writes into the folder:

@@ -526,7 +526,7 @@
   }
 
   // ── Auto-detect: a first draft of the page's rows and notes, read from the picture.
-  let detectLayout = $state<DetectLayout>(readChoice<DetectLayout>('detectLayout', ['one-per-staff', 'satb-2'], 'satb-2'));
+  let detectLayout = $state<DetectLayout>(readChoice<DetectLayout>('detectLayout', ['one-per-staff', 'satb-2', 'melody'], 'satb-2'));
   let detecting = $state(false);
   let detectMessage = $state('');
 
@@ -821,7 +821,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
   setNotes(rowId, text) → { ok, notes } or { ok: false, error }
   setClef(rowId, 'treble' | 'treble8' | 'bass')
   selectRow(rowId), removeRow(rowId), undo()
-  autoDetect(layout?: 'satb-2' | 'one-per-staff') → { rows, checkBars }: rows and notes found in the picture
+  autoDetect(layout?: 'satb-2' | 'one-per-staff' | 'melody') → { rows, checkBars }: rows and notes found in the picture
     (replacing this page's rows); start here, then fix only the checkBars and what sounds wrong.`,
       pages: () => project?.pages.map(page => ({ pageNumber: page.pageNumber, width: page.width, height: page.height })) ?? [],
       rows: () => orderedRows.map(row => ({
@@ -1706,6 +1706,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
     <div class="chip-row" role="group" aria-label="How the voices sit on the staffs">
       <button type="button" class="chip" class:active={detectLayout === 'satb-2'} onclick={() => chooseDetectLayout('satb-2')} title="Soprano + alto on the upper staff, tenor + bass on the lower">Hymn: S+A / T+B</button>
       <button type="button" class="chip" class:active={detectLayout === 'one-per-staff'} onclick={() => chooseDetectLayout('one-per-staff')} title="Each staff is one voice: soprano, alto, tenor, bass, then again">One voice per staff</button>
+      <button type="button" class="chip" class:active={detectLayout === 'melody'} onclick={() => chooseDetectLayout('melody')} title="Only a melody: every staff goes on where the one above ended">Melody only</button>
     </div>
     {#if detectMessage}<p class="detect-message">{detectMessage}</p>{/if}
   </div>

@@ -10,6 +10,7 @@ import { BEAT_EPS, getMeasureCapacity, measureCapacity, noteDurationBeats, picku
 import { choirOnTwoStaves, voiceNotes } from './editor';
 import { parseMusicXml } from './musicxml';
 import { decodeSheet, encodeSheet } from './sheet-url';
+import { isShortLink } from './short-link';
 import { normalizeSheet } from './score';
 
 export type ImportResult = { ok: true; sheet: Sheet } | { ok: false; error: string };
@@ -56,6 +57,7 @@ export function importScore(text: string): ImportResult {
         return { ok: true, sheet: (page.page.staves === 2 ? choirOnTwoStaves(sheet) : null) ?? sheet };
       }
     }
+    if (isShortLink(trimmed)) return { ok: false, error: 'Open this short link in the browser: it opens the score here' };
     return { ok: false, error: 'Paste a share link, a saved score, MusicXML or page text' };
   } catch (error) {
     return { ok: false, error: error instanceof Error && error.message ? error.message : 'Import failed' };

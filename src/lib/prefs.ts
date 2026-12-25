@@ -25,6 +25,7 @@ export const PREF_KEYS = {
   mode: 'hangvilla-mode',
   libraryOrder: 'hangvilla-library-order',
   midi: 'hangvilla-midi',
+  lastBackup: 'hangvilla-last-backup',
 } as const;
 
 export type PrefName = keyof typeof PREF_KEYS;

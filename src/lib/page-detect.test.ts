@@ -40,4 +40,24 @@ describe('detectPage', () => {
     expect(rows[0].x).toBeCloseTo(40 / W, 2);
     expect(rows[0].height).toBeCloseTo(64 / H, 2);
   });
+
+  test('sees which staffs a line at the left joins', () => {
+    const { gray: one, W, H } = page([0, 2, 4]);
+    const stacked = (join: boolean) => {
+      const gray = new Uint8Array(W * H * 3);
+      for (let i = 0; i < 3; i++) gray.set(one, i * W * H);
+      // From the first staff (lines from y=100) to the second (one page lower), leaning a little.
+      if (join) for (let y = 100; y <= H + 164; y++) for (let x = 0; x < 3; x++) gray[y * W + 40 + x + Math.round((y - 100) / 90)] = 20;
+      return detectPage(gray, W, H * 3);
+    };
+    expect(stacked(false).joined).toEqual([false, false]);
+    expect(stacked(true).joined).toEqual([true, false]);
+  });
+
+  test('a melody is one voice on every staff', () => {
+    const { gray, W, H } = page([0, 2, 4]);
+    const detection = detectPage(gray, W, H);
+    const two = { ...detection, staffs: [detection.staffs[0], detection.staffs[0]] };
+    expect(detectionToRows(two, 'melody', choirVoiceClef).map(row => row.voice)).toEqual(['soprano', 'soprano']);
+  });
 });

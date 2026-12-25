@@ -53,6 +53,11 @@ export interface PageDetection {
   staffs: DetectedStaff[];
   heads: DetectedHead[];
   barlines: DetectedBarline[];
+  /**
+   * For each staff but the last: a line at the left edge joins it to the next one, as it does
+   * the staffs that sound together. (Left out by readings kept from before this was looked at.)
+   */
+  joined?: boolean[];
 }
 
 export interface DetectOptions {
@@ -477,6 +482,34 @@ function findBarlines(ink: Ink, staff: StaffModel, heads: RawHead[]): number[] {
   return bars;
 }
 
+/**
+ * Whether the line at the start of a system runs from `upper` down to `lower`. It leans when
+ * the page was photographed at an angle, and a worn print has gaps in it.
+ */
+function areJoined(ink: Ink, upper: StaffModel, lower: StaffModel): boolean {
+  const sp = upper.spacing;
+  const from = upper.line(upper.left, 4) + sp * 0.3;
+  const to = lower.line(lower.left, 0) - sp * 0.3;
+  if (to - from < sp) return false;
+  const reach = Math.ceil(sp * 2);
+  const lean = Math.ceil(sp * 0.6);
+  for (let start = -reach; start <= reach; start++) {
+    for (let end = start - lean; end <= start + lean; end++) {
+      let inked = 0;
+      let gap = 0;
+      let longest = 0;
+      for (let y = Math.ceil(from); y < to; y++) {
+        const at = (y - from) / (to - from);
+        const x = upper.left + start + (lower.left + end - upper.left - start) * at;
+        if (ink.at(x, y) || ink.at(x - 1, y) || ink.at(x + 1, y)) { inked++; gap = 0; } else longest = Math.max(longest, ++gap);
+        if (longest > sp) break;
+      }
+      if (longest <= sp && inked >= (to - from) * 0.85) return true;
+    }
+  }
+  return false;
+}
+
 // ─────────────────────────────────────────────────────────── page
 
 /** Detect staffs, note heads and barlines on an 8-bit grayscale page. */
@@ -547,13 +580,24 @@ export function detectPage(gray: Uint8Array, width: number, height: number, opti
     for (const x of findBarlines(ink, staff, found)) barlines.push({ staff: staffIndex, x });
   });
 
-  return { width, height, staffs, heads, barlines };
+  const models = staffs.map(model);
+  const joined = models.slice(1).map((staff, index) => areJoined(ink, models[index], staff));
+  return { width, height, staffs, heads, barlines, joined };
 }
 
 // ─────────────────────────────────────────────────────────── rows for the tracer
 
-/** How the voices sit on the staffs: hymn style (S+A on the upper staff, T+B on the lower) or one voice per staff. */
-export type DetectLayout = 'satb-2' | 'one-per-staff';
+/**
+ * How the voices sit on the staffs: hymn style (S+A on the upper staff, T+B on the lower), one
+ * voice per staff (S, A, T, B, then again), or a single voice whose staffs follow one another.
+ */
+export type DetectLayout = 'satb-2' | 'one-per-staff' | 'melody';
+
+/** How many staffs of the page sound together. */
+export const staffsPerSystem = (layout: DetectLayout): number => ({ 'satb-2': 2, 'one-per-staff': 4, melody: 1 })[layout];
+
+/** Whose melody it is, by its clef. */
+export const melodyVoice = (clef: Clef | undefined): ChoirVoice => clef === 'bass' ? 'bass' : clef === 'treble8' ? 'tenor' : 'soprano';
 
 export interface DetectedRowPlan {
   voice: ChoirVoice;
@@ -581,6 +625,8 @@ export function detectionToRows(
   detection: PageDetection,
   layout: DetectLayout,
   clefFor: (voice: ChoirVoice) => Clef,
+  /** The voice of a one-voice page. */
+  single: ChoirVoice = 'soprano',
 ): DetectedRowPlan[] {
   const { width: W, height: H } = detection;
   const plans: DetectedRowPlan[] = [];
@@ -611,9 +657,9 @@ export function detectionToRows(
   const markOf = (head: DetectedHead) => ({ x: head.x / W, staffStep: head.step, duration: head.duration, dotted: head.dotted });
   const barMarks = (xs: number[]) => xs.map(x => ({ x: x / W, staffStep: 4, duration: '4' as Duration, dotted: false, barline: true }));
 
-  if (layout === 'one-per-staff') {
+  if (layout !== 'satb-2') {
     detection.staffs.forEach((staff, index) => {
-      const voice = SATB[index % 4];
+      const voice = layout === 'melody' ? single : SATB[index % 4];
       const heads = detection.heads.filter(head => head.staff === index);
       // One voice: the top note of each chord.
       const tops = new Map<number, DetectedHead>();

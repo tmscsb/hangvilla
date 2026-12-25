@@ -2,7 +2,7 @@
 /**
  * Read a photographed or scanned page of a choir score into Hangvilla, cheaply.
  *
- *   bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|one-per-staff] [--title "…"] [--out DIR] [--no-reader]
+ *   bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|one-per-staff|melody] [--title "…"] [--out DIR] [--no-reader]
  *     Reads the page with the app's note reader (src/lib/omr: homr's model, see
  *     omr-models/README.md), cross-checked by Hangvilla's own Auto-detect, and writes to DIR:
  *       page.txt     every voice as short note text, bar by bar, plus the bars to check
@@ -26,7 +26,7 @@ import { compareReadings, readDetection, type BarBox } from '../src/lib/page-rea
 import { buildPageReading, readPageSymbols, type PageSymbols } from '../src/lib/omr/reader';
 import type { StaffReader } from '../src/lib/omr/tromr';
 import { checkPage, formatPageText, pageTextToSheet, parsePageText, type BarProblem } from '../src/lib/score-text';
-import { encodeSheet } from '../src/lib/sheet-url';
+import { linkCodeOf } from '../src/lib/sheet-url';
 import { flattenLighting } from '../src/lib/page-enhance';
 import { encodePngRgb } from './png';
 
@@ -57,17 +57,17 @@ async function writeOutputs(dir: string, text: string): Promise<{ problems: BarP
   const problems = checkPage(parsed.page);
   const sheet = pageTextToSheet(parsed.page);
   await Bun.write(join(dir, 'score.json'), JSON.stringify(sheet, null, 1));
-  await Bun.write(join(dir, 'link.txt'), `${SITE}/?s=${encodeSheet(sheet)}\n`);
+  await Bun.write(join(dir, 'link.txt'), `${SITE}/?s=${linkCodeOf(sheet)}\n`);
   return { problems };
 }
 
 async function read(args: string[]): Promise<void> {
   const photo = args.find(value => !value.startsWith('--') && !args[args.indexOf(value) - 1]?.startsWith('--'));
-  if (!photo) fail('Usage: bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|one-per-staff] [--title "…"] [--out DIR]');
+  if (!photo) fail('Usage: bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|one-per-staff|melody] [--title "…"] [--out DIR]');
   const key = Number(arg(args, 'key') ?? 0);
   const [beats, unit] = (arg(args, 'time') ?? '4/4').split('/').map(Number);
   const time: [number, number] = [beats || 4, unit || 4];
-  const layout = arg(args, 'layout') === 'one-per-staff' ? 'one-per-staff' : 'satb-2';
+  const layout = (['one-per-staff', 'melody'] as const).find(choice => choice === arg(args, 'layout')) ?? 'satb-2';
   const out = resolve(arg(args, 'out') ?? join(dirname(photo), `${basename(photo).replace(/\.[^.]+$/, '')}-read`));
   mkdirSync(out, { recursive: true });
 

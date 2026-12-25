@@ -32,7 +32,8 @@ import { beginGesture, createHistory, endGesture, record, redo, undo, type Histo
 import { focusTargets, partKey, scoreParts, sheetWithoutParts, unusedRoles, type OthersLevel, type PlaybackFocus, type Voice } from '$lib/parts';
 import { normalizeSheet } from '$lib/score';
 import { normalizeWorkspace, type StoredWorkspace } from '$lib/workspace-storage';
-import type { LibraryStore } from '$lib/library-storage';
+import type { DeletedScore, LibraryStore } from '$lib/library-storage';
+import { mergeBackup } from '$lib/backup';
 import { deleteTraceProject } from '$lib/trace-storage';
 import { deleteReadingCheck } from '$lib/reading-check.svelte';
 
@@ -41,6 +42,10 @@ export type { PlaybackFocus, OthersLevel };
 const SEGMENT_CLIPBOARD_KIND = 'hangvilla.segment';
 
 const SAVE_DELAY_MS = 400;
+/** How long a deleted score can be brought back. */
+export const KEEP_DELETED_DAYS = 30;
+/** Scores that could not be read when the app opened are looked for again this often. */
+const LOOK_AGAIN_MS = 2000;
 
 /**
  * Copied music: a block of bars (staff by staff), or a run of notes of one part, with the
@@ -58,7 +63,8 @@ function countOf(count: number, one: string): string {
   return `${count} ${one}${count === 1 ? '' : 's'}`;
 }
 
-type Snapshot = { sheets: Sheet[]; currentSheetId: string; cursor: Cursor; pageLayout: PageLayout };
+/** One undo step: of one score. Undo never adds, removes or switches scores. */
+type Snapshot = { sheet: Sheet; cursor: Cursor; pageLayout: PageLayout };
 
 export interface Notice {
   id: number;
@@ -157,12 +163,16 @@ export class AppState {
   /** Sounds pitches the user just entered or selected (set by the app shell). */
   onAudition: (midis: number[]) => void = () => {};
 
-  private history = $state.raw<History<Snapshot>>(createHistory(150));
+  /** Undo history, by score id. */
+  private histories = $state.raw<Record<string, History<Snapshot>>>({});
+  /** Scores deleted in the last days, latest first (read when the scores drawer opens). */
+  deletedScores = $state.raw<DeletedScore[]>([]);
+  /** The browser has promised not to clear the scores by itself; null while not known. */
+  storageKept = $state<boolean | null>(null);
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private library: LibraryStore | undefined;
   private saveRun = 0;
-  private askedToPersist = false;
 
   constructor(workspace: StoredWorkspace) {
     this.show(workspace);
@@ -173,7 +183,19 @@ export class AppState {
     this.currentSheetId = workspace.currentSheetId;
     this.lastSavedAt = workspace.updatedAt;
     this.cursor = initialCursor(this.currentSheet);
-    this.history = createHistory(150);
+    this.histories = {};
+  }
+
+  private historyOf(id: string): History<Snapshot> {
+    return this.histories[id] ?? createHistory(150);
+  }
+
+  private get history(): History<Snapshot> {
+    return this.historyOf(this.currentSheet.id);
+  }
+
+  private setHistory(id: string, history: History<Snapshot>): void {
+    this.histories = { ...this.histories, [id]: history };
   }
 
   /** Open this device's library (once, before the app is shown) and save into it from now on. */
@@ -187,6 +209,39 @@ export class AppState {
     // The voice practised last time, if this score has it (otherwise every part would be "the others").
     const practised = readChoice('practisedPart', ['all', ...CHOIR_VOICES], 'all');
     this.playbackFocus = focusTargets(this.currentSheet).some(target => target.focus === practised) ? practised : 'all';
+    void this.keepStorage();
+    void this.readDeleted(true);
+    if (loaded.problem) {
+      this.notify('Some scores could not be opened yet. They are safe on this device; trying again…', 'warn');
+      this.lookAgain();
+    }
+  }
+
+  private lookAgain(): void {
+    setTimeout(() => { void this.refresh().then(read => { if (!read) this.lookAgain(); }); }, LOOK_AGAIN_MS);
+  }
+
+  /**
+   * Catch up with what another open copy of the app saved (the installed app and a browser
+   * tab share their scores). Returns whether the scores could be read.
+   */
+  async refresh(): Promise<boolean> {
+    try {
+      const news = await this.library?.refresh(() => this.sheets);
+      if (!news) return true;
+      const before = this.currentSheet;
+      this.sheets = news.sheets;
+      const times = { ...this.sheetTimes };
+      for (const [id, time] of Object.entries(news.changed)) times[id] = Math.max(times[id] ?? 0, time);
+      this.sheetTimes = times;
+      if (!news.sheets.some(sheet => sheet.id === this.currentSheetId)) this.currentSheetId = news.sheets[0].id;
+      if (this.currentSheet.id !== before.id) this.cursor = initialCursor(this.currentSheet);
+      else if (this.currentSheet !== before) this.cursor = normalizeCursor(this.currentSheet, this.cursor);
+      if (news.unsaved) this.scheduleSave();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // ───────────────────────────── reads
@@ -380,7 +435,7 @@ export class AppState {
     if (!library) return true;
     let journalError = '';
     try {
-      library.journal(this.sheets, this.currentSheetId);
+      library.journal(this.sheets, this.currentSheetId, this.sheetTimes);
     } catch (error) {
       journalError = error instanceof Error ? error.message : 'Browser storage is unavailable';
     }
@@ -399,15 +454,13 @@ export class AppState {
       // The journal still holds the changes when only the files could not be written.
       error => { if (run === this.saveRun) done(journalError && (error instanceof Error ? error.message : 'Could not save on this device')); },
     );
-    this.keepStorage();
     return true;
   }
 
-  /** Ask the browser (once) not to clear the scores when the device runs low on space. */
-  private keepStorage(): void {
-    if (this.askedToPersist || typeof navigator === 'undefined') return;
-    this.askedToPersist = true;
-    void navigator.storage?.persist?.().catch(() => false);
+  /** Ask the browser not to clear the scores when the device runs low on space. */
+  private async keepStorage(): Promise<void> {
+    if (typeof navigator === 'undefined') return;
+    this.storageKept = await navigator.storage?.persist?.().catch(() => false) ?? false;
   }
 
   private touch(...ids: string[]): void {
@@ -422,25 +475,20 @@ export class AppState {
   }
 
   private snapshot(): Snapshot {
-    return { sheets: this.sheets, currentSheetId: this.currentSheetId, cursor: this.cursor, pageLayout: this.lastPageLayout };
+    return { sheet: this.currentSheet, cursor: this.cursor, pageLayout: this.lastPageLayout };
   }
 
-  /** Replace all sheets; records one undo step when anything changed. */
-  private setSheets(next: Sheet[]): boolean {
-    if (next.length === this.sheets.length && next.every((sheet, index) => sheet === this.sheets[index])) return false;
-    if (JSON.stringify(next) === JSON.stringify(this.sheets)) return false;
-    this.history = record(this.history, this.snapshot());
-    const before = new Map(this.sheets.map(sheet => [sheet.id, sheet]));
-    this.sheets = next;
-    this.touch(...next.filter(sheet => before.get(sheet.id) !== sheet).map(sheet => sheet.id));
+  /** Put new scores into the library. Not an undo step: only deleting takes a score away. */
+  private addSheets(sheets: Sheet[]): void {
+    this.sheets = [...this.sheets, ...sheets];
+    this.touch(...sheets.map(sheet => sheet.id));
     this.scheduleSave();
-    return true;
   }
 
   private setCurrentSheet(next: Sheet): boolean {
     const current = this.currentSheet;
     if (next === current || JSON.stringify(next) === JSON.stringify(current)) return false;
-    this.history = record(this.history, this.snapshot());
+    this.setHistory(current.id, record(this.history, this.snapshot()));
     this.sheets = this.sheets.map(sheet => sheet.id === current.id ? next : sheet);
     this.touch(current.id);
     this.scheduleSave();
@@ -462,11 +510,11 @@ export class AppState {
 
   /** Group the changes of a gesture (e.g. dragging a note) into one undo step. */
   beginGesture(): void {
-    this.history = beginGesture(this.history, this.snapshot());
+    this.setHistory(this.currentSheet.id, beginGesture(this.history, this.snapshot()));
   }
 
   endGesture(): void {
-    this.history = endGesture(this.history);
+    this.setHistory(this.currentSheet.id, endGesture(this.history));
   }
 
   undo(): void {
@@ -480,11 +528,10 @@ export class AppState {
   }
 
   private restore(history: History<Snapshot>, snapshot: Snapshot): void {
-    this.history = history;
-    const before = new Map(this.sheets.map(sheet => [sheet.id, sheet]));
-    this.touch(...snapshot.sheets.filter(sheet => before.get(sheet.id) !== sheet).map(sheet => sheet.id));
-    this.sheets = snapshot.sheets;
-    this.currentSheetId = snapshot.currentSheetId;
+    const { id } = snapshot.sheet;
+    this.setHistory(id, history);
+    this.sheets = this.sheets.map(sheet => sheet.id === id ? snapshot.sheet : sheet);
+    this.touch(id);
     this.cursor = normalizeCursor(this.currentSheet, snapshot.cursor);
     this.rememberPageLayout(snapshot.pageLayout);
     this.scheduleSave();
@@ -504,7 +551,7 @@ export class AppState {
 
   addSheet(title: string): void {
     const sheet = createNewSheet(title || 'Untitled');
-    this.setSheets([...this.sheets, sheet]);
+    this.addSheets([sheet]);
     this.selectSheet(sheet.id);
     this.setMode('edit');
   }
@@ -512,31 +559,84 @@ export class AppState {
   duplicateSheet(id: string): void {
     const source = this.sheets.find(sheet => sheet.id === id);
     if (!source) return;
-    this.setSheets([...this.sheets, copySheet(source)]);
+    this.addSheets([copySheet(source)]);
   }
 
-  deleteSheet(id: string): void {
-    if (this.sheets.length <= 1) return;
+  /** Move a score to the recently deleted ones, where it stays for KEEP_DELETED_DAYS. */
+  async deleteSheet(id: string): Promise<void> {
     const index = this.sheets.findIndex(sheet => sheet.id === id);
-    const nextId = this.sheets[index === 0 ? 1 : index - 1]?.id ?? this.sheets[0].id;
-    this.setSheets(this.sheets.filter(sheet => sheet.id !== id));
+    const sheet = this.sheets[index];
+    if (!sheet || this.sheets.length <= 1) return;
+    const nextId = this.sheets[index === 0 ? 1 : index - 1].id;
+    const removed = this.library?.remove(sheet);
     if (this.currentSheetId === id) this.selectSheet(nextId);
-    void deleteTraceProject(id).catch(() => { /* score deletion must still succeed without browser storage */ });
-    void deleteReadingCheck(id);
+    this.sheets = this.sheets.filter(candidate => candidate.id !== id);
+    this.scheduleSave();
+    try {
+      await removed;
+    } catch {
+      this.addSheets([sheet]);
+      this.notify(`“${sheet.title}” could not be deleted just now`, 'warn');
+    }
+    await this.readDeleted();
+  }
+
+  /** Read the recently deleted scores; `tidy` also lets go of those deleted long ago, with their photos. */
+  async readDeleted(tidy = false): Promise<void> {
+    const entries = await this.library?.deleted().catch(() => []) ?? [];
+    const until = Date.now() - KEEP_DELETED_DAYS * 24 * 60 * 60_000;
+    this.deletedScores = entries.filter(entry => entry.deletedAt > until);
+    if (tidy) for (const entry of entries) if (entry.deletedAt <= until) await this.forgetSheet(entry.sheet.id);
+  }
+
+  async restoreSheet(id: string): Promise<void> {
+    const sheet = await this.library?.restore(id).catch(() => null);
+    if (!sheet) {
+      this.notify('This score could not be brought back just now', 'warn');
+      return;
+    }
+    this.sheets = [...this.sheets.filter(candidate => candidate.id !== id), sheet];
+    this.touch(id);
+    this.scheduleSave();
+    this.notify(`“${sheet.title}” is back in your scores`);
+    await this.readDeleted();
+  }
+
+  /** Delete a recently deleted score for good, with its photos. */
+  async forgetSheet(id: string): Promise<void> {
+    await this.library?.forget(id).catch(() => {});
+    this.deletedScores = this.deletedScores.filter(entry => entry.sheet.id !== id);
+    if (this.sheets.some(sheet => sheet.id === id)) return; // it lives on: the photos are still its own
+    await deleteTraceProject(id).catch(() => { /* nothing kept */ });
+    await deleteReadingCheck(id);
   }
 
   renameSheet(id: string, title: string): void {
     const value = title.trim();
     if (!value) return;
-    this.setSheets(this.sheets.map(sheet => sheet.id === id ? { ...sheet, title: value } : sheet));
+    if (!this.sheets.some(sheet => sheet.id === id && sheet.title !== value)) return;
+    this.sheets = this.sheets.map(sheet => sheet.id === id ? { ...sheet, title: value } : sheet);
+    this.touch(id);
+    this.scheduleSave();
   }
 
   /** Add a normalised score (from interchange.ts) under a fresh id and open it. */
   addImportedSheet(sheet: Sheet): Sheet {
     const imported = { ...sheet, id: genId() };
-    this.setSheets([...this.sheets, imported]);
+    this.addSheets([imported]);
     this.selectSheet(imported.id);
+    this.saveNow(); // a score just read or received is on the device at once
     return imported;
+  }
+
+  /** Bring in the scores of a backup file. Nothing here is replaced or removed. */
+  addBackup(backup: Sheet[]): void {
+    const { added, present } = mergeBackup(this.sheets, backup);
+    if (added.length) {
+      this.addSheets(added);
+      this.saveNow();
+    }
+    this.notify([added.length ? `${countOf(added.length, 'score')} brought back` : '', present ? `${present} already here` : ''].filter(Boolean).join(', '));
   }
 
   exportSheet(id: string): string {

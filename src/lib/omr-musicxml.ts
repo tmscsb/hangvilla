@@ -8,6 +8,7 @@
  * new-system marks). It runs anywhere (no DOM), so the command line can use it.
  */
 import { CHOIR_VOICES, getMeasureCapacity, type ChoirVoice, type TimeSignature } from './music';
+import type { DetectLayout } from './page-detect';
 import type { BarBox } from './page-read';
 import { VOICE_LETTERS, type BarProblem, type PageText, type PageTextVoiceLine } from './score-text';
 
@@ -178,8 +179,8 @@ export interface OmrReading {
   slurs: BarProblem[];
 }
 
-/** Read OMR MusicXML (homr) into page text. `layout` as in Auto-detect. */
-export function readOmrMusicXml(xml: string, options: { layout?: 'satb-2' | 'one-per-staff'; title?: string; height?: number } = {}): OmrReading {
+/** Read OMR MusicXML (homr) into page text. `layout` as in Auto-detect; `single`: whose melody a one-voice page is. */
+export function readOmrMusicXml(xml: string, options: { layout?: DetectLayout; single?: ChoirVoice; title?: string; height?: number } = {}): OmrReading {
   return partsToReading(parseParts(xml), options);
 }
 
@@ -190,7 +191,7 @@ export function readOmrMusicXml(xml: string, options: { layout?: 'satb-2' | 'one
  */
 export function partsToReading(
   read: { parts: PartMeasure[][]; keySignature: number; timeSignature: TimeSignature; title?: string },
-  options: { layout?: 'satb-2' | 'one-per-staff'; title?: string; height?: number } = {},
+  options: { layout?: DetectLayout; single?: ChoirVoice; title?: string; height?: number } = {},
 ): OmrReading {
   const { parts, keySignature, timeSignature, title } = read;
   const layout = options.layout ?? (parts.length === 2 ? 'satb-2' : 'one-per-staff');
@@ -201,7 +202,7 @@ export function partsToReading(
       { voice: 'tenor', part: 1, which: 'upper' },
       { voice: 'bass', part: 1, which: 'lower' },
     ]
-    : CHOIR_VOICES.slice(0, parts.length).map((voice, part) => ({ voice, part, which: 'only' as const }));
+    : (layout === 'melody' ? [options.single ?? 'soprano'] : CHOIR_VOICES.slice(0, parts.length)).map((voice, part) => ({ voice, part, which: 'only' as const }));
 
   const first = parts[0] ?? [];
   const systems: number[][] = [];

@@ -53,6 +53,19 @@ it. Changing only the key signature leaves the notes as written, and the new sig
 - *Zoom* only magnifies the page on screen and never changes what is printed.
 - *Fill screen* (`AppState.scoreView` = `flow`): lines as wide as the screen instead of paper; not how it prints.
 
+**Library** (`library-storage.ts`): every score of this device. A score's file goes away only when
+the user deletes that score.
+- *Copy of the app*: Hangvilla open more than once (the installed app and a browser tab) on the same
+  library. Each *catches up* (`refresh`) when it comes to the front.
+- *Journal*: the scores a copy has not written to their files yet, kept in browser storage.
+- *Recently deleted*: deleted scores, kept for 30 days.
+- *Backup* (`backup.ts`): all scores in one file. Opening it adds what is missing and replaces nothing.
+
+**Share link** (`sheet-url.ts`): an address that carries the whole score. *Short link*
+(`short-link.ts`): an address at TinyURL that leads to it.
+
+**Undo** belongs to one score. It never adds, removes or switches scores.
+
 **Gesture**: a continuous user action (e.g. dragging a note) that counts as one undo step.
 
 **Trace project** (`trace-project.ts`, `trace-session.ts`): the photographed pages, staff rows and note marks the user draws when copying music from a picture. Applying it replaces parts of the score; bar changes stay.

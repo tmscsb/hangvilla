@@ -1,10 +1,13 @@
 import type { BarChanges, Sheet, Staff, Note, Measure, Clef, Duration, ChoirVoice, Accidental, NoteName, TimeSignature } from './music';
 import { barChanges, expressionOf, genId, keyAt, midiToNoteInKey, noteInKey, noteToMidiInKey, getMeasureCapacity, noteDurationBeats, packIntoMeasures, pickupBeats, withVerseLyric } from './music';
+import { deflateSync, inflateSync } from 'fflate';
 import { cleanText, normalizeBarChanges, normalizeEnding, normalizeExpression, isRecord } from './score';
 import { isDefaultPageLayout, normalizePageLayout, type PageLayout, type PageMeasure } from './page-layout';
 
 const DURATIONS: Duration[] = ['1', '2', '4', '8', '16'];
 const VERSION = 12;
+/** A link's bytes squeezed (raw deflate): this byte, then a link of another version. About a quarter as long. */
+const VERSION_SQUEEZED = 13;
 /** Written unless a score needs what version 12 added, so apps not yet updated still open its link. */
 const VERSION_WITH_TIME = 11;
 const SHARED_LYRICS_CODES = [undefined, 'between', 'between-and-below'] as const;
@@ -388,6 +391,10 @@ function decodeSheetV6(buf: Uint8Array, version = 6): Sheet {
 export function decodeSheet(encoded: string): Sheet | null {
   try {
     const buf = fromBase64Url(encoded);
+    if (buf[0] === VERSION_SQUEEZED) {
+      const inner = inflateSync(buf.subarray(1));
+      return inner[0] >= 6 && inner[0] <= VERSION ? decodeSheetV6(inner, inner[0]) : null;
+    }
     if (buf[0] >= 6 && buf[0] <= VERSION) return decodeSheetV6(buf, buf[0]);
     if (buf[0] === 1) return decodeSheetV1(buf);
     if (buf[0] !== 2 && buf[0] !== 3 && buf[0] !== 4 && buf[0] !== 5) return null;
@@ -494,10 +501,21 @@ function decodeSheetV1(buf: Uint8Array): Sheet | null {
   return { id: genId(), title, timeSignature, keySignature, tempo, staves };
 }
 
+/** The code of a share link: `encodeSheet`, squeezed when that makes it shorter. */
+export function linkCodeOf(sheet: Sheet): string {
+  const plain = encodeSheet(sheet);
+  const squeezed = deflateSync(fromBase64Url(plain), { level: 9 });
+  const bytes = new Uint8Array(squeezed.length + 1);
+  bytes[0] = VERSION_SQUEEZED;
+  bytes.set(squeezed, 1);
+  const code = toBase64Url(bytes);
+  return code.length < plain.length ? code : plain;
+}
+
 export function getShareUrl(sheet: Sheet): string {
   const url = new URL(window.location.href);
   url.search = '';
   url.hash = '';
-  url.searchParams.set('s', encodeSheet(sheet));
+  url.searchParams.set('s', linkCodeOf(sheet));
   return url.toString();
 }

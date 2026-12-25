@@ -16,6 +16,9 @@ export interface WorkspaceStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem?(key: string): void;
+  /** Listing the keys (the real browser storage has it; optional so small fakes need not). */
+  readonly length?: number;
+  key?(index: number): string | null;
 }
 
 export function normalizeWorkspace(value: unknown): StoredWorkspace {

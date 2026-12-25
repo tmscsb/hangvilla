@@ -24,6 +24,17 @@
         "--strictPort"
       ],
       "port": 5198
+    },
+    {
+      "name": "hangvilla-pages",
+      "runtimeExecutable": "bun",
+      "runtimeArgs": [
+        "run",
+        "pages:dev",
+        "--port",
+        "5197"
+      ],
+      "port": 5197
     }
   ]
 }

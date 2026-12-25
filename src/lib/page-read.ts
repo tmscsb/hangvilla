@@ -3,7 +3,7 @@
  * where each bar sits on the picture so the bars worth checking can be cut out and shown.
  */
 import { getMeasureCapacity, noteDurationBeats, staffStepToNote, type ChoirVoice, type Duration, type TimeSignature } from './music';
-import { detectionToRows, type DetectLayout, type DetectedRowPlan, type PageDetection } from './page-detect';
+import { detectionToRows, staffsPerSystem, type DetectLayout, type DetectedRowPlan, type PageDetection } from './page-detect';
 import { checkPage, type BarProblem, type PageText, type PageTextChange, type PageTextVoiceLine } from './score-text';
 
 export interface BarBox {
@@ -31,10 +31,9 @@ export interface ReadOptions {
   /** Where key or time change on this page, when that is known already. */
   changes?: PageTextChange[];
   layout?: DetectLayout;
+  /** The voice of a one-voice page (layout `melody`); soprano when left out. */
+  single?: ChoirVoice;
 }
-
-/** How many staffs of the page sound together. */
-const staffsPerSystem = (layout: DetectLayout) => (layout === 'satb-2' ? 2 : 4);
 
 /** For each staff found on the page: the bar of the page it starts with (0-based). */
 export function staffFirstBars(reading: PageReading, layout: DetectLayout, staffs: number): number[] {
@@ -54,7 +53,7 @@ export function readDetection(detection: PageDetection, options: ReadOptions = {
   const timeSignature = options.timeSignature === undefined ? [4, 4] as TimeSignature : options.timeSignature;
   // The clef a photographed page most likely prints, which can differ from the app's default
   // (choirVoiceClef): a tenor on a staff of its own is usually written in treble 8vb.
-  const plans = detectionToRows(detection, layout, voice => (voice === 'tenor' ? 'treble8' : voice === 'bass' ? 'bass' : 'treble'));
+  const plans = detectionToRows(detection, layout, voice => (voice === 'tenor' ? 'treble8' : voice === 'bass' ? 'bass' : 'treble'), options.single);
   const perSystem = staffsPerSystem(layout);
   const staffsPerPlan = layout === 'satb-2' ? 0.5 : 1; // satb-2: two rows share a staff
   const systems: Array<{ plans: DetectedRowPlan[]; staffs: number[] }> = [];

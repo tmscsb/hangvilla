@@ -15,7 +15,7 @@
  */
 import { getMeasureCapacity, type Clef, type TimeSignature } from '../music';
 import { keyAlter, partsToReading, type PartMeasure } from '../omr-musicxml';
-import { detectPage, type DetectLayout, type PageDetection } from '../page-detect';
+import { detectPage, melodyVoice, staffsPerSystem, type DetectLayout, type PageDetection } from '../page-detect';
 import { compareReadings, readDetection, type BarBox } from '../page-read';
 import { checkPage, type BarProblem, type PageText } from '../score-text';
 import { flattenLighting } from '../page-enhance';
@@ -131,9 +131,15 @@ function mostCommon<T>(values: T[]): T | undefined {
   return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
 }
 
-/** Hymn style when the first staffs alternate treble and bass clef, else one voice per staff. */
-function guessLayout(clefs: Array<Clef | undefined>): DetectLayout {
+/**
+ * One voice when no two staffs are joined and none stands in another clef than the rest (a
+ * song sheet: every staff goes on where the one above ended); hymn style when the first
+ * staffs alternate treble and bass clef; else one voice per staff.
+ */
+function guessLayout(clefs: Array<Clef | undefined>, joined: boolean[] = []): DetectLayout {
   const [first, second, third] = clefs;
+  const bass = clefs.filter(clef => clef === 'bass').length;
+  if (!joined.some(Boolean) && (!bass || bass === clefs.length)) return 'melody';
   if (first === 'treble' && second === 'bass') return 'satb-2';
   if (clefs.length >= 4 && first === 'treble' && second === 'treble' && third !== undefined) return 'one-per-staff';
   return 'satb-2';
@@ -147,9 +153,10 @@ export function buildPageReading(read: PageSymbols, options: PageReadingOptions 
   const keySignature = options.keySignature ?? foundKey;
   const staffs: StaffReading[] = read.staffs.map(symbols => readStaffSymbols(symbols, keySignature, identity));
 
-  const foundLayout = guessLayout(staffs.map(staff => staff.clef));
+  const foundLayout = guessLayout(staffs.map(staff => staff.clef), read.detection.joined);
   const layout = options.layout ?? foundLayout;
-  const perSystem = layout === 'satb-2' ? 2 : 4;
+  const perSystem = staffsPerSystem(layout);
+  const single = melodyVoice(staffs[0]?.clef);
 
   // A staff of a later system that shows another clef than the same staff of the first
   // system: hymns print clefs once, so that is the reader's guess for a staff without one.
@@ -194,9 +201,9 @@ export function buildPageReading(read: PageSymbols, options: PageReadingOptions 
   }
   const timeSignature = options.timeSignature === undefined ? foundTime : options.timeSignature;
 
-  const reading = partsToReading({ parts, keySignature, timeSignature, title: options.title }, { layout, title: options.title, height: read.height });
+  const reading = partsToReading({ parts, keySignature, timeSignature, title: options.title }, { layout, single, title: options.title, height: read.height });
   const clefOf = (part: number) => staffs[part]?.clef;
-  reading.page.clefs = layout === 'satb-2'
+  reading.page.clefs = layout === 'melody' ? { [single]: clefOf(0) ?? 'treble' } : layout === 'satb-2'
     ? { soprano: clefOf(0) ?? 'treble', alto: clefOf(0) ?? 'treble', tenor: clefOf(1) ?? 'bass', bass: clefOf(1) ?? 'bass' }
     : { soprano: clefOf(0) ?? 'treble', alto: clefOf(1) ?? 'treble', tenor: clefOf(2) ?? 'treble8', bass: clefOf(3) ?? 'bass' };
   // A pickup only counts when the bar really is short (the time signature may have been chosen).
@@ -204,7 +211,7 @@ export function buildPageReading(read: PageSymbols, options: PageReadingOptions 
 
   const firstBarOf = (system: number) => reading.boxes.find(box => box.system === system)?.bar ?? 1;
   const barAt = (system: number, position: number) => firstBarOf(system) + position - 1;
-  const second = readDetection(read.detection, { keySignature, timeSignature, layout });
+  const second = readDetection(read.detection, { keySignature, timeSignature, layout, single });
   const problems: BarProblem[] = [
     ...uneven.map(({ system, counts }) => ({
       bar: firstBarOf(system), system, position: 1,

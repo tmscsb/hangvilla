@@ -4,6 +4,7 @@ import { choirOnTwoStaves } from '../editor';
 import { buildPageReading, type PageSymbols } from './reader';
 import { buildScoreReading, joinPages, type ReadPageResult } from './score-from-pages';
 import symbols from '../fixtures/omr/magasztaljuk-page-2.symbols.json';
+import melodySymbols from '../fixtures/omr/csendes-melody.symbols.json';
 
 const found = { keySignature: 0, timeSignature: [4, 4] as [number, number], layout: 'satb-2' as const };
 
@@ -102,5 +103,29 @@ describe('a real page (Magasztaljuk Istenünket, page 2, as the note reader saw 
     expect(score.page.keySignature).toBe(0);
     expect(score.page.timeSignature).toEqual([3, 4]);
     expect(score.checks.some(check => /beats, the bar needs 3/.test(check.message))).toBe(true);
+  });
+});
+
+describe('a page with one voice (the melody of Csendes éj, three staffs)', () => {
+  const read = melodySymbols as unknown as PageSymbols;
+
+  test('is one voice, every staff going on where the one above ended', () => {
+    expect(buildPageReading(read).found).toEqual({ keySignature: -2, timeSignature: [6, 8], layout: 'melody' });
+    const score = buildScoreReading([read], { title: 'Csendes éj' });
+    expect(score.page.systems.map(system => system.map(line => line.voice))).toEqual([['soprano'], ['soprano'], ['soprano']]);
+    expect(score.bars).toBe(12);
+    expect(score.places).toHaveLength(12);
+    const sheet = pageTextToSheet(score.page);
+    expect(sheet.staves.map(staff => staff.choirVoice)).toEqual(['soprano']);
+    expect(sheet.staves[0].measures).toHaveLength(12);
+  });
+
+  test('staffs joined by a line are never taken for one voice', () => {
+    const joined = { ...read, detection: { ...read.detection, joined: [true, false] } };
+    expect(buildPageReading(joined).found.layout).not.toBe('melody');
+  });
+
+  test('the layout can still be chosen by hand', () => {
+    expect(buildScoreReading([read], { title: 't', layout: 'satb-2' }).page.systems[0].map(line => line.voice)).toEqual(['soprano', 'alto', 'tenor', 'bass']);
   });
 });

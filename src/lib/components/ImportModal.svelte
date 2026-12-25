@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
   import { importScore } from '$lib/interchange';
+  import { readBackup } from '$lib/backup';
   import X from '@lucide/svelte/icons/x';
   import FileUp from '@lucide/svelte/icons/file-up';
   import Upload from '@lucide/svelte/icons/upload';
@@ -27,6 +28,12 @@
   });
 
   function importText(payload: string): void {
+    const backup = readBackup(payload);
+    if (backup) {
+      app.addBackup(backup);
+      onClose();
+      return;
+    }
     const result = importScore(payload);
     if (!result.ok) {
       error = result.error;
