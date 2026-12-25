@@ -64,8 +64,8 @@
   const bpm = $derived(Math.round(tempoAt(app.currentSheet, app.playingMeasureIndex ?? app.cursorMeasureIndex) * app.tempoFactor));
 </script>
 
-<div class="bar" class:compact role="toolbar" aria-label="Playback and practice">
-  <button class="play" class:playing={app.isPlaying} onclick={play} title={app.isPlaying ? 'Stop (Space)' : `Play from measure ${app.cursorMeasureIndex + 1} (Space)`}>
+<div class={['bar', { compact }]} role="toolbar" aria-label="Playback and practice">
+  <button class={['play', { playing: app.isPlaying }]} onclick={play} title={app.isPlaying ? 'Stop (Space)' : `Play from measure ${app.cursorMeasureIndex + 1} (Space)`}>
     {#if app.isPlaying}<Square size={15} fill="currentColor" />{:else}<Play size={16} fill="currentColor" />{/if}
     {#if !compact}<span>{app.isPlaying ? 'Stop' : `Play${app.cursorMeasureIndex > 0 ? ` from m.${app.cursorMeasureIndex + 1}` : ''}`}</span>{/if}
   </button>
@@ -74,9 +74,9 @@
   <div class="sep"></div>
 
   <div class="chips" role="group" aria-label="Part to practise">
-    <button class="chip" class:on={app.playbackFocus === 'all'} onclick={() => app.setPlaybackFocus('all')} title="Everyone at full volume">All</button>
+    <button class={['chip', { on: app.playbackFocus === 'all' }]} onclick={() => app.setPlaybackFocus('all')} title="Everyone at full volume">All</button>
     {#each chips as chip (chip.key)}
-      <button class="chip" class:on={chip.active} onclick={chip.select} title={chip.title}>{chip.label}</button>
+      <button class={['chip', { on: chip.active }]} onclick={chip.select} title={chip.title}>{chip.label}</button>
     {/each}
   </div>
 
@@ -84,7 +84,7 @@
     <div class="chips others" role="group" aria-label="Other parts">
       <span class="muted-label">others</span>
       {#each LEVELS as level (level.value)}
-        <button class="chip small" class:on={app.othersLevel === level.value} onclick={() => app.setOthersLevel(level.value)}>{level.label}</button>
+        <button class={['chip small', { on: app.othersLevel === level.value }]} onclick={() => app.setOthersLevel(level.value)}>{level.label}</button>
       {/each}
     </div>
   {/if}
@@ -92,8 +92,7 @@
   {#if parts.length > 1 || verses.length > 1}
     <div class="sep"></div>
     <button
-      class="icon"
-      class:on={anyHidden}
+      class={['icon', { on: anyHidden }]}
       onclick={() => { choosingParts = !choosingParts; }}
       title={anyHidden ? 'Some parts or verses are hidden' : 'Show or hide parts and verses on the page'}
       aria-label="Show or hide parts and verses"
@@ -103,10 +102,9 @@
       {#if parts.length > 1}
         <div class="chips" role="group" aria-label="Parts on the page">
           {#each parts as part (partKey(part))}
-            {@const shown = !hidden.includes(partKey(part))}
+            {const shown = $derived(!hidden.includes(partKey(part)))}
             <button
-              class="chip shows"
-              class:on={shown}
+              class={['chip shows', { on: shown }]}
               onclick={() => app.togglePartHidden(partKey(part))}
               title={shown ? `Hide ${part.label}` : `Show ${part.label}`}
               aria-pressed={shown}
@@ -118,10 +116,9 @@
         <div class="chips" role="group" aria-label="Verses on the page">
           <span class="muted-label verse-label">verse</span>
           {#each verses as verse (verse)}
-            {@const shown = !hiddenVerses.includes(verse)}
+            {const shown = $derived(!hiddenVerses.includes(verse))}
             <button
-              class="chip shows"
-              class:on={shown}
+              class={['chip shows', { on: shown }]}
               onclick={() => app.toggleVerseHidden(verse)}
               ondblclick={() => app.showOnlyVerse(verse)}
               title={`${shown ? 'Hide' : 'Show'} verse ${verse} (double-click: only this verse)`}
@@ -156,8 +153,8 @@
     {#if !compact}<span class="bpm">{bpm} bpm</span>{/if}
   </label>
 
-  <button class="icon" class:on={app.loopPlayback} onclick={() => { app.setLoopPlayback(!app.loopPlayback); }} title="Loop" aria-label="Loop" aria-pressed={app.loopPlayback}><Repeat size={16} /></button>
-  <button class="icon" class:on={app.metronome} onclick={() => { app.setMetronome(!app.metronome); }} title="Metronome click" aria-label="Metronome" aria-pressed={app.metronome}><Timer size={16} /></button>
+  <button class={['icon', { on: app.loopPlayback }]} onclick={() => { app.setLoopPlayback(!app.loopPlayback); }} title="Loop" aria-label="Loop" aria-pressed={app.loopPlayback}><Repeat size={16} /></button>
+  <button class={['icon', { on: app.metronome }]} onclick={() => { app.setMetronome(!app.metronome); }} title="Metronome click" aria-label="Metronome" aria-pressed={app.metronome}><Timer size={16} /></button>
 </div>
 
 <style>

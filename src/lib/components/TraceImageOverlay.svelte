@@ -1638,7 +1638,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 {/snippet}
 
 {#snippet keyStepper(compact: boolean)}
-  <div class="key-stepper" class:compact role="group" aria-label="Key signature">
+  <div class={['key-stepper', { compact }]} role="group" aria-label="Key signature">
     <button type="button" class="chip" onclick={() => stepKey(-1)} disabled={app.currentSheet.keySignature <= -7} aria-label="One more flat (or one less sharp)">♭</button>
     <span class="key-value" title={keyLabel(app.currentSheet.keySignature)}>{compact ? keyShort(app.currentSheet.keySignature) : keyLabel(app.currentSheet.keySignature)}</span>
     <button type="button" class="chip" onclick={() => stepKey(1)} disabled={app.currentSheet.keySignature >= 7} aria-label="One more sharp (or one less flat)">♯</button>
@@ -1648,7 +1648,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 {#snippet timeChips()}
   <div class="chip-group time-chips" role="group" aria-label="Time signature">
     {#each TIME_SIGNATURES as ts (timeSignatureKey(ts))}
-      <button type="button" class="chip text-chip" class:active={isTime(ts)} aria-pressed={isTime(ts)} onclick={() => app.setTimeSignature(ts)}>{timeSignatureLabel(ts)}</button>
+      <button type="button" class={['chip text-chip', { active: isTime(ts) }]} aria-pressed={isTime(ts)} onclick={() => app.setTimeSignature(ts)}>{timeSignatureLabel(ts)}</button>
     {/each}
   </div>
 {/snippet}
@@ -1668,8 +1668,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
       {#each CLEF_CHOICES as choice (choice.clef)}
         <button
           type="button"
-          class="chip text-chip"
-          class:active={selectedRow.clef === choice.clef}
+          class={['chip text-chip', { active: selectedRow.clef === choice.clef }]}
           aria-pressed={selectedRow.clef === choice.clef}
           title={`${choice.label} clef`}
           onclick={() => updateSelectedRow({ clef: choice.clef })}
@@ -1704,9 +1703,9 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
       <WandSparkles size={15} /> {detecting ? 'Reading the page…' : 'Auto-detect this page'}
     </button>
     <div class="chip-row" role="group" aria-label="How the voices sit on the staffs">
-      <button type="button" class="chip" class:active={detectLayout === 'satb-2'} onclick={() => chooseDetectLayout('satb-2')} title="Soprano + alto on the upper staff, tenor + bass on the lower">Hymn: S+A / T+B</button>
-      <button type="button" class="chip" class:active={detectLayout === 'one-per-staff'} onclick={() => chooseDetectLayout('one-per-staff')} title="Each staff is one voice: soprano, alto, tenor, bass, then again">One voice per staff</button>
-      <button type="button" class="chip" class:active={detectLayout === 'melody'} onclick={() => chooseDetectLayout('melody')} title="Only a melody: every staff goes on where the one above ended">Melody only</button>
+      <button type="button" class={['chip', { active: detectLayout === 'satb-2' }]} onclick={() => chooseDetectLayout('satb-2')} title="Soprano + alto on the upper staff, tenor + bass on the lower">Hymn: S+A / T+B</button>
+      <button type="button" class={['chip', { active: detectLayout === 'one-per-staff' }]} onclick={() => chooseDetectLayout('one-per-staff')} title="Each staff is one voice: soprano, alto, tenor, bass, then again">One voice per staff</button>
+      <button type="button" class={['chip', { active: detectLayout === 'melody' }]} onclick={() => chooseDetectLayout('melody')} title="Only a melody: every staff goes on where the one above ended">Melody only</button>
     </div>
     {#if detectMessage}<p class="detect-message">{detectMessage}</p>{/if}
   </div>
@@ -1717,7 +1716,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
     <div class="chip-group">
       <span class="guide-label">View</span>
       {#each PAGE_VIEWS as item (item.view)}
-        <button type="button" class="chip text-chip" class:active={pageView === item.view} aria-pressed={pageView === item.view} title={item.title} onclick={() => setPageView(item.view)}>{item.label}</button>
+        <button type="button" class={['chip text-chip', { active: pageView === item.view }]} aria-pressed={pageView === item.view} title={item.title} onclick={() => setPageView(item.view)}>{item.label}</button>
       {/each}
       {#if enhancing}<span class="enhance-status" aria-live="polite">Enhancing…</span>{/if}
     </div>
@@ -1747,8 +1746,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
     {#each [0, 1, 2, 3] as count}
       <button
         type="button"
-        class="chip"
-        class:active={guideLines === count}
+        class={['chip', { active: guideLines === count }]}
         aria-pressed={guideLines === count}
         title={count ? `${count} dashed ledger line${count > 1 ? 's' : ''} above and below each row` : 'No extra lines'}
         onclick={() => setGuideLines(count)}
@@ -1759,12 +1757,11 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 {/snippet}
 
 {#snippet voiceChips(compact: boolean)}
-  <div class="voice-chips" class:compact role="group" aria-label="Voice for new rows">
+  <div class={['voice-chips', { compact }]} role="group" aria-label="Voice for new rows">
     {#each CHOIR_VOICES as voice}
       <button
         type="button"
-        class="chip voice-chip"
-        class:active={selectedVoice === voice}
+        class={['chip voice-chip', { active: selectedVoice === voice }]}
         style={`--voice-color:${voiceColor(voice)}`}
         aria-pressed={selectedVoice === voice}
         title={CHOIR_VOICE_LABELS[voice]}
@@ -1779,8 +1776,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
     {#each DURATIONS as duration}
       <button
         type="button"
-        class="chip icon-chip"
-        class:active={selectedDuration === duration.value}
+        class={['chip icon-chip', { active: selectedDuration === duration.value }]}
         aria-pressed={selectedDuration === duration.value}
         aria-label={duration.label}
         title={`${duration.label} (${duration.key})`}
@@ -1792,17 +1788,17 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 
 {#snippet modifierChips()}
   <div class="chip-group" role="group" aria-label="Note modifiers">
-    <button type="button" class="chip" class:active={dotMode} aria-pressed={dotMode} title="Dotted (.)" onclick={toggleDot}>
+    <button type="button" class={['chip', { active: dotMode }]} aria-pressed={dotMode} title="Dotted (.)" onclick={toggleDot}>
       <span class="dot-glyph" aria-hidden="true">♩.</span><span class="sr-only">Dotted</span>
     </button>
-    <button type="button" class="chip text-chip rest-chip" class:active={restMode} aria-pressed={restMode} aria-label="Rest" title="Rest / pause (0)" onclick={toggleRest}>{@render restIcon()}<span>Rest</span></button>
+    <button type="button" class={['chip text-chip rest-chip', { active: restMode }]} aria-pressed={restMode} aria-label="Rest" title="Rest / pause (0)" onclick={toggleRest}>{@render restIcon()}<span>Rest</span></button>
     {#if !isPhone}{@render barChip()}{/if}
-    <button type="button" class="chip text-chip" class:active={chordMode} aria-pressed={chordMode} title="Add to the previous note as a chord (c)" onclick={toggleChord}>Chord</button>
+    <button type="button" class={['chip text-chip', { active: chordMode }]} aria-pressed={chordMode} title="Add to the previous note as a chord (c)" onclick={toggleChord}>Chord</button>
   </div>
 {/snippet}
 
 {#snippet barChip()}
-  <button type="button" class="chip text-chip" class:active={barlineMode} aria-pressed={barlineMode} title="Tap the picture once to place a barline (b)" onclick={toggleBarlineMode}><span class="bar-glyph" aria-hidden="true">|</span>Bar</button>
+  <button type="button" class={['chip text-chip', { active: barlineMode }]} aria-pressed={barlineMode} title="Tap the picture once to place a barline (b)" onclick={toggleBarlineMode}><span class="bar-glyph" aria-hidden="true">|</span>Bar</button>
 {/snippet}
 
 {#snippet accidentalChips()}
@@ -1810,9 +1806,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
     {#each ACCIDENTALS as accidental}
       <button
         type="button"
-        class="chip"
-        class:text-chip={accidental.value === ''}
-        class:active={selectedAccidental === accidental.value}
+        class={['chip', { 'text-chip': accidental.value === '', active: selectedAccidental === accidental.value }]}
         aria-pressed={selectedAccidental === accidental.value}
         title={accidental.title}
         onclick={() => chooseAccidental(accidental.value)}
@@ -1823,7 +1817,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 
 {#snippet markActions()}
   <div class="chip-group" role="group" aria-label="Selected note">
-    <span class="mark-pill" class:last={!selectedMark}>
+    <span class={['mark-pill', { last: !selectedMark }]}>
       {#if activeMark && activeMarkRow}
         <small>{selectedMark ? 'Selected' : 'Last'}</small>{markLabel(activeMarkRow, activeMark)}
       {/if}
@@ -1837,13 +1831,13 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 
 {#snippet toolButtons(showLabels: boolean)}
   <div class="tool-switch" role="group" aria-label="Canvas tool">
-    <button type="button" class:active={tool === 'hand'} aria-pressed={tool === 'hand'} title="Hand: pan, select and adjust (H)" onclick={() => setTool('hand')}>
+    <button type="button" class={{ active: tool === 'hand' }} aria-pressed={tool === 'hand'} title="Hand: pan, select and adjust (H)" onclick={() => setTool('hand')}>
       <Hand size={17} />{#if showLabels}<span>Hand</span>{/if}
     </button>
-    <button type="button" class:active={tool === 'row'} aria-pressed={tool === 'row'} title="Draw a staff row (R)" onclick={() => setTool('row')}>
+    <button type="button" class={{ active: tool === 'row' }} aria-pressed={tool === 'row'} title="Draw a staff row (R)" onclick={() => setTool('row')}>
       <Rows3 size={17} />{#if showLabels}<span>Row</span>{/if}
     </button>
-    <button type="button" class:active={tool === 'note'} aria-pressed={tool === 'note'} title="Place notes (N)" onclick={() => setTool('note')}>
+    <button type="button" class={{ active: tool === 'note' }} aria-pressed={tool === 'note'} title="Place notes (N)" onclick={() => setTool('note')}>
       <Music2 size={17} />{#if showLabels}<span>Note</span>{/if}
     </button>
   </div>
@@ -1853,10 +1847,10 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
   {#if orderedRows.length}
     <div class="row-list">
       {#each orderedRows as row (row.id)}
-        {@const page = project?.pages.find(candidate => candidate.id === row.pageId)}
+        {const page = $derived(project?.pages.find(candidate => candidate.id === row.pageId))}
         <button
           type="button"
-          class:active={row.id === selectedRowId}
+          class={{ active: row.id === selectedRowId }}
           style={`--voice-color:${voiceColor(row.choirVoice)}`}
           onclick={() => focusRow(row)}
         >
@@ -1910,7 +1904,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
       <div class="preview-heading">
         <strong>{rowNames.get(selectedRow.id)} preview</strong>
         <span>{previewMeasures.length} measure{previewMeasures.length === 1 ? '' : 's'}</span>
-        <button type="button" class="chip text-chip play-chip" class:active={previewPlaying === 'row'} onclick={() => togglePreview('row')} disabled={!previewMeasures.length} aria-label={previewPlaying === 'row' ? 'Stop' : 'Play this row'}>
+        <button type="button" class={['chip text-chip play-chip', { active: previewPlaying === 'row' }]} onclick={() => togglePreview('row')} disabled={!previewMeasures.length} aria-label={previewPlaying === 'row' ? 'Stop' : 'Play this row'}>
           {#if previewPlaying === 'row'}<Square size={13} fill="currentColor" /> Stop{:else}<Play size={13} fill="currentColor" /> Play row{/if}
         </button>
       </div>
@@ -1936,12 +1930,12 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 {/snippet}
 
 {#snippet fileInputs(primary: boolean)}
-  <label class="button" class:button-primary={primary} class:button-secondary={!primary} class:disabled={importing}>
+  <label class={['button', { 'button-primary': primary, 'button-secondary': !primary, disabled: importing }]}>
     <FileUp size={16} /> {importing ? 'Preparing…' : project ? 'Replace source' : 'Choose image or PDF'}
     <input type="file" accept="image/*,application/pdf,.pdf" onchange={handleImport} disabled={importing} />
   </label>
   {#if coarse || isPhone}
-    <label class="button button-secondary" class:disabled={importing}>
+    <label class={['button button-secondary', { disabled: importing }]}>
       <Camera size={16} /> Take photo
       <input type="file" accept="image/*" capture="environment" onchange={handleImport} disabled={importing} />
     </label>
@@ -1965,8 +1959,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
     <rect class="glyph-fill" x={cx - ry * 1.1} y={cy - ry * 1.7} width={ry * 2.2} height={ry * 3.4} rx={ry * 0.5} />
   {:else}
     <ellipse
-      class="glyph-fill"
-      class:hollow={duration === '1' || duration === '2'}
+      class={['glyph-fill', { hollow: duration === '1' || duration === '2' }]}
       cx={cx} cy={cy} rx={ry * 1.35} ry={ry}
       transform={`rotate(-20 ${cx} ${cy})`}
     />
@@ -1993,7 +1986,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 <!-- ========================================================================== -->
 
 {#if app.traceOpen}
-  <div class="trace-backdrop" class:phone={isPhone} class:coarse role="presentation">
+  <div class={['trace-backdrop', { phone: isPhone, coarse }]} role="presentation">
     <div class="trace-workspace" role="dialog" aria-modal="true" aria-labelledby="trace-title">
       {#if isPhone}
         <header class="phone-header">
@@ -2001,7 +1994,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
           <div class="phone-title">
             <h2 id="trace-title">{project?.sourceName ?? 'Trace from a picture'}</h2>
             {#if project}
-              <span class:save-error={saveStatus === 'error'}>{saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save failed' : 'Saved with this score · reopen any time'}</span>
+              <span class={{ 'save-error': saveStatus === 'error' }}>{saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save failed' : 'Saved with this score · reopen any time'}</span>
             {/if}
           </div>
           {#if project && project.pages.length > 1}
@@ -2055,7 +2048,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
           {/if}
           <div class="header-actions">
             {#if project}
-              <span class:save-error={saveStatus === 'error'} class="save-state" title="Your picture, rows and notes are kept with this score on this device. Close any time and reopen with From picture to carry on.">
+              <span class={['save-state', { 'save-error': saveStatus === 'error' }]} title="Your picture, rows and notes are kept with this score on this device. Close any time and reopen with From picture to carry on.">
                 <Save size={13} /> {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save failed' : 'Saved with this score'}
               </span>
             {/if}
@@ -2100,7 +2093,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                 <div class="step-heading"><span>2</span><div><h3>Staff rows</h3><p>Top line → bottom line, one per voice</p></div></div>
                 {@render autoDetect()}
                 {@render voiceChips(false)}
-                <button type="button" class="button full-button" class:button-primary={tool !== 'row'} class:button-active={tool === 'row'} onclick={() => setTool('row')}>
+                <button type="button" class={['button full-button', { 'button-primary': tool !== 'row', 'button-active': tool === 'row' }]} onclick={() => setTool('row')}>
                   <Rows3 size={15} /> {tool === 'row' ? 'Drag over a staff…' : `Draw ${CHOIR_VOICE_LABELS[selectedVoice]} row`}
                 </button>
                 {@render guideChips(false)}
@@ -2108,9 +2101,9 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                 {@render rowSettings()}
               </section>
 
-              <section class="step-card" class:muted-step={!pageRows.length}>
+              <section class={['step-card', { 'muted-step': !pageRows.length }]}>
                 <div class="step-heading"><span>3</span><div><h3>Notes</h3><p>{selectedRow ? `${rowNames.get(selectedRow.id)} · ${markCounts.get(selectedRow.id) ?? 0} placed` : 'Pick a row'}</p></div></div>
-                <button type="button" class="button full-button" class:button-primary={tool !== 'note'} class:button-active={tool === 'note'} disabled={!pageRows.length} onclick={() => setTool('note')}>
+                <button type="button" class={['button full-button', { 'button-primary': tool !== 'note', 'button-active': tool === 'note' }]} disabled={!pageRows.length} onclick={() => setTool('note')}>
                   <Music2 size={15} /> {tool === 'note' ? 'Click the notes, left to right' : 'Place notes'}
                 </button>
                 <div class="control-label">Duration</div>
@@ -2150,7 +2143,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                   <button type="button" class="icon-button" onclick={() => zoomBy(1 / 1.25)} aria-label="Zoom out"><ZoomOut size={16} /></button>
                   <span class="zoom-label">{zoomPercent}%</span>
                   <button type="button" class="icon-button" onclick={() => zoomBy(1.25)} aria-label="Zoom in"><ZoomIn size={16} /></button>
-                  <button type="button" class="button button-secondary fit-button" class:button-active={fitMode} onclick={fitWidth} title="Fit width (F)"><Maximize2 size={14} /> Fit</button>
+                  <button type="button" class={['button button-secondary fit-button', { 'button-active': fitMode }]} onclick={fitWidth} title="Fit width (F)"><Maximize2 size={14} /> Fit</button>
                 </div>
                 <span class="canvas-hint">{hint}</span>
               </div>
@@ -2158,11 +2151,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 
             <div class="canvas-wrap">
               <div
-                class="canvas-scroll"
-                class:tool-hand={tool === 'hand'}
-                class:tool-row={tool === 'row'}
-                class:tool-note={tool === 'note'}
-                class:panning={gesture?.kind === 'pan' || gesture?.kind === 'pinch'}
+                class={['canvas-scroll', { 'tool-hand': tool === 'hand', 'tool-row': tool === 'row', 'tool-note': tool === 'note', panning: gesture?.kind === 'pan' || gesture?.kind === 'pinch' }]}
                 style={hoverCursor ? `cursor:${hoverCursor}` : ''}
                 bind:this={canvasEl}
                 role="application"
@@ -2187,10 +2176,10 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                       <!-- Playback highlight: small layers of their own above the picture, so a phone
                            does not repaint the whole page-sized overlay on every note. -->
                       {#each soundingMarks as mark (mark.id)}
-                        {@const row = rowsById.get(mark.rowId)}
+                        {const row = $derived(rowsById.get(mark.rowId))}
                         {#if row}
-                          {@const point = markPoint(row, mark)}
-                          {@const size = Math.max(row.height * stageHeight * 0.5, coarse ? 22 : 16)}
+                          {const point = $derived(markPoint(row, mark))}
+                          {const size = $derived(Math.max(row.height * stageHeight * 0.5, coarse ? 22 : 16))}
                           <div
                             class="sounding-ring"
                             style={`width:${size * 1.25}px;height:${size}px;transform:translate(${point.x * stageWidth - size * 0.625}px,${point.y * stageHeight - size / 2}px)`}
@@ -2199,8 +2188,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                       {/each}
                       {#if ghost && ghostText}
                         <div
-                          class="ghost-label"
-                          class:touch={ghost.touch}
+                          class={['ghost-label', { touch: ghost.touch }]}
                           style={`left:${ghost.labelX}px;top:${ghost.labelY}px`}
                         >{ghostText}</div>
                       {/if}
@@ -2210,7 +2198,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
               </div>
               {@render statusBanners()}
               {#if isPhone}
-                <button type="button" class="trace-fab fit-fab" class:active={fitMode} onclick={fitWidth} aria-label="Fit page width"><Maximize2 size={18} /></button>
+                <button type="button" class={['trace-fab fit-fab', { active: fitMode }]} onclick={fitWidth} aria-label="Fit page width"><Maximize2 size={18} /></button>
               {/if}
             </div>
 
@@ -2283,7 +2271,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
                 <div class="dock-main">
                   {@render toolButtons(true)}
                   <div class="dock-actions">
-                    <button type="button" class="icon-button play-button" class:playing={previewPlaying === 'all'} onclick={() => togglePreview('all')} disabled={!noteCount} aria-label={previewPlaying === 'all' ? 'Stop' : 'Listen to everything traced'}>
+                    <button type="button" class={['icon-button play-button', { playing: previewPlaying === 'all' }]} onclick={() => togglePreview('all')} disabled={!noteCount} aria-label={previewPlaying === 'all' ? 'Stop' : 'Listen to everything traced'}>
                       {#if previewPlaying === 'all'}<Square size={17} fill="currentColor" />{:else}<Play size={18} fill="currentColor" />{/if}
                     </button>
                     <button type="button" class="icon-button" onclick={undo} disabled={!traceState.canUndo} aria-label="Undo"><Undo2 size={19} /></button>
@@ -2300,8 +2288,8 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
         </div>
 
         {#if isPhone}
-          <button type="button" class="sheet-scrim" class:open={sheetOpen} tabindex="-1" aria-label="Close panel" onclick={() => { sheetOpen = false; }}></button>
-          <section class="bottom-sheet" class:open={sheetOpen} aria-label="Rows, preview and apply" aria-hidden={!sheetOpen} inert={!sheetOpen}>
+          <button type="button" class={['sheet-scrim', { open: sheetOpen }]} tabindex="-1" aria-label="Close panel" onclick={() => { sheetOpen = false; }}></button>
+          <section class={['bottom-sheet', { open: sheetOpen }]} aria-label="Rows, preview and apply" aria-hidden={!sheetOpen} inert={!sheetOpen}>
             <div class="sheet-grip" aria-hidden="true"></div>
             <div class="sheet-header">
               <h3>Rows & preview</h3>
@@ -2355,14 +2343,14 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
 
 {#snippet pageOverlay(W: number, H: number)}
   {#each pageRows as row (row.id)}
-    {@const selected = row.id === selectedRowId}
-    {@const handles = rowHandlePoints(row)}
-    {@const x1 = row.x * W}
-    {@const x2 = (row.x + row.width) * W}
-    {@const topL = row.y * H}
-    {@const topR = (row.y + row.tilt) * H}
-    {@const h = row.height * H}
-    <g class="source-row" class:selected style={`--row-color:${voiceColor(row.choirVoice)}`}>
+    {const selected = $derived(row.id === selectedRowId)}
+    {const handles = $derived(rowHandlePoints(row))}
+    {const x1 = $derived(row.x * W)}
+    {const x2 = $derived((row.x + row.width) * W)}
+    {const topL = $derived(row.y * H)}
+    {const topR = $derived((row.y + row.tilt) * H)}
+    {const h = $derived(row.height * H)}
+    <g class={['source-row', { selected }]} style={`--row-color:${voiceColor(row.choirVoice)}`}>
       {#if selected && tool === 'note'}
         <polygon class="row-reach" points={rowBand(row, -4, 8, W, H)} />
       {/if}
@@ -2377,12 +2365,11 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
       {#if selected && tool !== 'note'}
         {#each Object.entries(handles) as [name, position] (name)}
           {#if position}
-            {@const bend = bendIndexOf(name as RowHandle)}
+            {const bend = $derived(bendIndexOf(name as RowHandle))}
             {#if bend !== null}
-              {@const r = unit * (coarse ? 10 : 6)}
+              {const r = $derived(unit * (coarse ? 10 : 6))}
               <rect
-                class="row-handle bend-handle"
-                class:active={activeBend === bend}
+                class={['row-handle bend-handle', { active: activeBend === bend }]}
                 x={position.x * W - r}
                 y={position.y * H - r}
                 width={r * 2}
@@ -2391,8 +2378,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
               />
             {:else}
               <circle
-                class="row-handle"
-                class:top={name === 'tl' || name === 'tr'}
+                class={['row-handle', { top: name === 'tl' || name === 'tr' }]}
                 cx={position.x * W}
                 cy={position.y * H}
                 r={unit * (coarse ? 10 : 6)}
@@ -2401,11 +2387,11 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
           {/if}
         {/each}
         {#if activeBend !== null}
-          {@const at = bendDeletePoint(row, activeBend)}
+          {const at = $derived(bendDeletePoint(row, activeBend))}
           {#if at}
-            {@const r = unit * (coarse ? 13 : 9)}
-            {@const bx = at.x * W}
-            {@const by = at.y * H}
+            {const r = $derived(unit * (coarse ? 13 : 9))}
+            {const bx = $derived(at.x * W)}
+            {const by = $derived(at.y * H)}
             <g class="bend-delete">
               <circle cx={bx} cy={by} {r} />
               <line x1={bx - r * 0.4} x2={bx + r * 0.4} y1={by - r * 0.4} y2={by + r * 0.4} />
@@ -2418,20 +2404,16 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
   {/each}
 
   {#each pageMarks as mark (mark.id)}
-    {@const row = rowsById.get(mark.rowId)}
+    {const row = $derived(rowsById.get(mark.rowId))}
     {#if row}
-      {@const point = markPoint(row, mark)}
-      {@const cx = point.x * W}
-      {@const cy = point.y * H}
-      {@const ry = Math.max((row.height * H) / 8 * 0.95, unit * (coarse ? 5.5 : 4))}
-      {@const isSelected = mark.id === selectedMarkId}
-      {@const showLabel = isSelected || ry * zoom >= 6}
+      {const point = $derived(markPoint(row, mark))}
+      {const cx = $derived(point.x * W)}
+      {const cy = $derived(point.y * H)}
+      {const ry = $derived(Math.max((row.height * H) / 8 * 0.95, unit * (coarse ? 5.5 : 4)))}
+      {const isSelected = $derived(mark.id === selectedMarkId)}
+      {const showLabel = $derived(isSelected || ry * zoom >= 6)}
       <g
-        class="trace-note"
-        class:selected={isSelected}
-        class:last={mark.id === lastPlacedId && !isSelected}
-        class:chord={mark.chord}
-        class:rest={mark.isRest}
+        class={['trace-note', { selected: isSelected, last: mark.id === lastPlacedId && !isSelected, chord: mark.chord, rest: mark.isRest }]}
       >
         {#if isSelected}<circle class="note-halo" cx={cx} cy={cy} r={Math.max(ry * 2.6, unit * (coarse ? 20 : 12))} />{/if}
         {#if mark.barline}
@@ -2451,11 +2433,11 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
   {/each}
 
   {#if ghost && gesture?.kind !== 'move-mark'}
-    {@const row = rowsById.get(ghost.rowId)}
+    {const row = $derived(rowsById.get(ghost.rowId))}
     {#if row}
-      {@const cx = ghost.x * W}
-      {@const cy = ghost.y * H}
-      {@const ry = Math.max((row.height * H) / 8 * 0.95, unit * (coarse ? 5.5 : 4))}
+      {const cx = $derived(ghost.x * W)}
+      {const cy = $derived(ghost.y * H)}
+      {const ry = $derived(Math.max((row.height * H) / 8 * 0.95, unit * (coarse ? 5.5 : 4)))}
       <g class="ghost-note">
         {#if barlineMode}
           <line class="barline-mark ghost-bar" x1={cx} x2={cx} y1={rowLineY(row, ghost.x, 0) * H} y2={rowLineY(row, ghost.x, 4) * H} />
@@ -2473,8 +2455,8 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
   {/if}
 
   {#if draftRow}
-    {@const x1 = draftRow.x * W}
-    {@const x2 = (draftRow.x + draftRow.width) * W}
+    {const x1 = $derived(draftRow.x * W)}
+    {const x2 = $derived((draftRow.x + draftRow.width) * W)}
     <g class="draft-row" style={`--row-color:${voiceColor(selectedVoice)}`}>
       <rect class="draft-body" x={x1} y={draftRow.y * H} width={x2 - x1} height={draftRow.height * H} />
       {#each [0, 1, 2, 3, 4] as line}

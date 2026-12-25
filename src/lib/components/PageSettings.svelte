@@ -41,7 +41,7 @@
 </script>
 
 {#if app.pageSettingsOpen}
-  <aside class="page-panel" class:phone aria-label="Page layout">
+  <aside class={['page-panel', { phone }]} aria-label="Page layout">
     <header>
       <h2>Page layout</h2>
       {#if app.pageCount}<span class="count">{app.pageCount} {app.pageCount === 1 ? 'page' : 'pages'}</span>{/if}
@@ -51,12 +51,12 @@
 
     <div class="switches">
       <div class="choice" role="group" aria-label="How the score is shown">
-        <button class:on={app.scoreView === 'page'} aria-pressed={app.scoreView === 'page'} onclick={() => app.setScoreView('page')} title="Exactly as it is printed">Paper</button>
-        <button class:on={app.scoreView === 'flow'} aria-pressed={app.scoreView === 'flow'} onclick={() => app.setScoreView('flow')} title="Lines as wide as the screen; the print does not look like this">Fill screen</button>
+        <button class={{ on: app.scoreView === 'page' }} aria-pressed={app.scoreView === 'page'} onclick={() => app.setScoreView('page')} title="Exactly as it is printed">Paper</button>
+        <button class={{ on: app.scoreView === 'flow' }} aria-pressed={app.scoreView === 'flow'} onclick={() => app.setScoreView('flow')} title="Lines as wide as the screen; the print does not look like this">Fill screen</button>
       </div>
       <div class="choice" role="group" aria-label="Paper size">
         {#each PAPERS as [value, label] (value)}
-          <button class:on={layout.paper === value} aria-pressed={layout.paper === value} onclick={() => app.setPageLayout({ paper: value })}>{label}</button>
+          <button class={{ on: layout.paper === value }} aria-pressed={layout.paper === value} onclick={() => app.setPageLayout({ paper: value })}>{label}</button>
         {/each}
       </div>
     </div>

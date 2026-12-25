@@ -78,7 +78,7 @@
 
 <svelte:window onpointerup={() => { pressed = null; }} />
 
-<div class="piano" class:paged>
+<div class={['piano', { paged }]}>
   {#if paged}
     <button class="octave-btn" onclick={() => shift(-1)} disabled={pageOctave <= 1} aria-label="Lower octaves">
       <ChevronLeft size={16} />
@@ -87,17 +87,16 @@
   <div class="keys-scroll" bind:this={scrollEl}>
     <div class="keys" style={`width:${whiteKeys.length * keyW}px;height:${keyH}px;`}>
       {#each whiteKeys as key (key.midi)}
+        {const marked = $derived(markedSet.has(key.midi))}
         <button
-          class="key-white"
-          class:pressed={pressed === key.midi}
-          class:marked={markedSet.has(key.midi)}
+          class={['key-white', { pressed: pressed === key.midi, marked }]}
           style={`left:${whiteX(key.whiteIndex)}px;width:${keyW - 1}px;height:${keyH}px;`}
           aria-label={`${key.name}${key.octave}`}
           tabindex="-1"
           onpointerdown={(event) => down(event, key)}
         >
           {#if hintClef}
-            {@const hint = keyHint(key.midi, hintClef, keySignature)}
+            {const hint = $derived(keyHint(key.midi, hintClef, keySignature))}
             {#if hint}
               <span class="hint" style={`top:${blackH + 3}px;`}><StaffHint {hint} width={keyW - 5} height={HINT_H} /></span>
             {/if}
@@ -106,17 +105,16 @@
         </button>
       {/each}
       {#each blackKeys as key (key.midi)}
+        {const marked = $derived(markedSet.has(key.midi))}
         <button
-          class="key-black"
-          class:pressed={pressed === key.midi}
-          class:marked={markedSet.has(key.midi)}
+          class={['key-black', { pressed: pressed === key.midi, marked }]}
           style={`left:${blackX(key)}px;width:${blackW}px;height:${blackH}px;`}
           aria-label={`${key.name} sharp ${key.octave}`}
           tabindex="-1"
           onpointerdown={(event) => down(event, key)}
         >
           {#if hintClef}
-            {@const hint = keyHint(key.midi, hintClef, keySignature)}
+            {const hint = $derived(keyHint(key.midi, hintClef, keySignature))}
             {#if hint}
               <span class="hint" style={`top:${blackH - HINT_H - 5}px;`}><StaffHint {hint} width={blackW - 2} height={HINT_H} inverted /></span>
             {/if}

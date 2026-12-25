@@ -81,47 +81,47 @@
   <div class="marks-set" role="group" aria-label="Dynamics">
     <span class="marks-title">Dynamics</span>
     {#each DYNAMIC_KEYS as { value, label } (value)}
-      <button class="mark-key" class:on={dynamic === value} aria-pressed={dynamic === value} disabled={!ready} onclick={() => app.run({ kind: 'dynamic', dynamic: value })} title={label} aria-label={label}><NoteIcon kind={value} size={24} /></button>
+      <button class={['mark-key', { on: dynamic === value }]} aria-pressed={dynamic === value} disabled={!ready} onclick={() => app.run({ kind: 'dynamic', dynamic: value })} title={label} aria-label={label}><NoteIcon kind={value} size={24} /></button>
     {/each}
-    <button class="mark-key" class:on={hasSpan(app.currentSheet, parts, 'hairpin', 'cresc')} disabled={!ready} onclick={() => app.run({ kind: 'hairpin', hairpin: 'cresc' })} title="Getting louder, over the selected notes (<)" aria-label="Crescendo"><NoteIcon kind="cresc" size={24} /></button>
-    <button class="mark-key" class:on={hasSpan(app.currentSheet, parts, 'hairpin', 'dim')} disabled={!ready} onclick={() => app.run({ kind: 'hairpin', hairpin: 'dim' })} title="Getting softer, over the selected notes (>)" aria-label="Diminuendo"><NoteIcon kind="dim" size={24} /></button>
+    <button class={['mark-key', { on: hasSpan(app.currentSheet, parts, 'hairpin', 'cresc') }]} disabled={!ready} onclick={() => app.run({ kind: 'hairpin', hairpin: 'cresc' })} title="Getting louder, over the selected notes (<)" aria-label="Crescendo"><NoteIcon kind="cresc" size={24} /></button>
+    <button class={['mark-key', { on: hasSpan(app.currentSheet, parts, 'hairpin', 'dim') }]} disabled={!ready} onclick={() => app.run({ kind: 'hairpin', hairpin: 'dim' })} title="Getting softer, over the selected notes (>)" aria-label="Diminuendo"><NoteIcon kind="dim" size={24} /></button>
   </div>
 
   <div class="marks-set" role="group" aria-label="On the notes">
     <span class="marks-title">Notes</span>
-    <button class="mark-key" class:on={hasSpan(app.currentSheet, parts, 'slur')} disabled={!ready} onclick={() => app.run({ kind: 'slur' })} title="Slur over the selected notes, or to the next note (S)" aria-label="Slur"><NoteIcon kind="slur" size={24} /></button>
+    <button class={['mark-key', { on: hasSpan(app.currentSheet, parts, 'slur') }]} disabled={!ready} onclick={() => app.run({ kind: 'slur' })} title="Slur over the selected notes, or to the next note (S)" aria-label="Slur"><NoteIcon kind="slur" size={24} /></button>
     {#each MARK_KEYS as { value, label, key } (value)}
-      <button class="mark-key" class:on={hasMark(parts, value)} aria-pressed={hasMark(parts, value)} disabled={!ready} onclick={() => app.run({ kind: 'mark', mark: value })} title={key ? `${label} (${key})` : label} aria-label={label}><NoteIcon kind={value} size={24} /></button>
+      <button class={['mark-key', { on: hasMark(parts, value) }]} aria-pressed={hasMark(parts, value)} disabled={!ready} onclick={() => app.run({ kind: 'mark', mark: value })} title={key ? `${label} (${key})` : label} aria-label={label}><NoteIcon kind={value} size={24} /></button>
     {/each}
     <button class="mark-key wide" disabled={!ready} onclick={() => app.run({ kind: 'respell' })} title="The same sound with the other letter (J)" aria-label="Respell: F sharp as G flat">♯ ⇄ ♭</button>
   </div>
 
   <div class="marks-set" role="group" aria-label="Bar signs">
     <span class="marks-title">{barLabel}</span>
-    <button class="mark-key" class:on={!!barList[0]?.repeatStart} aria-pressed={!!barList[0]?.repeatStart} onclick={() => app.toggleRepeat('start')} title="Repeat from here" aria-label="Repeat starts here"><NoteIcon kind="repeatStart" size={24} /></button>
-    <button class="mark-key" class:on={!!barList.at(-1)?.repeatEnd} aria-pressed={!!barList.at(-1)?.repeatEnd} onclick={() => app.toggleRepeat('end')} title="Repeat back" aria-label="Repeat ends here"><NoteIcon kind="repeatEnd" size={24} /></button>
-    <button class="mark-key ending" class:on={endingOn(1)} aria-pressed={endingOn(1)} onclick={() => app.toggleEnding(1)} title="First ending: played the first time only" aria-label="First ending"><span>1.</span></button>
-    <button class="mark-key ending" class:on={endingOn(2)} aria-pressed={endingOn(2)} onclick={() => app.toggleEnding(2)} title="Second ending: played the second time" aria-label="Second ending"><span>2.</span></button>
-    <button class="mark-key" class:on={!!barList.at(-1)?.doubleBar} aria-pressed={!!barList.at(-1)?.doubleBar} onclick={() => app.toggleDoubleBar()} title="Double bar line: a new section follows" aria-label="Double bar line"><NoteIcon kind="doubleBar" size={24} /></button>
+    <button class={['mark-key', { on: !!barList[0]?.repeatStart }]} aria-pressed={!!barList[0]?.repeatStart} onclick={() => app.toggleRepeat('start')} title="Repeat from here" aria-label="Repeat starts here"><NoteIcon kind="repeatStart" size={24} /></button>
+    <button class={['mark-key', { on: !!barList.at(-1)?.repeatEnd }]} aria-pressed={!!barList.at(-1)?.repeatEnd} onclick={() => app.toggleRepeat('end')} title="Repeat back" aria-label="Repeat ends here"><NoteIcon kind="repeatEnd" size={24} /></button>
+    <button class={['mark-key ending', { on: endingOn(1) }]} aria-pressed={endingOn(1)} onclick={() => app.toggleEnding(1)} title="First ending: played the first time only" aria-label="First ending"><span>1.</span></button>
+    <button class={['mark-key ending', { on: endingOn(2) }]} aria-pressed={endingOn(2)} onclick={() => app.toggleEnding(2)} title="Second ending: played the second time" aria-label="Second ending"><span>2.</span></button>
+    <button class={['mark-key', { on: !!barList.at(-1)?.doubleBar }]} aria-pressed={!!barList.at(-1)?.doubleBar} onclick={() => app.toggleDoubleBar()} title="Double bar line: a new section follows" aria-label="Double bar line"><NoteIcon kind="doubleBar" size={24} /></button>
   </div>
 
   <div class="marks-set changes" role="group" aria-label="Key, time signature and tempo">
     <span class="marks-title">{only ? barLabel : `From bar ${first + 1}`}</span>
-    <label class="change" class:on={changed.key} title="Key signature">
+    <label class={['change', { on: changed.key }]} title="Key signature">
       <span>Key</span><b>{keyName(keyHere)}</b>
       <select aria-label="Key signature" value={chosen('key', String(keyHere))} onchange={event => setKey(event.currentTarget.value)}>
         {#if first > 0}<option value={BEFORE}>As before ({keyName(keyAt(sheet, first - 1))})</option>{/if}
         {#each KEY_SIGNATURES as key (key.value)}<option value={String(key.value)}>{key.label}</option>{/each}
       </select>
     </label>
-    <label class="change" class:on={changed.time} title="Time signature">
+    <label class={['change', { on: changed.time }]} title="Time signature">
       <span>Time</span><b>{timeHere ? timeHere.join('/') : 'none'}</b>
       <select aria-label="Time signature" value={chosen('time', timeSignatureKey(timeHere))} onchange={event => setTime(event.currentTarget.value)}>
         {#if first > 0}<option value={BEFORE}>As before ({timeSignatureLabel(timeAt(sheet, first - 1))})</option>{/if}
         {#each times as time (timeSignatureKey(time))}<option value={timeSignatureKey(time)}>{timeSignatureLabel(time)}</option>{/each}
       </select>
     </label>
-    <span class="change tempo" class:on={changed.tempo}>
+    <span class={['change tempo', { on: changed.tempo }]}>
       <label title="Tempo: quarter notes a minute"><span>♩ =</span>
         <input
           type="text"
@@ -137,7 +137,7 @@
       </label>
       {#if changed.tempo}<button onclick={() => app.setBarChange('tempo', undefined, only)} aria-label="Tempo as before" title="As before"><X size={16} /></button>{/if}
     </span>
-    <button class="mark-key wide" class:on={only} aria-pressed={only} onclick={() => { scope = { bars: barLabel, only: !only }; }} title="A change is for these bars only; after them it is as it was">Only {barLabel.toLowerCase()}</button>
+    <button class={['mark-key wide', { on: only }]} aria-pressed={only} onclick={() => { scope = { bars: barLabel, only: !only }; }} title="A change is for these bars only; after them it is as it was">Only {barLabel.toLowerCase()}</button>
   </div>
 
   <div class="marks-set words" role="group" aria-label="Words above the staff">
@@ -157,7 +157,7 @@
       {#if words}<button class="words-clear" onclick={() => write('')} aria-label="Remove the words"><X size={16} /></button>{/if}
     </span>
     {#each WORDS as word (word)}
-      <button class="mark-key wide" class:on={words === word} aria-pressed={words === word} disabled={!ready} onclick={() => write(words === word ? '' : word)}>{word}</button>
+      <button class={['mark-key wide', { on: words === word }]} aria-pressed={words === word} disabled={!ready} onclick={() => write(words === word ? '' : word)}>{word}</button>
     {/each}
   </div>
 </div>

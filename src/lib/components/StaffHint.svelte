@@ -22,7 +22,7 @@
   const ledgerHalf = $derived(Math.min(width / 2 - 0.5, rx + gap * 0.45));
 </script>
 
-<svg class="hv-staff-hint" class:inverted {width} {height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+<svg class={['hv-staff-hint', { inverted }]} {width} {height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
   {#each [0, 2, 4, 6, 8] as step (step)}
     <line class="line" x1="0.5" x2={width - 0.5} y1={y(step)} y2={y(step)} />
   {/each}

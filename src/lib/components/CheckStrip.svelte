@@ -104,7 +104,7 @@
     <div class="ck-text">
       <strong>Bar {index + 1}</strong>
       {#if checks.length}
-        <ul class:ck-done={!open}>
+        <ul class={{ 'ck-done': !open }}>
           {#each checks as check, at (at)}
             <li>{check.voice ? `${VOICE_LETTERS[check.voice]}: ` : ''}{check.message}</li>
           {/each}

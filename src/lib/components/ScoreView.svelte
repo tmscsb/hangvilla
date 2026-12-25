@@ -556,10 +556,8 @@
 
 <div class="score-frame" bind:this={frameEl}>
 <div
-  class="score-wrapper"
+  class={['score-wrapper', { paged, 'input-mode': app.inputMode }]}
   bind:this={wrapperEl}
-  class:paged
-  class:input-mode={app.inputMode}
   style:width={paged ? `${paperWidth * scale}px` : undefined}
   style:height={paged && pagesHeight ? `${pagesHeight * scale}px` : undefined}
   style:transform={pinch ? `scale(${pinch.scale})` : undefined}
@@ -599,7 +597,7 @@
       ></div>
     {/each}
     {#if cursor}
-      <div class="input-cursor" class:voice2={cursor.voice === 2} style={`left:${cursor.x}px;top:${cursor.top}px;height:${cursor.height}px;`}>
+      <div class={['input-cursor', { voice2: cursor.voice === 2 }]} style={`left:${cursor.x}px;top:${cursor.top}px;height:${cursor.height}px;`}>
         {#if cursor.voice === 2}<span>2</span>{/if}
       </div>
     {/if}
@@ -615,7 +613,7 @@
       <div class="note-ring last" style={ringStyle(note)}></div>
     {/each}
     {#each selectedNotes as note (note.noteId)}
-      <div class="note-ring selected" class:voice2={note.voice === 2} style={ringStyle(note)}></div>
+      <div class={['note-ring selected', { voice2: note.voice === 2 }]} style={ringStyle(note)}></div>
     {/each}
     {#if ghost}
       <svg class="ghost" aria-hidden="true">

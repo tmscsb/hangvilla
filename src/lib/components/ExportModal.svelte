@@ -235,7 +235,7 @@
             { v: 'musicxml' as const, label: 'XML', Icon: FileCode },
             { v: 'audio' as const, label: 'Audio', Icon: Headphones },
           ] as opt}
-            {@const active = format === opt.v}
+            {const active = $derived(format === opt.v)}
             <button
               class="flex flex-col items-center justify-center gap-1 rounded-lg border px-1 py-2 transition-all
                 {active
@@ -257,7 +257,7 @@
 
       {#if format === 'pdf'}
         <div class="flex flex-col gap-1.5">
-            <div class="flex items-start gap-2 overflow-x-auto rounded-lg bg-[var(--surface-2)] p-2" class:opacity-60={previewing}>
+            <div class={['flex items-start gap-2 overflow-x-auto rounded-lg bg-[var(--surface-2)] p-2', { 'opacity-60': previewing }]}>
               {#each previews as url, index (url)}
                 <img src={url} alt="Page {index + 1}" class="h-[120px] w-auto flex-none rounded-sm bg-white shadow-[0_1px_4px_rgb(18_24_29/0.18)]" />
               {:else}
@@ -273,7 +273,7 @@
           <span class="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--ink-3)]">Files (MP3)</span>
           <div class="flex flex-wrap gap-1.5">
             {#each mixes as mix (mix.key)}
-              {@const on = chosenMixes.includes(mix.key)}
+              {const on = $derived(chosenMixes.includes(mix.key))}
               <button
                 class="h-8 rounded-full border px-3 text-[12px] font-semibold transition-colors {on ? 'border-[var(--accent)] bg-[color:color-mix(in_oklch,_var(--accent)_12%,_var(--surface))] text-[var(--ink)]' : 'border-[var(--line)] text-[var(--ink-3)]'}"
                 onclick={() => toggleMix(mix.key)}

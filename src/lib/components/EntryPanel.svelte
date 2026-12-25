@@ -74,12 +74,12 @@
   });
 </script>
 
-<div class="entry" class:phone>
+<div class={['entry', { phone }]}>
   {#if effectiveMode === 'letters'}
     <div class="letters" role="group" aria-label="Enter notes by name">
       {#each LETTERS as name (name)}
-        {@const hint = letterHints?.[name]}
-        <button class="letter" class:hinted={!!letterHints} onclick={() => letter(name)} aria-label={`Enter ${name}`}>
+        {const hint = $derived(letterHints?.[name])}
+        <button class={['letter', { hinted: !!letterHints }]} onclick={() => letter(name)} aria-label={`Enter ${name}`}>
           <span>{name}</span>
           {#if hint}<StaffHint {hint} width={24} height={34} />{/if}
         </button>
@@ -105,18 +105,16 @@
         <button onclick={() => setMode('hidden')} title="Hide input" aria-label="Hide input"><ChevronDown size={16} /></button>
       {/if}
     {:else}
-      <button class:on={effectiveMode === 'letters'} onclick={() => setMode('letters')} title="Letter pad" aria-label="Letter pad"><CaseUpper size={16} /></button>
-      <button class:on={effectiveMode === 'piano'} onclick={() => setMode('piano')} title="Piano" aria-label="Piano"><Piano size={16} /></button>
-      <button class:on={effectiveMode === 'hidden'} onclick={() => setMode('hidden')} title="Hide input" aria-label="Hide input"><ChevronDown size={16} /></button>
+      <button class={{ on: effectiveMode === 'letters' }} onclick={() => setMode('letters')} title="Letter pad" aria-label="Letter pad"><CaseUpper size={16} /></button>
+      <button class={{ on: effectiveMode === 'piano' }} onclick={() => setMode('piano')} title="Piano" aria-label="Piano"><Piano size={16} /></button>
+      <button class={{ on: effectiveMode === 'hidden' }} onclick={() => setMode('hidden')} title="Hide input" aria-label="Hide input"><ChevronDown size={16} /></button>
     {/if}
     {#if effectiveMode !== 'hidden'}
-      <button class:on={app.keyHints} onclick={() => app.setKeyHints(!app.keyHints)} title="Show where each key is written on the staff" aria-label="Staff hints on keys" aria-pressed={app.keyHints}><Music size={15} /></button>
+      <button class={{ on: app.keyHints }} onclick={() => app.setKeyHints(!app.keyHints)} title="Show where each key is written on the staff" aria-label="Staff hints on keys" aria-pressed={app.keyHints}><Music size={15} /></button>
     {/if}
     {#if midiInput.supported}
       <button
-        class="midi"
-        class:on={midiInput.enabled}
-        class:live={midiInput.connected}
+        class={['midi', { on: midiInput.enabled, live: midiInput.connected }]}
         onclick={() => midiInput.setEnabled(!midiInput.enabled)}
         title={midiInput.connected ? `MIDI keyboard: ${midiInput.deviceName}` : midiInput.enabled ? 'MIDI is on: no keyboard found' : 'Enter notes from a MIDI keyboard'}
         aria-label="MIDI keyboard"

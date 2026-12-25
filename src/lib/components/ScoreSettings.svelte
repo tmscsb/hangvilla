@@ -205,7 +205,7 @@
           <span>Lyrics</span>
           <div class="choice" role="group" aria-label="Where the lyrics are printed">
             {#each LYRIC_PLACES as [value, label] (label)}
-              <button class:on={(sheet.sharedLyrics ?? null) === value} aria-pressed={(sheet.sharedLyrics ?? null) === value} onclick={() => app.setSharedLyrics(value)}>{label}</button>
+              <button class={{ on: (sheet.sharedLyrics ?? null) === value }} aria-pressed={(sheet.sharedLyrics ?? null) === value} onclick={() => app.setSharedLyrics(value)}>{label}</button>
             {/each}
           </div>
           <span class="muted small">When every part sings the same words, print them once: under the top staff, which with two staves is between them, or there and under the bottom staff too.</span>
@@ -221,7 +221,7 @@
           <span>Voice names before the staves (screen and print)</span>
           <div class="choice" role="group" aria-label="Voice names">
             {#each [['full', 'Soprano, Alto…'], ['letters', 'S, A, T, B'], ['none', 'None']] as [value, label] (value)}
-              <button class:on={app.partNames === value} aria-pressed={app.partNames === value} onclick={() => app.setPartNames(value as PartNameStyle)}>{label}</button>
+              <button class={{ on: app.partNames === value }} aria-pressed={app.partNames === value} onclick={() => app.setPartNames(value as PartNameStyle)}>{label}</button>
             {/each}
           </div>
         </div>

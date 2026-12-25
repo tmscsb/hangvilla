@@ -219,7 +219,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<div class="app" class:phone class:reading={!editing}>
+<div class={['app', { phone, reading: !editing }]}>
   <header class="topbar">
     <button class="hbtn" onclick={() => { app.sidebarOpen = true; }} aria-label="Your scores" title="Your scores"><Menu size={18} /></button>
     {#if !phone}
@@ -230,9 +230,7 @@
     </button>
     {#if editing || app.storageStatus === 'error'}
       <span
-        class="save-dot"
-        class:busy={app.storageStatus === 'saving'}
-        class:error={app.storageStatus === 'error'}
+        class={['save-dot', { busy: app.storageStatus === 'saving', error: app.storageStatus === 'error' }]}
         title={app.storageStatus === 'error' ? `Not saved: ${app.storageError}` : app.storageStatus === 'saving' ? 'Saving…' : 'Every change is saved on this device'}
         role="status"
         aria-label={app.storageStatus === 'error' ? 'Not saved' : app.storageStatus === 'saving' ? 'Saving' : 'Saved'}
@@ -246,8 +244,8 @@
     {/if}
 
     <div class="mode-switch" role="group" aria-label="Read or edit">
-      <button class:on={!editing} aria-pressed={!editing} onclick={() => app.setMode('view')} title="Read and listen: nothing can be changed by accident"><Eye size={16} /><span>Read</span></button>
-      <button class:on={editing} aria-pressed={editing} onclick={() => app.setMode('edit')} title="Edit the score (E)"><Pencil size={15} /><span>Edit</span></button>
+      <button class={{ on: !editing }} aria-pressed={!editing} onclick={() => app.setMode('view')} title="Read and listen: nothing can be changed by accident"><Eye size={16} /><span>Read</span></button>
+      <button class={{ on: editing }} aria-pressed={editing} onclick={() => app.setMode('edit')} title="Edit the score (E)"><Pencil size={15} /><span>Edit</span></button>
     </div>
 
     {#if phone}
@@ -280,28 +278,28 @@
       <div class="hsep"></div>
       {#if editing}
         {#if readingCheck.current}
-          <button class="hbtn wide" class:on={readingCheck.open} onclick={() => { readingCheck.open = !readingCheck.open; }} aria-pressed={readingCheck.open} title="Show the photo of the bar you are in">
+          <button class={['hbtn wide', { on: readingCheck.open }]} onclick={() => { readingCheck.open = !readingCheck.open; }} aria-pressed={readingCheck.open} title="Show the photo of the bar you are in">
             <ScanSearch size={17} /> Compare{readingCheck.remaining ? ` (${readingCheck.remaining})` : ''}
           </button>
         {/if}
         <button class="hbtn wide" onclick={openTrace} title="Type in notes over a photo or PDF"><Camera size={17} /> From picture</button>
         <button class="hbtn" onclick={() => { app.scoreSettingsOpen = true; }} aria-label="Score settings" title="Score settings & staves"><SlidersHorizontal size={17} /></button>
       {/if}
-      <button class="hbtn" class:on={app.pageSettingsOpen} onclick={() => { app.pageSettingsOpen = !app.pageSettingsOpen; }} aria-pressed={app.pageSettingsOpen} aria-label="Page layout" title="Page layout: margins, sizes, gaps"><FileSliders size={17} /></button>
+      <button class={['hbtn', { on: app.pageSettingsOpen }]} onclick={() => { app.pageSettingsOpen = !app.pageSettingsOpen; }} aria-pressed={app.pageSettingsOpen} aria-label="Page layout" title="Page layout: margins, sizes, gaps"><FileSliders size={17} /></button>
       <button class="hbtn" onclick={() => { exportOpen = true; }} aria-label="Export" title="Export / print"><Download size={17} /></button>
       <button class="hbtn" onclick={() => { helpOpen = true; }} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><Keyboard size={17} /></button>
     {/if}
   </header>
 
   <div class="practice">
-    <div class:tucked={low && editing && (app.marksOpen || keysShown || app.lyricEditing)}><PlaybackBar compact={phone} /></div>
+    <div class={{ tucked: low && editing && (app.marksOpen || keysShown || app.lyricEditing) }}><PlaybackBar compact={phone} /></div>
     {#if editing && readingCheck.current && readingCheck.open}
       <CheckStrip />
     {/if}
   </div>
 
   <main class="score-scroll" data-score-scroll bind:this={scrollEl}>
-    <div class="paper" class:sheets={app.scoreView === 'page'}>
+    <div class={['paper', { sheets: app.scoreView === 'page' }]}>
       <div class="paper-head">
         {#if app.scoreView !== 'page'}<h1>{sheet.title}</h1>{/if}
         <p>{metaLine}{app.pageCount ? ` · ${app.pageCount} ${app.pageCount === 1 ? 'page' : 'pages'}` : ''}</p>
@@ -329,8 +327,8 @@
     {#if !app.lyricEditing}
       <div class="dock-tabs">
         {#if phone}
-          <button class="dock-tab" class:on={app.selecting} onclick={() => app.setSelecting(!app.selecting)} aria-pressed={app.selecting}><BoxSelect size={14} /> Select more</button>
-          <button class="dock-tab" class:on={app.marksOpen} onclick={() => app.setMarksOpen(!app.marksOpen)} aria-pressed={app.marksOpen}><NoteIcon kind="mf" size={16} /> Marks</button>
+          <button class={['dock-tab', { on: app.selecting }]} onclick={() => app.setSelecting(!app.selecting)} aria-pressed={app.selecting}><BoxSelect size={14} /> Select more</button>
+          <button class={['dock-tab', { on: app.marksOpen }]} onclick={() => app.setMarksOpen(!app.marksOpen)} aria-pressed={app.marksOpen}><NoteIcon kind="mf" size={16} /> Marks</button>
         {/if}
         <button class="dock-tab" onclick={toggleKeys} aria-pressed={keysShown} title={keysShown ? 'Hide the note keys' : 'Show the note keys'}>
           {#if keysShown}<ChevronDown size={14} /> Hide keys{:else}<ChevronUp size={14} /> Keys{/if}
@@ -352,13 +350,13 @@
 {#if app.sidebarOpen}
   <button class="side-drawer-scrim" aria-label="Close scores" onclick={() => { app.sidebarOpen = false; }}></button>
 {/if}
-<div class="side-drawer" class:open={app.sidebarOpen} inert={!app.sidebarOpen}>
+<div class={['side-drawer', { open: app.sidebarOpen }]} inert={!app.sidebarOpen}>
   <SheetSidebar />
 </div>
 
 {#if app.notice}
   {#key app.notice.id}
-    <div class="notice" class:warn={app.notice.tone === 'warn'} class:low={!editing} role="status">{app.notice.text}</div>
+    <div class={['notice', { warn: app.notice.tone === 'warn', low: !editing }]} role="status">{app.notice.text}</div>
   {/key}
 {/if}
 

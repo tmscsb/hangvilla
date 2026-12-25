@@ -69,22 +69,21 @@
 </script>
 
 {#if !(low && app.marksOpen)}
-<div class="palette" class:compact role="toolbar" aria-label="Note input">
+<div class={['palette', { compact }]} role="toolbar" aria-label="Note input">
   <div class="group durations">
     {#each DURATIONS as duration (duration.value)}
       <button
-        class="tool"
-        class:on={app.selectedDuration === duration.value}
+        class={['tool', { on: app.selectedDuration === duration.value }]}
         onclick={() => app.run({ kind: 'duration', duration: duration.value })}
         title={`${duration.label} (${duration.key})`}
         aria-label={duration.label}
         aria-pressed={app.selectedDuration === duration.value}
       ><NoteIcon kind={duration.value} /></button>
     {/each}
-    <button class="tool" class:on={app.isDotted} onclick={() => app.run({ kind: 'dot' })} title="Dot (.)" aria-label="Dotted" aria-pressed={app.isDotted}>
+    <button class={['tool', { on: app.isDotted }]} onclick={() => app.run({ kind: 'dot' })} title="Dot (.)" aria-label="Dotted" aria-pressed={app.isDotted}>
       <NoteIcon kind="dot" />
     </button>
-    <button class="tool" class:on={app.isTriplet} onclick={() => app.run({ kind: 'triplet' })} title="Triplet (Ctrl+3)" aria-label="Triplet" aria-pressed={app.isTriplet}>
+    <button class={['tool', { on: app.isTriplet }]} onclick={() => app.run({ kind: 'triplet' })} title="Triplet (Ctrl+3)" aria-label="Triplet" aria-pressed={app.isTriplet}>
       <NoteIcon kind="triplet" />
     </button>
   </div>
@@ -93,12 +92,12 @@
     <button class="tool" onclick={() => app.run({ kind: 'rest' })} title="Rest (0)" aria-label="Enter rest">
       <NoteIcon kind="rest" />
     </button>
-    <button class="tool" class:on={!!focusNote?.tie} onclick={() => app.run({ kind: 'tie' })} disabled={!hasFocusPitch} title="Tie (+)" aria-label="Tie">
+    <button class={['tool', { on: !!focusNote?.tie }]} onclick={() => app.run({ kind: 'tie' })} disabled={!hasFocusPitch} title="Tie (+)" aria-label="Tie">
       <NoteIcon kind="tie" />
     </button>
-    <button class="tool" class:on={focusNote?.accidental === '#'} onclick={() => { app.run({ kind: 'accidental', accidental: '#' }); }} disabled={!hasFocusPitch} title="Sharp (#)" aria-label="Sharp"><NoteIcon kind="sharp" /></button>
-    <button class="tool" class:on={focusNote?.accidental === 'b'} onclick={() => { app.run({ kind: 'accidental', accidental: 'b' }); }} disabled={!hasFocusPitch} title="Flat (-)" aria-label="Flat"><NoteIcon kind="flat" /></button>
-    <button class="tool" class:on={focusNote?.accidental === 'n'} onclick={() => { app.run({ kind: 'accidental', accidental: 'n' }); }} disabled={!hasFocusPitch} title="Natural (=)" aria-label="Natural"><NoteIcon kind="natural" /></button>
+    <button class={['tool', { on: focusNote?.accidental === '#' }]} onclick={() => { app.run({ kind: 'accidental', accidental: '#' }); }} disabled={!hasFocusPitch} title="Sharp (#)" aria-label="Sharp"><NoteIcon kind="sharp" /></button>
+    <button class={['tool', { on: focusNote?.accidental === 'b' }]} onclick={() => { app.run({ kind: 'accidental', accidental: 'b' }); }} disabled={!hasFocusPitch} title="Flat (-)" aria-label="Flat"><NoteIcon kind="flat" /></button>
+    <button class={['tool', { on: focusNote?.accidental === 'n' }]} onclick={() => { app.run({ kind: 'accidental', accidental: 'n' }); }} disabled={!hasFocusPitch} title="Natural (=)" aria-label="Natural"><NoteIcon kind="natural" /></button>
     {#if !timeAt(app.currentSheet, focus?.measureIndex ?? app.cursorMeasureIndex)}
       <button class="tool wide" onclick={() => app.run({ kind: 'barline' })} title="End the measure here (|)"><span>Bar line</span></button>
     {/if}
@@ -113,27 +112,27 @@
   </div>
 
   <div class="group">
-    <button class="tool wide" class:on={app.chordMode} onclick={() => { app.run({ kind: 'chordMode' }); }} title="Chord: new notes stack on the last one (or Shift + letter)" aria-pressed={app.chordMode}>
+    <button class={['tool wide', { on: app.chordMode }]} onclick={() => { app.run({ kind: 'chordMode' }); }} title="Chord: new notes stack on the last one (or Shift + letter)" aria-pressed={app.chordMode}>
       <Layers size={16} /><span>Chord</span>
     </button>
     <div class="segmented" role="group" aria-label="Voice">
-      <button class:on={app.selectedVoice === 1} onclick={() => app.run({ kind: 'voice', voice: 1 })} title="Voice 1 (stems up when two voices share a staff)">V1</button>
-      <button class:on={app.selectedVoice === 2} class="v2" onclick={() => app.run({ kind: 'voice', voice: 2 })} title="Voice 2 (stems down)">V2</button>
+      <button class={{ on: app.selectedVoice === 1 }} onclick={() => app.run({ kind: 'voice', voice: 1 })} title="Voice 1 (stems up when two voices share a staff)">V1</button>
+      <button class={['v2', { on: app.selectedVoice === 2 }]} onclick={() => app.run({ kind: 'voice', voice: 2 })} title="Voice 2 (stems down)">V2</button>
     </div>
-    <button class="tool wide" class:on={app.inputMode} onclick={() => { app.toggleInputMode(); }} title="Tap on the staff to place notes (N)" aria-pressed={app.inputMode}>
+    <button class={['tool wide', { on: app.inputMode }]} onclick={() => { app.toggleInputMode(); }} title="Tap on the staff to place notes (N)" aria-pressed={app.inputMode}>
       <Pencil size={16} /><span>Tap notes</span>
     </button>
-    <button class="tool wide" class:on={app.lyricEditing} onclick={() => app.startLyrics()} title="Type lyrics (Ctrl+L)">
+    <button class={['tool wide', { on: app.lyricEditing }]} onclick={() => app.startLyrics()} title="Type lyrics (Ctrl+L)">
       <TypeIcon size={16} /><span>Lyrics</span>
     </button>
   </div>
 
   {#if !compact}
     <div class="group">
-      <button class="tool wide" class:on={app.selecting} aria-pressed={app.selecting} onclick={() => app.setSelecting(!app.selecting)} title="Tap another note or bar to select everything up to it (Shift+click, Shift+arrows)">
+      <button class={['tool wide', { on: app.selecting }]} aria-pressed={app.selecting} onclick={() => app.setSelecting(!app.selecting)} title="Tap another note or bar to select everything up to it (Shift+click, Shift+arrows)">
         <BoxSelect size={16} /><span>Select more</span>
       </button>
-      <button class="tool wide" class:on={app.marksOpen} aria-pressed={app.marksOpen} onclick={() => app.setMarksOpen(!app.marksOpen)} title="Dynamics, slurs, fermatas, words, repeats, endings, and another key, time or tempo from a bar on (M)">
+      <button class={['tool wide', { on: app.marksOpen }]} aria-pressed={app.marksOpen} onclick={() => app.setMarksOpen(!app.marksOpen)} title="Dynamics, slurs, fermatas, words, repeats, endings, and another key, time or tempo from a bar on (M)">
         <NoteIcon kind="mf" size={18} /><span>Marks</span>
       </button>
     </div>

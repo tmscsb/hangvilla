@@ -255,8 +255,7 @@
 
     {#if stage === 'pick'}
       <div
-        class="rp-body"
-        class:rp-dragging={dragging}
+        class={['rp-body', { 'rp-dragging': dragging }]}
         role="group"
         aria-label="Pictures of the pages"
         ondragover={(event) => { event.preventDefault(); dragging = true; }}

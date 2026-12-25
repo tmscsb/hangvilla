@@ -155,8 +155,7 @@
       <div class="chips" role="group" aria-label="Part">
         {#each parts as candidate (`${candidate.staffId}:${candidate.voice}`)}
           <button
-            class="chip"
-            class:on={candidate === part}
+            class={['chip', { on: candidate === part }]}
             aria-pressed={candidate === part}
             title={candidate.label}
             onclick={() => choosePart(candidate)}
@@ -166,7 +165,7 @@
     {/if}
     <div class="chips" role="group" aria-label="Verse">
       {#each Array.from({ length: verses }, (_, index) => index + 1) as verse (verse)}
-        <button class="chip" class:on={app.lyricVerse === verse} aria-pressed={app.lyricVerse === verse} onclick={() => chooseVerse(verse)}>
+        <button class={['chip', { on: app.lyricVerse === verse }]} aria-pressed={app.lyricVerse === verse} onclick={() => chooseVerse(verse)}>
           {phone ? verse : `Verse ${verse}`}
         </button>
       {/each}
@@ -203,8 +202,8 @@
 
   <div class="strip" bind:this={strip} aria-label="Which note gets which syllable">
     {#each notes as note, index (note.id)}
-      {@const syllable = syllables[index]}
-      <button class="pair" class:here={index === caretSyllable} class:empty={!syllable} class:held={syllable === '_'} data-index={index} onclick={() => showNote(index)}>
+      {const syllable = $derived(syllables[index])}
+      <button class={['pair', { here: index === caretSyllable, empty: !syllable, held: syllable === '_' }]} data-index={index} onclick={() => showNote(index)}>
         <span class="pitch">{notePitchLabel(note)}</span>
         <span class="word">{syllable === '_' ? '—' : syllable ?? ' '}</span>
       </button>

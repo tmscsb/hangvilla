@@ -206,7 +206,7 @@
 
   <div class="sheet-list">
     {#each listed as sheet (sheet.id)}
-      <div class="sheet-item" class:active={app.currentSheetId === sheet.id}>
+      <div class={['sheet-item', { active: app.currentSheetId === sheet.id }]}>
         {#if editingId === sheet.id}
           <!-- svelte-ignore a11y_autofocus -->
           <input
@@ -233,8 +233,7 @@
               <span class="sheet-meta">{[metaOf(sheet), ago(app.sheetTimes[sheet.id])].filter(Boolean).join(' · ')}</span>
             </button>
             <button
-              class="sheet-more"
-              class:on={actionsId === sheet.id}
+              class={['sheet-more', { on: actionsId === sheet.id }]}
               onclick={() => toggleActions(sheet.id)}
               aria-label={`Actions for ${sheet.title}`}
               aria-expanded={actionsId === sheet.id}
@@ -267,7 +266,7 @@
     {/each}
 
     {#if app.deletedScores.length}
-      <button class="deleted-toggle" class:open={deletedOpen} aria-expanded={deletedOpen} onclick={() => { deletedOpen = !deletedOpen; }}>
+      <button class={['deleted-toggle', { open: deletedOpen }]} aria-expanded={deletedOpen} onclick={() => { deletedOpen = !deletedOpen; }}>
         <ChevronRight size={14} /> Recently deleted ({app.deletedScores.length})
       </button>
       {#if deletedOpen}
@@ -321,7 +320,7 @@
         <button class="sheet-install" disabled={folder.busy} onclick={() => folder.choose()}><FolderPlus size={15} /> {folder.busy ? 'Reading the folder…' : folder.status === 'lost' ? 'Choose the folder again' : 'Keep my songs in a folder'}</button>
       {/if}
     {/if}
-    <button class="sheet-install sheet-backup" class:due={backupDue && !folder.supported} onclick={backUp}><ShieldCheck size={15} /> Back up all scores</button>
+    <button class={['sheet-install sheet-backup', { due: backupDue && !folder.supported }]} onclick={backUp}><ShieldCheck size={15} /> Back up all scores</button>
     <p class="sheet-offline">
       {#if folder.status === 'on'}
         If the browser's data is cleared, choose the same folder again and your songs come back. Photos are not in it.
