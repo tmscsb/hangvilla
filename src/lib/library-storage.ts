@@ -346,6 +346,8 @@ export function createFileLibrary(root: () => Promise<OpfsDirectory>, storage?: 
         copies.push(copy.id);
       }
       await writeText(dir, scoreFile(sheet.id), text);
+      // Always dated, or an older journal could pass for newer.
+      if (!Number.isFinite(changed[sheet.id])) times = { ...times, [sheet.id]: Date.now() };
       written.set(sheet.id, sheet);
       known.set(sheet.id, text);
     }

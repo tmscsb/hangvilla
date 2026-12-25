@@ -2,6 +2,10 @@
   import { app, KEEP_DELETED_DAYS } from '$lib/state.svelte';
   import { backupFileName, writeBackup } from '$lib/backup';
   import { shortLink } from '$lib/short-link';
+  import { folder } from '$lib/folder.svelte';
+  import FolderCheck from '@lucide/svelte/icons/folder-check';
+  import FolderPlus from '@lucide/svelte/icons/folder-plus';
+  import FolderSync from '@lucide/svelte/icons/folder-sync';
   import { pwa } from '$lib/pwa.svelte';
   import { readChoice, readNumber, writePref } from '$lib/prefs';
   import { getShareUrl } from '$lib/sheet-url';
@@ -37,11 +41,12 @@
   let copiedSheetId = $state<string | null>(null);
   let sharingId = $state<string | null>(null);
   let deletedOpen = $state(false);
+  let folderOpen = $state(false);
   let lastBackup = $state(readNumber('lastBackup', 0, Number.MAX_SAFE_INTEGER, 0));
 
   const DAY = 24 * 60 * 60_000;
   /** Something would be lost with the phone: scores changed since the last backup, some time ago. */
-  const backupDue = $derived(lastBackup
+  const backupDue = $derived(folder.status === 'on' ? false : lastBackup
     ? Date.now() - lastBackup > 14 * DAY && Object.values(app.sheetTimes).some(time => time > lastBackup)
     : app.sheets.length > 2);
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -301,10 +306,32 @@
       <button class="btn btn-small btn-ghost" onclick={() => { app.importOpen = true; }}><Upload size={14} strokeWidth={1.8} />From a file</button>
     </div>
 
-    <button class="sheet-install sheet-backup" class:due={backupDue} onclick={backUp}><ShieldCheck size={15} /> Back up all scores</button>
+    {#if folder.supported}
+      {#if folder.status === 'on'}
+        <button class="sheet-install sheet-backup" aria-expanded={folderOpen} onclick={() => { folderOpen = !folderOpen; }}><FolderCheck size={15} /> Saved in your “{folder.name}” folder</button>
+        {#if folderOpen}
+          <div class="sheet-actions">
+            <button onclick={() => { folderOpen = false; void folder.choose(); }}>Another folder</button>
+            <button onclick={() => { folderOpen = false; void folder.stop(); }}>Stop using it</button>
+          </div>
+        {/if}
+      {:else if folder.status === 'ask'}
+        <button class="sheet-install" disabled={folder.busy} onclick={() => folder.allow()}><FolderSync size={15} /> Allow the “{folder.name}” folder again</button>
+      {:else}
+        <button class="sheet-install" disabled={folder.busy} onclick={() => folder.choose()}><FolderPlus size={15} /> {folder.busy ? 'Reading the folder…' : folder.status === 'lost' ? 'Choose the folder again' : 'Keep my songs in a folder'}</button>
+      {/if}
+    {/if}
+    <button class="sheet-install sheet-backup" class:due={backupDue && !folder.supported} onclick={backUp}><ShieldCheck size={15} /> Back up all scores</button>
     <p class="sheet-offline">
+      {#if folder.status === 'on'}
+        If the browser's data is cleared, choose the same folder again and your songs come back. Photos are not in it.
+      {:else if folder.supported}
+        Songs in a folder stay when the browser's data is cleared. Cleared already? Choose the same folder to bring them back.
+      {:else}
       {lastBackup ? `Last backup: ${ago(lastBackup)}.` : 'No backup yet.'}
       {app.storageKept === false ? 'The browser may clear scores when space runs low; a backup file is safe from that.' : 'Open the file with “From a file” to bring scores back.'}
+      In Chrome, Hangvilla can also keep them in a folder of this device.
+      {/if}
     </p>
 
     {#if pwa.canInstall}

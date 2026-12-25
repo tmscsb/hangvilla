@@ -59,6 +59,9 @@ the user deletes that score.
   library. Each *catches up* (`refresh`) when it comes to the front.
 - *Journal*: the scores a copy has not written to their files yet, kept in browser storage.
 - *Recently deleted*: deleted scores, kept for 30 days.
+- *Song folder* (`score-folder.ts`, `folder.svelte.ts`): a folder of the device the user chose, where
+  every score is also written as a file. It survives clearing the browser's data; choosing it again
+  brings the scores back. Chrome and Edge only.
 - *Backup* (`backup.ts`): all scores in one file. Opening it adds what is missing and replaces nothing.
 
 **Share link** (`sheet-url.ts`): an address that carries the whole score. *Short link*

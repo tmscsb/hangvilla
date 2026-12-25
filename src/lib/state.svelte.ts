@@ -74,7 +74,7 @@ export interface Notice {
 
 export type AppMode = 'view' | 'edit';
 
-function sheetHasNotes(sheet: Sheet): boolean {
+export function sheetHasNotes(sheet: Sheet): boolean {
   return sheet.staves.some(staff => staff.measures.some(measure => measure.notes.some(note => !note.isRest)));
 }
 
@@ -162,6 +162,10 @@ export class AppState {
 
   /** Sounds pitches the user just entered or selected (set by the app shell). */
   onAudition: (midis: number[]) => void = () => {};
+  /** For the copy of the scores in a folder of the device (folder.svelte.ts). */
+  onSaved: () => void = () => {};
+  onDeleted: (sheet: Sheet) => void = () => {};
+  onForgotten: (id: string) => void = () => {};
 
   /** Undo history, by score id. */
   private histories = $state.raw<Record<string, History<Snapshot>>>({});
@@ -442,7 +446,10 @@ export class AppState {
     const done = (error: string) => {
       this.storageError = error;
       this.storageStatus = error ? 'error' : 'saved';
-      if (!error) this.lastSavedAt = Date.now();
+      if (!error) {
+        this.lastSavedAt = Date.now();
+        this.onSaved();
+      }
     };
     if (library.kind === 'browser') {
       done(journalError);
@@ -574,6 +581,7 @@ export class AppState {
     this.scheduleSave();
     try {
       await removed;
+      this.onDeleted(sheet);
     } catch {
       this.addSheets([sheet]);
       this.notify(`“${sheet.title}” could not be deleted just now`, 'warn');
@@ -606,6 +614,7 @@ export class AppState {
   async forgetSheet(id: string): Promise<void> {
     await this.library?.forget(id).catch(() => {});
     this.deletedScores = this.deletedScores.filter(entry => entry.sheet.id !== id);
+    this.onForgotten(id);
     if (this.sheets.some(sheet => sheet.id === id)) return; // it lives on: the photos are still its own
     await deleteTraceProject(id).catch(() => { /* nothing kept */ });
     await deleteReadingCheck(id);
@@ -627,6 +636,25 @@ export class AppState {
     this.selectSheet(imported.id);
     this.saveNow(); // a score just read or received is on the device at once
     return imported;
+  }
+
+  /** The scores deleted lately; when they cannot be read, none (a score too many is better than one too few). */
+  async deletedIds(): Promise<Set<string>> {
+    return new Set((await this.library?.deleted().catch(() => []) ?? []).map(entry => entry.sheet.id));
+  }
+
+  /** Bring in scores only the user's folder has (after the browser's data was cleared, or from another device). */
+  addFromFolder(found: Sheet[]): void {
+    const here = new Set(this.sheets.map(sheet => sheet.id));
+    const added = found.filter(sheet => !here.has(sheet.id));
+    if (!added.length) return;
+    this.addSheets(added);
+    if (!sheetHasNotes(this.currentSheet)) {
+      this.selectSheet(added[0].id);
+      this.setMode('view');
+    }
+    this.saveNow();
+    this.notify(`${countOf(added.length, 'score')} brought in from your folder`);
   }
 
   /** Bring in the scores of a backup file. Nothing here is replaced or removed. */

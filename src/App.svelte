@@ -43,6 +43,7 @@
   import { untrack } from 'svelte';
   import { importScore } from '$lib/interchange';
   import { readBackup } from '$lib/backup';
+  import { folder } from '$lib/folder.svelte';
   import { onFilesOpened, pwa, restoreScroll, takeSharedFiles } from '$lib/pwa.svelte';
   import ReadPageModal from '$lib/components/ReadPageModal.svelte';
   import CheckStrip from '$lib/components/CheckStrip.svelte';
@@ -185,7 +186,11 @@
     // Coming back (also with the browser's Back and Forward, which can show a page as it was
     // left): first catch up with what another open copy of the app has saved since.
     const onShow = () => { void app.refresh(); };
-    const onVisibility = () => { if (document.visibilityState === 'hidden') app.saveNow(); else onShow(); };
+    const onVisibility = () => { 
+      const hidden = document.visibilityState === 'hidden';
+      if (hidden) app.saveNow(); else onShow();
+      void folder.visibility(hidden);
+    };
     window.addEventListener('pagehide', onHide);
     window.addEventListener('pageshow', onShow);
     window.addEventListener('focus', onShow);
@@ -201,6 +206,7 @@
       app.notify(`The link's score could not be read. ${pageLink.error}`, 'warn');
       history.replaceState(null, '', window.location.pathname);
     }
+    void folder.start();
     return () => {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('pagehide', onHide);
