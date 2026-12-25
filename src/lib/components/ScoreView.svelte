@@ -726,8 +726,8 @@
     box-shadow: 0 0 0 1.5px color-mix(in oklch, var(--accent) 55%, transparent);
   }
 
-  /* Heads, flags and dots are filled shapes; stems are stroked lines. */
-  .score-wrapper :global(:is(.note-sounding, .note-sounding *):is([fill]:not([fill='none']))) {
+  /* Heads, flags and dots are filled shapes (black from the page, so without a fill of their own); stems are stroked lines. */
+  .score-wrapper :global(:is(.note-sounding, .note-sounding *):not([fill='none'])) {
     fill: rgb(217 119 6);
   }
 

@@ -117,9 +117,13 @@ export async function createScoreDisplay(host: HTMLElement, profile: EngravingPr
       // Before load: OSMD measures the words while loading.
       if (drawRules) Object.assign(osmd.EngravingRules, drawRules);
       osmd.EngravingRules.MetronomeMarkXShift = opensWithWords(sheet) ? METRONOME_SHIFT_BESIDE_WORDS : METRONOME_SHIFT;
-      await osmd.load(data.xml);
+      try {
+        await osmd.load(data.xml);
+      } catch (error) {
+        // OSMD rejects a load that a newer one overtook.
+        throw current !== version ? new SupersededDraw() : error;
+      }
       if (current !== version) throw new SupersededDraw();
-      // After load: OSMD's load() resets the zoom to 1.
       if (zoom !== undefined) osmd.Zoom = zoom;
       placeLyricLines(osmd);
       osmd.render();
@@ -345,29 +349,16 @@ export function readDrawnMeasures(display: ScoreDisplay, pages: SVGSVGElement[],
   const list = osmd.GraphicSheet.MeasureList as any[][];
   const rel = (rect: DOMRect): Box => ({ left: rect.left - origin.left, top: rect.top - origin.top, width: rect.width, height: rect.height });
 
-  // DOM measure groups by measure number, in top-to-bottom (staff) order.
-  const byNumber = new Map<string, Element[]>();
-  for (const el of pages.flatMap(svg => Array.from(svg.querySelectorAll('.vf-measure')))) {
-    const id = el.getAttribute('id') ?? '';
-    const arr = byNumber.get(id) ?? [];
-    arr.push(el);
-    byNumber.set(id, arr);
-  }
-  for (const arr of byNumber.values()) arr.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
-
   const drawn: DrawnMeasure[] = [];
   for (let measureIndex = 0; measureIndex < list.length; measureIndex++) {
     const row = list[measureIndex] ?? [];
-    // The drawn bar's own number: a pickup bar is bar 0, so the index is not number − 1.
-    const number = row.find(gm => gm?.MeasureNumber !== undefined)?.MeasureNumber ?? measureIndex + 1;
-    const domMeasures = byNumber.get(String(number)) ?? [];
     for (let staffIndex = 0; staffIndex < row.length; staffIndex++) {
       const gm = row[staffIndex];
       const pos = gm?.PositionAndShape?.AbsolutePosition;
       const size = gm?.PositionAndShape?.Size;
       if (!pos || !size) continue;
       const page = pageOrigins[(gm.ParentMusicSystem?.Parent?.PageNumber ?? 1) - 1] ?? pageOrigins[0];
-      const el = domMeasures[staffIndex];
+      const el: SVGGElement | null | undefined = gm.getSVGGElement?.();
       drawn.push({
         staffIndex,
         measureIndex,

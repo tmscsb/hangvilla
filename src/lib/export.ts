@@ -168,7 +168,7 @@ export async function exportSheet(whole: Sheet, opts: ExportOptions): Promise<vo
 
 // ─────────────────────────────────────────────── MIDI (format 1, one track per staff)
 
-export function buildMidiBytes(sheet: Sheet, title: string): Uint8Array {
+export function buildMidiBytes(sheet: Sheet, title: string): Uint8Array<ArrayBuffer> {
   const tracks: number[][] = [];
   const tempoTrack: number[] = [];
   let last = 0;
