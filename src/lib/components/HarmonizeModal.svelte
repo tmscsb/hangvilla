@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { app } from '$lib/state.svelte';
   import { guessMode, harmonize, melodyPart, type HarmonyMode } from '$lib/harmonize';
   import { harmonyRequest, readHarmonyAnswer, type HarmonyStyle } from '$lib/harmonize-ai';
@@ -10,6 +11,8 @@
   import ClipboardPaste from '@lucide/svelte/icons/clipboard-paste';
 
   type Way = 'rules' | 'assistant';
+  /** Where the parts go: on a copy of the score (to compare, the score stays as it is) or into it. */
+  type Target = 'copy' | 'here';
 
   const sheet = $derived(app.currentSheet);
   const melody = $derived(melodyPart(sheet));
@@ -28,6 +31,10 @@
   let request = $state('');
   let copied = $state(false);
   let error = $state<string | null>(null);
+  let target = $state<Target>('here');
+  /** The copy harmonised from this dialog, and the score it was copied from. */
+  let pair = $state<{ original: string; copy: string } | null>(null);
+  const comparing = $derived(pair && app.sheets.some(s => s.id === pair!.copy) && app.sheets.some(s => s.id === pair!.original) ? pair : null);
 
   const guessed = $derived(guessMode(sheet));
   const chosenMode = $derived(mode ?? guessed);
@@ -38,6 +45,16 @@
       error = null;
       copied = false;
       request = '';
+      untrack(() => {
+        // Coming back to the copy or its original: go on comparing them. Anywhere else: start afresh.
+        const keep = comparing !== null && [comparing.original, comparing.copy].includes(app.currentSheetId);
+        if (!keep) {
+          pair = null;
+          chords = [];
+          variation = 0;
+        }
+        target = keep || replacing.length ? 'copy' : 'here';
+      });
       dialogEl.showModal();
     }
     if (!app.harmonizeOpen && dialogEl.open) dialogEl.close();
@@ -56,7 +73,21 @@
     }
     variation = next;
     chords = result.harmony.chords;
-    app.writeLowerParts(result.harmony, next ? `Version ${next + 1} of the alto, tenor and bass` : 'Alto, tenor and bass written');
+    apply(result.harmony, next ? `Version ${next + 1} of the alto, tenor and bass` : 'Alto, tenor and bass written');
+  }
+
+  /** Put the parts where the user chose: into the score, or on its copy (made the first time). */
+  function apply(parts: Parameters<typeof app.writeLowerParts>[0], notice: string): void {
+    if (target === 'here') {
+      app.writeLowerParts(parts, notice);
+    } else if (comparing) {
+      app.selectSheet(comparing.copy);
+      app.writeLowerParts(parts, notice);
+    } else {
+      const original = app.currentSheetId;
+      const copy = app.writeLowerPartsOnCopy(parts, `${notice} on a copy; the original is unchanged`);
+      pair = { original, copy };
+    }
   }
 
   async function copyRequest(): Promise<void> {
@@ -77,7 +108,7 @@
       return;
     }
     error = null;
-    app.writeLowerParts(read.parts, 'Alto, tenor and bass from the assistant');
+    apply(read.parts, 'Alto, tenor and bass from the assistant');
     answer = '';
     close();
   }
@@ -90,6 +121,8 @@
   onclick={(event) => { if (event.target === dialogEl) close(); }}
   aria-labelledby="harmonize-title"
 >
+  <!-- Only while open: closed, it would work out the melody and key again after every note typed. -->
+  {#if app.harmonizeOpen}
   <div class="harm-panel">
     <header>
       <h2 id="harmonize-title">Write alto, tenor and bass</h2>
@@ -102,9 +135,32 @@
       {:else}
         <p class="harm-note">
           Under the {melody.role === 'soprano' ? 'soprano' : melody.label.toLowerCase()}, in its rhythm.
-          {#if replacing.length}It replaces the {replacing.join(', ')} the score has;{:else}Missing staves are added;{/if}
-          Undo brings back what was there.
+          {#if target === 'copy'}
+            The score stays as it is: the parts go on a copy, “{comparing ? app.sheets.find(s => s.id === comparing.copy)?.title : `${sheet.title} (harmonised)`}”, to compare.
+          {:else if replacing.length}
+            It replaces the {replacing.join(', ')} the score has; Undo brings back what was there.
+          {:else}
+            Missing staves are added; Undo takes them away.
+          {/if}
         </p>
+        {#if replacing.length || comparing}
+          <div class="harm-field">
+            <span>Where</span>
+            <div class="harm-choice small" role="group" aria-label="Where to write them">
+              <button class={{ on: target === 'copy' }} aria-pressed={target === 'copy'} onclick={() => { target = 'copy'; }}>On a copy, to compare</button>
+              <button class={{ on: target === 'here' }} aria-pressed={target === 'here'} onclick={() => { target = 'here'; }}>Here, replacing them</button>
+            </div>
+          </div>
+        {/if}
+        {#if comparing}
+          <div class="harm-field">
+            <span>Show</span>
+            <div class="harm-choice small" role="group" aria-label="Which score to show">
+              <button class={{ on: app.currentSheetId === comparing.copy }} aria-pressed={app.currentSheetId === comparing.copy} onclick={() => app.selectSheet(comparing!.copy)}>Harmonised</button>
+              <button class={{ on: app.currentSheetId === comparing.original }} aria-pressed={app.currentSheetId === comparing.original} onclick={() => app.selectSheet(comparing!.original)}>Original</button>
+            </div>
+          </div>
+        {/if}
 
         <div class="harm-choice" role="tablist" aria-label="How to write them">
           <button role="tab" class={{ on: way === 'rules' }} aria-selected={way === 'rules'} onclick={() => { way = 'rules'; error = null; }}>
@@ -177,6 +233,7 @@
       {/if}
     </div>
   </div>
+  {/if}
 </dialog>
 
 <style>

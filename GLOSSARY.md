@@ -91,8 +91,8 @@ written as printed, the key signature applies. See docs/reading-a-page.md.
 soprano. Two ways: by the rules of four-part writing, on the device (chord candidates per
 *slot*, the cheapest path through them; *another version* is a seeded variation), or by an AI
 assistant: the request carries the soprano as page text, the pasted answer's A, T and B lines
-are checked bar by bar and go in. Either way it is one undo step, and existing lower parts are
-replaced.
+are checked bar by bar and go in. They go into the score (one undo step, replacing any lower
+parts) or, to compare, on a copy, "<title> (harmonised)", which the dialog switches to and from.
 
 **Pickup bar**: a shorter first bar (upbeat), `Sheet.pickup` in quarter beats. Drawn
 as bar 0, played straight into bar 1.

@@ -792,6 +792,20 @@ export class AppState {
     return changed;
   }
 
+  /**
+   * Try written lower parts on a copy of the score, "<title> (harmonised)", and open it. The
+   * score itself stays as it is, to compare with. Returns the copy's id.
+   */
+  writeLowerPartsOnCopy(parts: Pick<Harmony, 'alto' | 'tenor' | 'bass'>, notice: string): string {
+    const original = this.currentSheet;
+    const copy = { ...copySheet(original), title: `${original.title} (harmonised)` };
+    const next = tidySpans(equalizeMeasureCounts(withLowerParts(copy, parts)));
+    this.addSheets([next]);
+    this.selectSheet(next.id);
+    this.notify(notice);
+    return next.id;
+  }
+
   /** Soprano + Alto on one staff, Tenor + Bass on another (see choirOnTwoStaves). */
   choirOnTwoStaves(): void {
     const changed = this.edit(sheet => choirOnTwoStaves(sheet));

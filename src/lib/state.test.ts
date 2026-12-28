@@ -26,6 +26,27 @@ async function opened() {
 
 const titles = (app: AppStateType) => app.sheets.map(sheet => sheet.title);
 
+describe('harmonise on a copy', () => {
+  test('the copy gets the new parts and opens; the score itself is left as it was', async () => {
+    const { pageTextToSheet, parsePageText } = await import('./score-text');
+    const { harmonize } = await import('./harmonize');
+    const read = parsePageText('title: Hymn\nkey: 0\ntime: 4/4\nS: E4:q D4:q C4:h\nA: C4:q B3:q G3:h\nT: G3:q G3:q E3:h\nB: C3:q G2:q C3:h');
+    if (!read.ok) throw new Error(read.error);
+    const { app } = await opened();
+    app.addImportedSheet(pageTextToSheet(read.page));
+    const before = JSON.stringify(app.currentSheet);
+    const result = harmonize(app.currentSheet);
+    if (!result.ok) throw new Error(result.error);
+
+    const copyId = app.writeLowerPartsOnCopy(result.harmony, 'Tried on a copy');
+    expect(titles(app).slice(-2)).toEqual(['Hymn', 'Hymn (harmonised)']);
+    expect(app.currentSheetId).toBe(copyId);
+    expect(app.currentSheet.staves.map(staff => staff.choirVoice)).toEqual(['soprano', 'alto', 'tenor', 'bass']);
+    expect(JSON.stringify(app.sheets.find(sheet => sheet.title === 'Hymn'))).toBe(before);
+    expect(app.canUndo).toBe(false); // nothing to undo: the original was never touched
+  });
+});
+
 describe('the list of scores', () => {
   test('undo and redo never take a score away', async () => {
     const { app } = await opened();

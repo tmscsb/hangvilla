@@ -65,10 +65,14 @@
   const flowZoom = $derived(app.scoreZoom * (isNarrow ? 0.6 : 0.95) * pageLayout.size / 100);
   const measured = $derived(width > 0);
   const reading = $derived(app.mode === 'view');
+  /** Exactly what is engraved. Empty bars at the end are there to be written in; read on paper, they are not printed. */
+  const engraved = $derived(paged && reading ? trimmedSheet(drawn) : drawn);
+  // Read from what is engraved, not from the mode: switching between reading and editing
+  // draws again only when the page really changes (hidden parts, empty bars at the end).
   const musicSignature = $derived(JSON.stringify({
     k: sheet.keySignature,
     t: sheet.timeSignature,
-    s: drawn.staves,
+    s: engraved.staves,
     title: sheet.title,
     by: [sheet.composer, sheet.lyricist],
     shared: sheet.sharedLyrics,
@@ -77,7 +81,6 @@
 
   $effect(() => {
     musicSignature;
-    reading;
     app.partNames;
     if (!paged) {
       flowZoom;
@@ -131,8 +134,7 @@
         display = created;
       }
       const current = display;
-      // Empty bars at the end are there to be written in; they are not printed.
-      const drawnSheet = paged && reading ? trimmedSheet(drawn) : drawn;
+      const drawnSheet = engraved;
       const groups = paged
         ? await drawPage(current, drawnSheet, pageLayout, { partNames: app.partNames })
         : await current.draw(drawnSheet, { includeTempoMarking: false, partNames: app.partNames, zoom: flowZoom, rules: spacingRules(pageLayout) });

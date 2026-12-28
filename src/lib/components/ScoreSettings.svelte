@@ -65,6 +65,8 @@
   onclick={(event) => { if (event.target === dialogEl) close(); }}
   aria-labelledby="score-settings-title"
 >
+  <!-- Only while open: closed, it would follow every note typed. -->
+  {#if app.scoreSettingsOpen}
   <div class="panel">
     <header>
       <h2 id="score-settings-title">Score settings</h2>
@@ -234,6 +236,7 @@
       </section>
     </div>
   </div>
+  {/if}
 </dialog>
 
 <style>
