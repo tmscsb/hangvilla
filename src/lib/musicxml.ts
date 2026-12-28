@@ -458,7 +458,47 @@ export function parseMusicXml(xmlText: string): Sheet {
   }
 
   if (imported.staves.length === 0) imported.staves = [createEmptyStaff('treble')];
-  return tidySpans(withoutHeldSlurs(imported));
+  return tidySpans(withoutHeldSlurs(asHymnBook(imported)));
+}
+
+/**
+ * A hymn book's four parts on two staves, as many files have them (often as a "Piano"
+ * part): soprano and alto on the treble staff, tenor and bass on the bass staff. Two
+ * staves without a choir part named, each in two voices nearly all the way, of single
+ * notes in singing range, are read that way.
+ */
+function asHymnBook(sheet: Sheet): Sheet {
+  const [upper, lower] = sheet.staves;
+  if (sheet.staves.length !== 2 || upper.clef !== 'treble' || lower.clef !== 'bass') return sheet;
+  if (sheet.staves.some(staff => staff.choirVoice || staff.voice2ChoirVoice)) return sheet;
+  const sung = (staff: Staff, voice: Voice, low: number, high: number) => {
+    const bars = staff.measures.filter(measure => voiceNotes(measure, 1).some(note => !note.isRest));
+    const twoVoices = bars.filter(measure => voiceNotes(measure, voice).some(note => !note.isRest)).length;
+    const notes = staff.measures.flatMap(measure => voiceNotes(measure, voice).filter(note => !note.isRest));
+    const pitches = notes.map(note => pitchOf(note));
+    return bars.length > 0 && twoVoices >= 0.8 * bars.length
+      && notes.filter(note => note.chord).length <= 0.05 * notes.length
+      && pitches.every(pitch => pitch >= low && pitch <= high);
+  };
+  // Generous singing ranges, in MIDI numbers: soprano C4–C6, alto F3–F5, tenor C3–C5, bass C2–E4.
+  if (!sung(upper, 1, 60, 84) || !sung(upper, 2, 53, 77) || !sung(lower, 1, 48, 72) || !sung(lower, 2, 36, 64)) return sheet;
+  const plain = (staff: Staff) => {
+    const { name: _name, ...rest } = staff;
+    return rest;
+  };
+  return {
+    ...sheet,
+    staves: [
+      { ...plain(upper), choirVoice: 'soprano', voice2ChoirVoice: 'alto', voice2Clef: 'treble' },
+      { ...plain(lower), choirVoice: 'tenor', voice2ChoirVoice: 'bass', voice2Clef: 'bass' },
+    ],
+  };
+}
+
+/** About a note's MIDI number, from its letter and octave (a sharp or flat aside: enough for a range). */
+function pitchOf(note: Note): number {
+  const steps: Record<NoteName, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  return 12 * (note.octave + 1) + steps[note.noteName];
 }
 
 /**
