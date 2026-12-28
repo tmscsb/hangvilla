@@ -251,6 +251,24 @@ describe('richer harmony', () => {
   });
 });
 
+describe('phrases from the words', () => {
+  test('without fermatas or rests, a comma on a long note asks for a half close, a full stop for a full close', () => {
+    const sheet = fromText([
+      'key: 1',
+      'time: 4/4',
+      'S: B4:q B4:q C5:q D5:q | D5:q C5:q B4:q A4:q | G4:q G4:q A4:q B4:q | B4:q. A4:e A4:h | B4:q B4:q C5:q D5:q | D5:q C5:q B4:q A4:q | G4:q G4:q A4:q B4:q | A4:q. G4:e G4:h',
+      'lyrics S: Freu- de, schö- ner Göt- ter- fun- ken, Toch- ter aus E- ly- si- um, wir be- tre- ten feu- er- trun- ken, Himm- li- sche, dein Hei- lig- tum!',
+      '',
+    ].join('\n'));
+    const result = harmonize(sheet);
+    if (!result.ok) throw new Error(result.error);
+    const lastBass = (bar: number) => result.harmony.bass[bar].notes.at(-1)!.noteName;
+    // Bar 4 ("Elysium,") on the dominant, D; bar 8 ("Heiligtum!") on the tonic, G.
+    expect(lastBass(3)).toBe('D');
+    expect(lastBass(7)).toBe('G');
+  });
+});
+
 describe('into the score', () => {
   test('a soprano alone gets alto, tenor and bass staves under it, in order', async () => {
     const { withLowerParts } = await import('./harmonize');

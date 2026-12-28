@@ -20,12 +20,14 @@
  *    bar line, missing chord tones, bad doublings, parallel fifths and octaves, leaps,
  *    a passing note that does not move on by step, an unresolved leading tone or
  *    seventh, and anything but a cadence where a phrase ends (a fermata, a rest after,
- *    a double bar, the end).
+ *    a double bar, the end; else a line of the words ending on a long note, or a long note
+ *    closing its bar). A full stop in the words asks for a full close, a comma allows a half one.
  *
  * 4. The search remembers a little of each path (how long a voice has held its note, the
  *    bass's last leap, the chord before) and keeps the best finished paths, judged again
  *    as whole pieces: chord variety per phrase, cadences that differ, one high point in
- *    the bass, about a quarter to two fifths of the chords inverted.
+ *    the bass, about a quarter to two fifths of the chords inverted. Then, as an arranger
+ *    revises, each short stretch is searched again and kept where the whole improves.
  *
  * Besides the key's own chords: borrowed dominants (V/V, V/vi, V7/IV, V/ii; in minor V/V,
  * V7/iv), the cadential and the passing six-four, a major tonic ending a minor piece, and
@@ -301,6 +303,10 @@ interface MelodyEvent {
   tiedOver: boolean;
   /** A phrase ends on this note. */
   cadence: boolean;
+  /** The phrase ends a sentence of the words (a full stop, "!" or "?"): it wants a full close. */
+  stop?: boolean;
+  /** On the downbeat, or the middle of a bar of four beats (the third beat of 4/4): where a six-four may stand. */
+  strong: boolean;
 }
 
 /** The melody part: the soprano, or else the top part of the score when it sings no other role. */
@@ -332,30 +338,48 @@ function melodyEvents(sheet: Sheet, part: Part): MelodyEvent[] {
       const afterRest = !previous || previous.rest;
       const syllable = !hasWords || group.some(member => noteLyrics(member).some(Boolean));
       const level: Level = !onBeat && beats < beat - BEAT_EPS && !afterRest ? 'off' : Math.abs(at) < BEAT_EPS ? 'down' : 'beat';
-      events.push({ measure: index, note, rest, midi, key, tiedOver, sung: !rest && !tiedOver && (syllable || afterRest), melisma: !rest && !tiedOver && !syllable && !afterRest, level, beat, cadence: false });
+      const bar = fullBar(sheet, index);
+      const strong = level === 'down' || (level === 'beat' && Math.round(bar / beat) === 4 && Math.abs(at - bar / 2) < BEAT_EPS);
+      events.push({ measure: index, note, rest, midi, key, tiedOver, sung: !rest && !tiedOver && (syllable || afterRest), melisma: !rest && !tiedOver && !syllable && !afterRest, level, beat, cadence: false, strong });
       at += beats;
     }
   });
-  // Where phrases end: a fermata, a rest or a double bar after, the end of the piece.
+  // Where phrases end: a fermata, a rest or a double bar after, the end of the piece; else a
+  // line of the words ending (a comma, a full stop) on a note of a beat or more and longer than
+  // the usual ones, or a note twice the usual length ending its bar; a phrase two bars or more.
   const bars = staff.measures;
+  const lengths = events.filter(event => event.sung).map(event => noteDurationBeats(event.note)).sort((a, b) => a - b);
+  const usual = lengths[Math.floor(lengths.length / 2)] ?? 1;
+  let phraseFrom = 0;
   for (let index = 0; index < events.length; index++) {
     const event = events[index];
     if (event.rest) continue;
     const next = events[index + 1];
     const lastInBar = !next || next.measure !== event.measure;
     const barEnds = lastInBar && (bars[event.measure]?.doubleBar || bars[event.measure]?.repeatEnd || bars[event.measure + 1]?.repeatStart);
-    if (!next || next.rest || event.note.marks?.includes('fermata') || barEnds) {
+    // The whole held note: from its syllable to the end of its ties.
+    let start = index;
+    while (start > 0 && events[start].tiedOver) start--;
+    const held = events.slice(start, index + 1).reduce((sum, each) => sum + noteDurationBeats(each.note), 0);
+    const tiesOn = !!event.note.tie && next && !next.rest;
+    const words = noteLyrics(events[start].note)[0] ?? '';
+    const line = !tiesOn && held >= event.beat - BEAT_EPS && held >= 1.5 * usual - BEAT_EPS && /[.,;:!?…]["”»’)]*$/.test(words.trim());
+    const long = !tiesOn && lastInBar && held >= 2 * usual - BEAT_EPS && held >= 2 * event.beat - BEAT_EPS;
+    const room = event.measure - phraseFrom >= 1;
+    if (!next || next.rest || event.note.marks?.includes('fermata') || barEnds || (room && (line || long))) {
+      phraseFrom = event.measure + 1;
       // The chord of a held note's phrase end is the one it was sung on.
       let sung = index;
       while (sung > 0 && !events[sung].sung) sung--;
       events[sung].cadence = true;
+      events[sung].stop = /[.!?…]["”»’)]*$/.test(words.trim());
     }
   }
   return events;
 }
 
-function fullBar(sheet: Sheet): number {
-  const time = timeAt(sheet, 0);
+function fullBar(sheet: Sheet, index = 0): number {
+  const time = timeAt(sheet, index);
   return time ? (time[0] / time[1]) * 4 : 0;
 }
 
@@ -379,6 +403,8 @@ interface Candidate {
   tones: Array<Tone | undefined>;
   cost: number;
   key: Tonality;
+  /** The chord before carried on (sung again, or its inner voices stepping with the soprano). */
+  carried?: boolean;
 }
 
 const sameTone = (a: Tone | undefined, b: Tone | undefined) => !!a && !!b && a.degree === b.degree && (a.alter ?? 0) === (b.alter ?? 0);
@@ -485,7 +511,7 @@ function resolutionCost(from: Candidate, to: Voicing): number {
  * of the beats: a chord changing between beats costs, one carried on within the bar is
  * cheap, one carried over the bar line costs a little.
  */
-function rhythmCost(from: Candidate, to: Candidate, { level, beat, intoPhrase = 9, phraseStart }: Moment): number {
+function rhythmCost(from: Candidate, to: Candidate, { level, beat, intoPhrase = 9, phraseStart, toCadence = Infinity }: Moment): number {
   if (from.kind.name === to.kind.name && sameKey(from.key, to.key)) {
     // Short beats (quarters) usually each get a chord; long ones (6/8) often share one. Held into
     // a downbeat it works against the metre, except the tonic opening a phrase.
@@ -499,7 +525,8 @@ function rhythmCost(from: Candidate, to: Candidate, { level, beat, intoPhrase = 
     const pivot = pivotName(from, to.key);
     return (pivot ? progressionCost(pivot, to.kind.name) + 2.5 : phraseStart ? 1.5 : 5) + (level === 'off' ? 2.5 : 0);
   }
-  return progressionCost(from.kind.name, to.kind.name) + (level === 'off' ? 2.5 : 0);
+  // Off the beat a new chord is a stumble, but for the dominant arriving just before a phrase ends.
+  return progressionCost(from.kind.name, to.kind.name) + (level === 'off' ? (to.kind.dominant && toCadence === 1 ? 1 : 2.5) : 0);
 }
 
 /** Where the new chord falls, and whether a phrase has just ended (a new one starts freely). */
@@ -552,6 +579,14 @@ function transitionCost(from: Candidate, to: Candidate, at: Moment): number {
       if (other !== voice && mod(b[other] - a[voice], 12) === 11 && mod(a[voice] - b[voice], 12) !== 1 && !a.includes(b[other])) cost += 3;
     }
   }
+  // And the other way: a natural in one voice, then its raised (or lowered) note in another.
+  for (let other = 0; other < 4; other++) {
+    const alter = to.tones[other]?.alter;
+    if (!alter) continue;
+    for (let voice = 0; voice < 4; voice++) {
+      if (voice !== other && mod(a[voice], 12) === mod(b[other] - alter, 12) && b[voice] - a[voice] !== alter) cost += 3;
+    }
+  }
 
   // Overlaps: a voice moving past where its neighbour just was. Following a neighbour that has leapt away is fine.
   let overlap = 0;
@@ -592,10 +627,13 @@ function transitionCost(from: Candidate, to: Candidate, at: Moment): number {
 
   // A cadence is approached through a pre-dominant: (ii6 / IV / V/V / I64) – V – I.
   const toCadence = at.toCadence ?? Infinity;
-  if (to.kind.dominant && to.kind.name !== 'vii' && from.kind.name !== to.kind.name && toCadence <= 3) {
+  // (vii°6 is no way round it: it earns nothing, and a phrase closing from it is a weak close.)
+  if (to.kind.dominant && from.kind.name !== to.kind.name && toCadence <= 3) {
     const name = from.kind.name;
-    cost += name === 'ii' || name === 'IV' || name === 'V/V' || name === 'I64' ? -1.5 : name === 'I' || name === 'vi' || name === 'iii' ? 1 : 0;
+    const prepared = name === 'ii' || name === 'IV' || name === 'V/V' || name === 'I64';
+    cost += prepared ? (to.kind.name === 'vii' ? 0 : -1.5) : name === 'I' || name === 'vi' || name === 'iii' ? 1 : 0;
   }
+  if (toCadence === 0 && from.kind.name === 'vii' && to.kind.name === 'I') cost += 1;
 
   // A dominant's leading tone rises and its seventh falls, into the chord it leads to. At the very end an
   // inner voice may drop from the leading tone to the fifth, so the last chord is complete.
@@ -612,22 +650,23 @@ function transitionCost(from: Candidate, to: Candidate, at: Moment): number {
 }
 
 /** What a chord costs where it stands: the opening, before a cadence, a cadence, the end. */
-function placeCost(candidate: Candidate, level: Level, toCadence: number, first: boolean, cadence: boolean, last: boolean, beforeLast: boolean): number {
+function placeCost(candidate: Candidate, level: Level, strong: boolean, toCadence: number, first: boolean, cadence: boolean, last: boolean, beforeLast: boolean, stop = false): number {
   const name = candidate.kind.name;
   const tonicInBass = (name === 'I' || name === 'I+') && candidate.inversion === 0;
   let cost = 0;
   if (isPassingSixFour(candidate) && level === 'down') cost += 6;
   if (candidate.kind.final) cost += last && candidate.inversion === 0 ? -0.3 : 20;
   // The six-four is a strong-beat chord, on its way to the dominant of a cadence (a note or two before it).
-  if (name === 'I64') cost += (level === 'off' ? 6 : level === 'beat' ? 0.6 : 0) + (toCadence >= 1 && toCadence <= 2 ? 0 : 5);
+  if (name === 'I64') cost += (level === 'off' ? 6 : strong ? 0 : 2) + (toCadence >= 1 && toCadence <= 2 ? 0 : 5);
   // The final cadence is a perfect one: the dominant in root position, then the tonic.
-  if (beforeLast) cost += candidate.kind.dominant && candidate.inversion === 0 && name !== 'vii' ? 0 : name === 'IV' || name === 'ii' ? 2 : 3;
+  if (beforeLast) cost += candidate.kind.dominant && candidate.inversion === 0 && name !== 'vii' ? 0 : name === 'IV' ? 2 : 4.5;
   if (first) cost += tonicInBass ? 0 : name === 'V' && candidate.inversion === 0 ? 1.5 : 3;
   if (last) cost += tonicInBass ? 0 : 20;
   else if (cadence) {
     // Inside the piece a phrase may also end on the relative key's tonic: III in minor, vi in major.
     const relative = candidate.inversion === 0 && (candidate.key.mode === 'minor' ? name === 'iii' : name === 'vi');
-    cost += tonicInBass ? 0 : (name === 'V' && candidate.inversion === 0) ? 0.8 : relative ? 1.5 : 4;
+    // Where the words end a sentence, a full close: a half close or the relative key only at a cost.
+    cost += tonicInBass ? 0 : (name === 'V' && candidate.inversion === 0) ? (stop ? 2.5 : 0.8) : relative ? (stop ? 3 : 1.5) : 6;
   }
   return cost;
 }
@@ -690,7 +729,7 @@ function carried(from: Candidate, soprano: number, at: Moment, melisma = false):
     if (!fits(voicing)) return;
     if (onBeat) cost += again + (voicing.every((pitch, voice) => pitch === from.voicing[voice]) ? frozenCost(at) : 0);
     const tones = voicing.map((midi, voice) => (voice === 0 ? sopranoTone : midi === from.voicing[voice] ? from.tones[voice] : toneOf(midi)));
-    out.push({ ...from, voicing, tones, cost: cost + (sopranoTone ? 0 : step ? 1 : 3) + (voicing[0] === voicing[1] ? 2 : 0) + (voicing[1] === voicing[2] ? 1.5 : 0) + resolutionCost(from, voicing) });
+    out.push({ ...from, carried: true, voicing, tones, cost: cost + (sopranoTone ? 0 : step ? 1 : 3) + (voicing[0] === voicing[1] ? 2 : 0) + (voicing[1] === voicing[2] ? 1.5 : 0) + resolutionCost(from, voicing) });
   };
   add([soprano, from.voicing[1], from.voicing[2], from.voicing[3]], 0);
 
@@ -760,9 +799,12 @@ function historyCost({ state: from, trail }: Step, to: Candidate, at: Moment, me
   const through = isPassingSixFour(from) && leaving && !(Math.abs(leaving) <= 2 && Math.sign(leaving) === Math.sign(trail.bassMove)) ? 6 : 0;
   if (!counted(at, melisma)) return through;
   let cost = through;
+  // An inner voice on one note for more than three beats grows dull, faster the longer it stays; both at once, more so.
   for (let voice = 0; voice < 2; voice++) {
-    if (to.voicing[voice + 1] === from.voicing[voice + 1] && trail.held[voice] >= 3) cost += 0.5 * (trail.held[voice] - 2);
+    const long = trail.held[voice] - 2;
+    if (to.voicing[voice + 1] === from.voicing[voice + 1] && long > 0) cost += 0.6 * long + 0.2 * long * long;
   }
+  if (to.voicing[1] === from.voicing[1] && to.voicing[2] === from.voicing[2] && trail.held[0] >= 2 && trail.held[1] >= 2) cost += 0.6;
   const move = to.voicing[3] - from.voicing[3];
   if (!move && trail.held[2] >= 1) cost += 1.5;
   const before = trail.bassMove;
@@ -780,10 +822,23 @@ function nextTrail({ state: from, trail }: Step, to: Candidate, at: Moment, meli
   return { held, bassMove: move || (onBeat ? 0 : trail.bassMove), before: from.kind.name !== to.kind.name ? from.kind.name : trail.before };
 }
 
-function choose(events: MelodyEvent[], mode: HarmonyMode, variation: number): Candidate[] | string {
-  const history: Step[][] = [];
-  let layer: Step[] = [];
-  // The same melody note in the same key has the same chords: worked out once.
+/** What the search knows of the melody: where its phrases go, which keys they may visit. */
+interface Search {
+  events: MelodyEvent[];
+  mode: HarmonyMode;
+  variation: number;
+  last: number;
+  /** How many notes on to the next phrase end, from each note. */
+  toCadence: number[];
+  /** The bar each note's phrase began in. */
+  phraseBars: number[];
+  /** The keys each note may be harmonised in: home, and a neighbouring key whose notes its phrase sings. */
+  keysFor: Tonality[][];
+  /** The chords under a melody note in a key (worked out once). */
+  chordsFor: (midi: number, key: Tonality) => Candidate[];
+}
+
+function prepare(events: MelodyEvent[], mode: HarmonyMode, variation: number): Search {
   const known = new Map<string, Candidate[]>();
   const chordsFor = (midi: number, key: Tonality) => {
     const id = `${midi} ${key.key} ${key.mode}`;
@@ -796,13 +851,11 @@ function choose(events: MelodyEvent[], mode: HarmonyMode, variation: number): Ca
     return found;
   };
   const last = events.length - 1;
-  let phraseBar = 0;
-  // How many notes on to the next phrase end, from each note.
   const toCadence = events.map((_, index) => {
     const next = events.findIndex((event, at) => at >= index && event.cadence);
     return next < 0 ? Infinity : next - index;
   });
-  // The keys each phrase may move to: a neighbouring key whose notes the melody sings and the home key's lacks.
+  const phraseBars: number[] = [];
   const keysFor: Tonality[][] = [];
   for (let start = 0, index = 0; index < events.length; index++) {
     if (!events[index].cadence && index !== last) continue;
@@ -810,45 +863,127 @@ function choose(events: MelodyEvent[], mode: HarmonyMode, variation: number): Ca
     const home = tonality(phrase[0].key, mode);
     const outside = [...new Set(phrase.map(event => mod(event.midi, 12)))].filter(pc => !keyPitchClasses(home).includes(pc));
     const away = neighbourKeys(home).filter(key => outside.some(pc => keyPitchClasses(key).includes(pc)));
-    for (const event of phrase) keysFor.push([tonality(event.key, mode), ...(sameKey(home, tonality(event.key, mode)) ? away : [])]);
+    for (const event of phrase) {
+      keysFor.push([tonality(event.key, mode), ...(sameKey(home, tonality(event.key, mode)) ? away : [])]);
+      phraseBars.push(phrase[0].measure);
+    }
     start = index + 1;
   }
-  for (const [index, event] of events.entries()) {
-    const key = tonality(event.key, mode);
-    if (index === 0 || events[index - 1].cadence) phraseBar = event.measure;
-    const moment: Moment = { ...event, phraseStart: !!events[index - 1]?.cadence, intoPhrase: event.measure - phraseBar, toCadence: toCadence[index], final: index === last };
-    // Away from home costs a little for every note: the music goes there for a reason, and the piece ends at home.
-    const place = (candidate: Candidate) => placeCost(candidate, event.level, toCadence[index], index === 0, event.cadence, index === last, index === last - 1 && events.length > 2)
-      + (sameKey(candidate.key, key) ? 0 : index === last || index === 0 ? 20 : 0.6);
-    const fresh = event.melisma ? [] : keysFor[index].flatMap(each => chordsFor(event.midi, each));
-    const next: Step[] = [];
-    // Only the likelier chords are tried against every path so far: far dearer ones would not win.
-    const owned = fresh
-      .map(candidate => ({ candidate, own: candidate.cost + place(candidate) + (variation ? wobble(variation, index, `${candidate.kind.name}${candidate.inversion}${candidate.key.key}${candidate.key.mode}`) * 2.5 : 0) }))
-      .sort((a, b) => a.own - b.own);
-    const cheapest = owned[0]?.own ?? 0;
-    for (const { candidate, own } of owned.slice(0, FRESH).filter(entry => entry.own <= cheapest + 6)) {
-      let score = layer.length ? Infinity : 0;
-      let back = -1;
-      for (let at = 0; at < layer.length; at++) {
-        // The paths so far are in order of cost, and no move earns back more than BEST_MOVE: the rest cannot win.
-        if (layer[at].score + BEST_MOVE >= score) break;
-        const total = layer[at].score + transitionCost(layer[at].state, candidate, moment) + historyCost(layer[at], candidate, moment, false);
-        if (total < score) {
-          score = total;
-          back = at;
-        }
-      }
-      next.push({ state: candidate, score: score + own, back, trail: back < 0 ? START : nextTrail(layer[back], candidate, moment, false) });
-    }
+  return { events, mode, variation, last, toCadence, phraseBars, keysFor, chordsFor };
+}
+
+function momentAt(search: Search, index: number): Moment {
+  const event = search.events[index];
+  return {
+    level: event.level,
+    beat: event.beat,
+    phraseStart: !!search.events[index - 1]?.cadence,
+    intoPhrase: event.measure - search.phraseBars[index],
+    toCadence: search.toCadence[index],
+    final: index === search.last,
+  };
+}
+
+/** What a chord costs where it stands; away from home a little for every note (the piece starts and ends at home). */
+function placeAt(search: Search, index: number, candidate: Candidate): number {
+  const { events, last, toCadence } = search;
+  const event = events[index];
+  return placeCost(candidate, event.level, event.strong, toCadence[index], index === 0, event.cadence, index === last, index === last - 1 && events.length > 2, event.stop)
+    + (sameKey(candidate.key, tonality(event.key, search.mode)) ? 0 : index === last || index === 0 ? 20 : 0.6);
+}
+
+/** What a chord of its own costs under a note, before what leads into it. */
+function ownAt(search: Search, index: number, candidate: Candidate): number {
+  const { variation } = search;
+  const wobbled = variation ? wobble(variation, index, `${candidate.kind.name}${candidate.inversion}${candidate.key.key}${candidate.key.mode}`) * 2.5 : 0;
+  return candidate.cost + placeAt(search, index, candidate) + wobbled;
+}
+
+/** One note of the search: every path so far, extended by a chord of its own or by carrying its chord on. */
+function extend(search: Search, index: number, layer: Step[], beam: number, tried: number): Step[] {
+  const event = search.events[index];
+  const moment = momentAt(search, index);
+  const fresh = event.melisma ? [] : search.keysFor[index].flatMap(key => search.chordsFor(event.midi, key));
+  const next: Step[] = [];
+  // Only the likelier chords are tried against every path so far: far dearer ones would not win.
+  const owned = fresh.map(candidate => ({ candidate, own: ownAt(search, index, candidate) })).sort((a, b) => a.own - b.own);
+  const cheapest = owned[0]?.own ?? 0;
+  for (const { candidate, own } of owned.slice(0, tried).filter(entry => entry.own <= cheapest + 6)) {
+    let score = layer.length ? Infinity : 0;
+    let back = -1;
     for (let at = 0; at < layer.length; at++) {
-      const previous = layer[at].state;
-      for (const state of carried(previous, event.midi, moment, event.melisma)) {
-        next.push({ state, score: layer[at].score + state.cost + place(state) + historyCost(layer[at], state, moment, event.melisma), back: at, trail: nextTrail(layer[at], state, moment, event.melisma) });
+      // The paths so far are in order of cost, and no move earns back more than BEST_MOVE: the rest cannot win.
+      if (layer[at].score + BEST_MOVE >= score) break;
+      const total = layer[at].score + transitionCost(layer[at].state, candidate, moment) + historyCost(layer[at], candidate, moment, false);
+      if (total < score) {
+        score = total;
+        back = at;
       }
     }
-    if (!next.length) return `the melody note in bar ${event.measure + 1} is too low to put three voices under it`;
-    layer = next.sort((a, b) => a.score - b.score).slice(0, BEAM);
+    next.push({ state: candidate, score: score + own, back, trail: back < 0 ? START : nextTrail(layer[back], candidate, moment, false) });
+  }
+  for (let at = 0; at < layer.length; at++) {
+    for (const state of carried(layer[at].state, event.midi, moment, event.melisma)) {
+      next.push({ state, score: layer[at].score + state.cost + placeAt(search, index, state) + historyCost(layer[at], state, moment, event.melisma), back: at, trail: nextTrail(layer[at], state, moment, event.melisma) });
+    }
+  }
+  return next.sort((a, b) => a.score - b.score).slice(0, beam);
+}
+
+/** The path ending at a step of the last layer, back through the layers. */
+function backtrack(history: Step[][], end: number): Candidate[] {
+  const path: Candidate[] = [];
+  for (let index = history.length - 1, at = end; index >= 0 && at >= 0; index--) {
+    path.unshift(history[index][at].state);
+    at = history[index][at].back;
+  }
+  return path;
+}
+
+/**
+ * What a whole path costs, exactly as the search counts it, and the whole-piece judgement
+ * on top. Infinity when a carried-on chord no longer follows from the chord before it.
+ */
+function pathCost(search: Search, path: Candidate[]): number {
+  let total = 0;
+  let trail = START;
+  for (let index = 0; index < path.length; index++) {
+    const state = path[index];
+    const event = search.events[index];
+    const moment = momentAt(search, index);
+    if (index === 0) {
+      total += ownAt(search, 0, state);
+      continue;
+    }
+    const before: Step = { state: path[index - 1], score: 0, back: -1, trail };
+    if (state.carried) {
+      const again = carried(path[index - 1], event.midi, moment, event.melisma).find(other => other.voicing.every((pitch, voice) => pitch === state.voicing[voice]));
+      if (!again) return Infinity;
+      total += again.cost + placeAt(search, index, again) + historyCost(before, again, moment, event.melisma);
+    } else {
+      total += ownAt(search, index, state) + transitionCost(path[index - 1], state, moment) + historyCost(before, state, moment, false);
+    }
+    trail = nextTrail(before, state, moment, event.melisma);
+  }
+  return total + wholeCost(path, search.events);
+}
+
+/** The trail a path has gathered by a note. */
+function trailAt(search: Search, path: Candidate[], index: number): Trail {
+  let trail = START;
+  for (let at = 1; at <= index; at++) {
+    trail = nextTrail({ state: path[at - 1], score: 0, back: -1, trail }, path[at], momentAt(search, at), search.events[at].melisma);
+  }
+  return trail;
+}
+
+function choose(events: MelodyEvent[], mode: HarmonyMode, variation: number): Candidate[] | string {
+  const search = prepare(events, mode, variation);
+  const history: Step[][] = [];
+  let layer: Step[] = [];
+  for (let index = 0; index < events.length; index++) {
+    layer = extend(search, index, layer, BEAM, FRESH);
+    if (!layer.length) return `the melody note in bar ${events[index].measure + 1} is too low to put three voices under it`;
     history.push(layer);
   }
   if (!history.length) return 'the melody has no notes';
@@ -856,16 +991,51 @@ function choose(events: MelodyEvent[], mode: HarmonyMode, variation: number): Ca
   let best: Candidate[] = [];
   let bestScore = Infinity;
   for (let end = 0; end < Math.min(FINISHED, layer.length); end++) {
-    const path: Candidate[] = [];
-    for (let index = history.length - 1, at = end; index >= 0; index--) {
-      path.unshift(history[index][at].state);
-      at = history[index][at].back;
-    }
+    const path = backtrack(history, end);
     const score = layer[end].score + wholeCost(path, events);
     if (score < bestScore) {
       bestScore = score;
       best = path;
     }
+  }
+  return repair(search, best);
+}
+
+/** How long a stretch the repair searches again, and how far it moves on each time. */
+const WINDOW = 6;
+const WINDOW_STEP = 3;
+
+/**
+ * Going back over the finished piece, as an arranger revises: every short stretch is searched
+ * again with what comes before and after it fixed, and a new version of it is kept when the
+ * whole piece, judged as a whole, comes out better. Two passes at most.
+ */
+function repair(search: Search, path: Candidate[]): Candidate[] {
+  let best = path;
+  let bestCost = pathCost(search, best);
+  for (let pass = 0; pass < 2; pass++) {
+    let improved = false;
+    for (let start = 1; start < best.length; start += WINDOW_STEP) {
+      const end = Math.min(best.length - 1, start + WINDOW - 1);
+      let layer: Step[] = [{ state: best[start - 1], score: 0, back: -1, trail: trailAt(search, best, start - 1) }];
+      const history: Step[][] = [];
+      for (let index = start; index <= end && layer.length; index++) {
+        layer = extend(search, index, layer, 24, 30);
+        history.push(layer);
+      }
+      if (history.length !== end - start + 1) continue;
+      for (let at = 0; at < Math.min(12, layer.length); at++) {
+        const stretch = backtrack(history, at);
+        const next = [...best.slice(0, start), ...stretch, ...best.slice(end + 1)];
+        const cost = pathCost(search, next);
+        if (cost < bestCost - 1e-9) {
+          best = next;
+          bestCost = cost;
+          improved = true;
+        }
+      }
+    }
+    if (!improved) break;
   }
   return best;
 }
