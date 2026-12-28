@@ -174,8 +174,8 @@
         {#if way === 'rules'}
           <section>
             <p class="harm-muted">
-              On this device, at once: chords of the key on the beats, by the rules of four-part writing.
-              No parallel fifths or octaves, the leading tone rises, phrases end on a cadence.
+              On this device, at once, in hymn-book style: all four voices sing every syllable together,
+              by the rules of four-part writing. No parallel fifths or octaves, the leading tone rises, phrases end on a cadence.
             </p>
             <div class="harm-field">
               <span>Key</span>

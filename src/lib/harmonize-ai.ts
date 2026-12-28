@@ -68,7 +68,7 @@ export function harmonyRequest(sheet: Sheet, style: HarmonyStyle = 'hymn'): stri
   const page = melodyPageText(sheet);
   if (!page) return null;
   const manner = style === 'hymn'
-    ? '- Hymn style: the alto, tenor and bass move with the soprano, note for note in its rhythm (a held note in a lower voice is fine where the soprano has quick passing notes).'
+    ? '- Hymn style: the alto, tenor and bass sing with the soprano, note for note in its rhythm, so all four voices sing every syllable together. Hold a note only where the soprano is tied. Over quick passing and neighbour notes keep the harmony and let the alto (or tenor) move with the soprano in thirds or sixths; change chords mainly on the beats.'
     : '- The lower voices may have their own rhythm (passing notes, suspensions, moving lines), but every bar must add up.';
   return `You are an experienced choir arranger. Write alto, tenor and bass parts under the soprano melody below, for a four-part (SATB) choir, in the style of a good church hymn book.
 

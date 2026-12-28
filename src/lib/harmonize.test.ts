@@ -25,6 +25,7 @@ function sopranoOnly(sheet: Sheet): Sheet {
   };
 }
 
+const lengthOf = (note: Note) => `${note.duration}${note.dotted ? '.' : ''}`;
 const beats = (measure: Measure) => chordGroups(measure.notes).reduce((sum, group) => sum + noteDurationBeats(group[0]), 0);
 const pitches = (sheet: Sheet, bars: Measure[]) => bars.flatMap((measure, index) => measure.notes.map(note => (note.isRest ? null : noteToMidiInKey(note.noteName, note.accidental, note.octave, keyAt(sheet, index)))));
 
@@ -88,13 +89,60 @@ describe('harmonise', () => {
     }
   });
 
-  test('short notes off the beat are sung over a held chord, and the held notes join', () => {
+  test('without words, every voice sings every note of the melody, in its rhythm', () => {
     const sheet = fromText('key: 0\ntime: 4/4\nS: C5:q B4:e A4:e G4:h | C5:w\n');
     const result = harmonize(sheet);
     if (!result.ok) throw new Error(result.error);
-    expect(result.harmony.chords).toHaveLength(4);
-    // The bass holds a quarter under the two eighths: q, q, h.
-    expect(result.harmony.bass[0].notes.map(note => `${note.duration}${note.dotted ? '.' : ''}`)).toEqual(['4', '4', '2']);
+    for (const voice of [result.harmony.alto, result.harmony.tenor, result.harmony.bass]) {
+      expect(voice[0].notes.map(lengthOf)).toEqual(['4', '8', '8', '2']);
+    }
+  });
+
+  test('Csendes éj: all four voices sing every syllable; under the "Csen" melisma the tenor and bass hold', () => {
+    const melody = sopranoOnly(songs.find(([name]) => name === 'csendes')![1]);
+    const result = harmonize(melody);
+    if (!result.ok) throw new Error(result.error);
+    const { alto, tenor, bass } = result.harmony;
+    // Soprano: "Csen-" F.(8.) G(16), "des" F(8), "éj" D(4.). The bass sings three syllables: 4 8 4.
+    expect(bass[0].notes.map(lengthOf)).toEqual(['4', '8', '4.']);
+    expect(tenor[0].notes.map(lengthOf)).toEqual(['4', '8', '4.']);
+    // "szent-sé-ges éj": four syllables, four notes in every voice.
+    for (const voice of [alto, tenor, bass]) expect(voice[1].notes.map(lengthOf)).toEqual(['8.', '16', '8', '4.']);
+    // The alto goes along with the soprano's neighbour note, a third under it (as the hymn book has it).
+    expect(alto[1].notes.map(note => `${note.noteName}${note.octave}`)).toEqual(['D4', 'E4', 'D4', 'B3']);
+  });
+
+  test('the real songs harmonised from the soprano have no parallel fifths or octaves and no crossed voices', () => {
+    for (const [name, sheet] of songs) {
+      const melody = sopranoOnly(sheet);
+      const result = harmonize(melody);
+      if (!result.ok) throw new Error(result.error);
+      const chords = verticals(melody, [melody.staves[0].measures, result.harmony.alto, result.harmony.tenor, result.harmony.bass]);
+      for (const [s, a, t, b] of chords) expect({ name, ordered: s >= a && a >= t && t > b }).toEqual({ name, ordered: true });
+      for (let index = 1; index < chords.length; index++) {
+        for (let upper = 0; upper < 4; upper++) {
+          for (let lower = upper + 1; lower < 4; lower++) {
+            const before = (chords[index - 1][upper] - chords[index - 1][lower]) % 12;
+            const after = (chords[index][upper] - chords[index][lower]) % 12;
+            const upperMove = chords[index][upper] - chords[index - 1][upper];
+            const lowerMove = chords[index][lower] - chords[index - 1][lower];
+            const parallel = upperMove !== 0 && lowerMove !== 0 && (before === 0 || before === 7) && after === before;
+            expect({ name, index, upper, lower, parallel }).toEqual({ name, index, upper, lower, parallel: false });
+          }
+        }
+      }
+    }
+  });
+
+  test('a cadential six-four only comes just before a phrase ends', () => {
+    const sheet = fromText('key: 1\ntime: 4/4\nS: G4:h G4:q F#4:q | E4:q D4:q G4:q A4:q | B4:h B4:q B4:q | B4:q A4:q G4:q C5:q | B4:h A4:h | G4:w\n');
+    const result = harmonize(sheet);
+    if (!result.ok) throw new Error(result.error);
+    const chords = result.harmony.chords;
+    chords.forEach((chord, index) => {
+      if (chord === 'I64') expect(chords[index + 1]).toMatch(/^V/);
+    });
+    expect(chords.slice(0, -3)).not.toContain('I64');
   });
 
   test('rests in the melody are rests in every voice', () => {
