@@ -162,6 +162,16 @@ function channelOf(part: { staffId: string; voice: 1 | 2 }): string {
   return `${part.staffId}:${part.voice}`;
 }
 
+/**
+ * A new practice speed is heard at once: a running playback starts again from the bar it is
+ * in (the scheduler keeps the speed it was started with).
+ */
+export function setPracticeSpeed(factor: number): void {
+  const before = app.tempoFactor;
+  app.setTempoFactor(factor);
+  if (app.isPlaying && app.tempoFactor !== before) void startPlayback(app.playingMeasureIndex ?? app.cursorMeasureIndex);
+}
+
 /** Stop whatever is playing, or about to: the editor's score or a preview. Silent at once. */
 export function stopPlayback(): void {
   session?.stop();

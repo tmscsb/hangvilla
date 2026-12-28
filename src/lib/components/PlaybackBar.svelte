@@ -1,8 +1,8 @@
 <script lang="ts">
   import { app, PRACTICE_SPEED_MAX, PRACTICE_SPEED_MIN } from '$lib/state.svelte';
   import type { OthersLevel } from '$lib/parts';
-  import { startPlayback, stopPlayback } from '$lib/playback';
-  import { focusTargets, partKey, scoreParts } from '$lib/parts';
+  import { setPracticeSpeed, startPlayback, stopPlayback } from '$lib/playback';
+  import { focusTargets, partKey, sameFocus, scoreParts } from '$lib/parts';
   import { tempoAt, verseCount } from '$lib/music';
   import Eye from '@lucide/svelte/icons/eye';
   import EyeOff from '@lucide/svelte/icons/eye-off';
@@ -10,7 +10,7 @@
   import Square from '@lucide/svelte/icons/square';
   import SkipBack from '@lucide/svelte/icons/skip-back';
   import Repeat from '@lucide/svelte/icons/repeat';
-  import Timer from '@lucide/svelte/icons/timer';
+  import Metronome from '@lucide/svelte/icons/metronome';
 
   interface Props {
     compact?: boolean;
@@ -23,9 +23,7 @@
   const chips = $derived.by<Chip[]>(() => {
     const focus = app.playbackFocus;
     return focusTargets(app.currentSheet).map(target => {
-      const active = typeof target.focus === 'object'
-        ? typeof focus === 'object' && focus.staffId === target.focus.staffId
-        : focus === target.focus;
+      const active = sameFocus(target.focus, focus);
       return {
         key: target.key,
         label: compact ? target.shortLabel : target.label,
@@ -92,12 +90,12 @@
   {#if parts.length > 1 || verses.length > 1}
     <div class="sep"></div>
     <button
-      class={['icon', { on: anyHidden }]}
+      class={['icon', { on: anyHidden, labelled: !compact }]}
       onclick={() => { choosingParts = !choosingParts; }}
       title={anyHidden ? 'Some parts or verses are hidden' : 'Show or hide parts and verses on the page'}
       aria-label="Show or hide parts and verses"
       aria-expanded={choosingParts}
-    >{#if anyHidden}<EyeOff size={16} />{:else}<Eye size={16} />{/if}</button>
+    >{#if anyHidden}<EyeOff size={16} />{:else}<Eye size={16} />{/if}{#if !compact}<span>Show</span>{/if}</button>
     {#if choosingParts}
       {#if parts.length > 1}
         <div class="chips" role="group" aria-label="Parts on the page">
@@ -139,8 +137,8 @@
 
   <div class="sep"></div>
 
-  <label class="tempo" title="Practice speed">
-    <span class="muted-label">{tempoPercent}%</span>
+  <label class="tempo" title="Practice speed (double-click: as written)">
+    <span class="muted-label">{compact ? '' : 'Speed '}{tempoPercent}%</span>
     <input
       type="range"
       min={PRACTICE_SPEED_MIN}
@@ -148,13 +146,15 @@
       step="0.05"
       value={app.tempoFactor}
       oninput={(event) => { app.setTempoFactor(Number((event.currentTarget as HTMLInputElement).value)); }}
+      onchange={(event) => { setPracticeSpeed(Number((event.currentTarget as HTMLInputElement).value)); }}
+      ondblclick={() => setPracticeSpeed(1)}
       aria-label="Practice speed"
     />
     {#if !compact}<span class="bpm">{bpm} bpm</span>{/if}
   </label>
 
-  <button class={['icon', { on: app.loopPlayback }]} onclick={() => { app.setLoopPlayback(!app.loopPlayback); }} title="Loop" aria-label="Loop" aria-pressed={app.loopPlayback}><Repeat size={16} /></button>
-  <button class={['icon', { on: app.metronome }]} onclick={() => { app.setMetronome(!app.metronome); }} title="Metronome click" aria-label="Metronome" aria-pressed={app.metronome}><Timer size={16} /></button>
+  <button class={['icon', { on: app.loopPlayback, labelled: !compact }]} onclick={() => { app.setLoopPlayback(!app.loopPlayback); }} title="Play it again and again" aria-label="Loop" aria-pressed={app.loopPlayback}><Repeat size={16} />{#if !compact}<span>Loop</span>{/if}</button>
+  <button class={['icon', { on: app.metronome, labelled: !compact }]} onclick={() => { app.setMetronome(!app.metronome); }} title="Metronome click" aria-label="Metronome" aria-pressed={app.metronome}><Metronome size={16} />{#if !compact}<span>Click</span>{/if}</button>
 </div>
 
 <style>
@@ -212,6 +212,14 @@
     background: transparent;
     color: var(--ink-2);
     cursor: pointer;
+  }
+
+  .icon.labelled {
+    display: inline-flex;
+    width: auto;
+    gap: 6px;
+    padding: 0 10px;
+    font: 600 12px Inter, sans-serif;
   }
 
   .icon:hover {
