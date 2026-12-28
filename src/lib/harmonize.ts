@@ -140,6 +140,8 @@ const MINOR_CHORDS: ChordKind[] = [
   { name: 'I64', tones: [t(0), t(2), t(4)], inversions: [2], cost: 0.6 },
   { name: 'vi', tones: [t(5), t(0), t(2)], inversions: [0], cost: 0.5 },
   { name: 'VII', tones: [t(6), t(1), t(3)], inversions: [0], cost: 1.2 },
+  // The minor dominant, of the natural minor: where the tune comes down through its plain seventh.
+  { name: 'v', tones: [t(4), t(6), t(1)], inversions: [0, 1], cost: 1 },
   { name: 'vii', tones: [t(6, 1), t(1), t(3)], inversions: [1], cost: 1.4, leading: t(6, 1), dominant: true, resolves: ['I', 'I+'] },
   // Borrowed dominants: of V and of iv (VII is already the dominant of III).
   { name: 'V/V', tones: [t(1), t(3, 1), t(5, 1)], inversions: [0, 1], cost: 1.8, leading: t(3, 1), resolves: ['V', 'V7', 'I64'] },
@@ -168,15 +170,17 @@ function chordLabel(kind: ChordKind, inversion: number, mode: HarmonyMode): stri
  */
 const PROGRESSION: Record<string, Record<string, number>> = {
   I64: { V: 0, V7: 0 },
-  I: { I: 2, ii: 1.1, iii: 1.8, IV: 0.5, V: 0.5, V7: 1, vi: 0.8, vii: 1.3, VII: 2, 'V/V': 1.4, 'V/vi': 1.6, 'V7/IV': 1.2, 'V7/iv': 1.2, 'V/ii': 1.8 },
+  I: { I: 2, ii: 1.1, iii: 1.8, IV: 0.5, V: 0.5, V7: 1, v: 0.9, vi: 0.8, vii: 1.3, VII: 2, 'V/V': 1.4, 'V/vi': 1.6, 'V7/IV': 1.2, 'V7/iv': 1.2, 'V/ii': 1.8 },
   ii: { V: 0, V7: 0, I64: 0.2, vii: 0.5, IV: 2, ii: 1.5, I: 3, 'V/V': 1.5 },
-  iii: { vi: 0, IV: 0.4, ii: 1.2, I: 2, V: 2.5, 'V/ii': 1.2, 'V7/IV': 1.5 },
-  IV: { V: 0.3, V7: 0.3, I64: 0.4, I: 0.8, ii: 0.6, vii: 0.9, IV: 1.5, vi: 2.5, 'V/V': 1.2 },
+  iii: { vi: 0, IV: 0.4, ii: 1.2, I: 2, V: 2.5, v: 1.5, 'V/ii': 1.2, 'V7/IV': 1.5 },
+  IV: { V: 0.3, V7: 0.3, I64: 0.4, I: 0.8, ii: 0.6, vii: 0.9, IV: 1.5, vi: 2.5, v: 1.6, 'V/V': 1.2 },
+  // The minor dominant moves on down (to VI or iv) rather than home.
+  v: { vi: 0.3, IV: 0.5, I: 1.2, iii: 1.2, VII: 1.5, ii: 2, V: 2 },
   V: { I: 0, vi: 1, V7: 0.5, V: 1.5, IV: 4, ii: 5, iii: 2.5, vii: 3, 'V/V': 5, 'V/vi': 1.8, 'V7/IV': 2.5 },
   V7: { I: 0, vi: 1.2, V: 5, 'V/V': 6 },
-  vi: { ii: 0.2, IV: 0.3, V: 1, V7: 1.2, iii: 1.8, I: 1.2, vi: 2, 'V/V': 1, 'V/ii': 1.4 },
+  vi: { ii: 0.2, IV: 0.3, V: 1, V7: 1.2, v: 1.4, iii: 1.8, I: 1.2, vi: 2, 'V/V': 1, 'V/ii': 1.4 },
   vii: { I: 0, iii: 2.5, vi: 3 },
-  VII: { iii: 0.3, I: 1.5, vi: 2, V: 3 },
+  VII: { iii: 0.3, I: 1.5, vi: 2, V: 3, v: 1.5 },
   'V/V': { V: 0, V7: 0, I64: 0.3, I: 4 },
   'V/vi': { vi: 0, IV: 3 },
   'V7/IV': { IV: 0, ii: 3 },
@@ -889,7 +893,35 @@ function placeAt(search: Search, index: number, candidate: Candidate): number {
   const { events, last, toCadence } = search;
   const event = events[index];
   return placeCost(candidate, event.level, event.strong, toCadence[index], index === 0, event.cadence, index === last, index === last - 1 && events.length > 2, event.stop)
-    + (sameKey(candidate.key, tonality(event.key, search.mode)) ? 0 : index === last || index === 0 ? 20 : 0.6);
+    + (sameKey(candidate.key, tonality(event.key, search.mode)) ? 0 : index === last || index === 0 ? 20 : 0.6)
+    + againstTheTune(search, index, candidate);
+}
+
+/**
+ * The tune's own sixth and seventh, raised or not: in minor (and wherever a chord raises a note),
+ * a lower voice singing the other form of a note the melody sings a note or two away sounds out
+ * of key: D sharp under a tune that comes down through D natural, as in a modal carol.
+ */
+function againstTheTune(search: Search, index: number, candidate: Candidate): number {
+  const { events } = search;
+  const key = candidate.key;
+  const near = new Set<number>();
+  for (let at = Math.max(0, index - 2); at <= Math.min(events.length - 1, index + 2); at++) {
+    if (at !== index && !events[at].rest && events[at].key === events[index].key) near.add(mod(events[at].midi, 12));
+  }
+  // The minor dominant belongs where the tune itself sings the plain seventh, here or a note or two away.
+  const plainSeventh = mod(key.tonic + 10, 12);
+  let cost = candidate.kind.name === 'v' && !near.has(plainSeventh) && mod(events[index].midi, 12) !== plainSeventh ? 1.5 : 0;
+  if (!near.size) return cost;
+  for (let voice = 1; voice < 4; voice++) {
+    const tone = candidate.tones[voice];
+    if (!tone) continue;
+    const pc = mod(candidate.voicing[voice], 12);
+    // Its other form: the plain note of a raised one, or in minor the raised sixth and seventh of the plain ones.
+    const other = tone.alter ? pc - tone.alter : key.mode === 'minor' && (tone.degree === 5 || tone.degree === 6) ? pc + 1 : null;
+    if (other !== null && near.has(mod(other, 12)) && !near.has(pc)) cost = Math.max(cost, 3);
+  }
+  return cost;
 }
 
 /** What a chord of its own costs under a note, before what leads into it. */

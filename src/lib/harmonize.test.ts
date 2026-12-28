@@ -269,6 +269,27 @@ describe('phrases from the words', () => {
   });
 });
 
+describe('a modal tune', () => {
+  test('where the tune comes down through the plain seventh, the lower voices sing no raised one near it', () => {
+    // God rest you merry, gentlemen: E minor, the tune singing D natural.
+    const sheet = fromText([
+      'key: 1',
+      'time: 4/4',
+      'pickup: 1',
+      'S: E4:q | E4:q B4:q B4:q A4:q | G4:q F#4:q E4:q D4:q | E4:q F#4:q G4:q A4:q | B4:h. E4:q | E4:q B4:q B4:q A4:q | G4:q F#4:q E4:q D4:q | E4:q F#4:q G4:q A4:q | B4:h r:q B4:q | C5:q A4:q B4:q C5:q | D5:q E5:q B4:q A4:q | G4:q E4:q F#4:q G4:q | A4:h G4:q A4:q | B4:h C5:q B4:q | B4:q A4:q G4:q F#4:q | E4:h G4:e F#4:e E4:q | A4:h G4:q A4:q | B4:q C5:q D5:q E5:q | B4:q A4:q G4:q F#4:q | E4:h.',
+      '',
+    ].join('\n'));
+    const result = harmonize(sheet);
+    if (!result.ok) throw new Error(result.error);
+    const { alto, tenor, bass } = result.harmony;
+    // Bar 2, "G F# E D": no D sharp under it (B minor, not B major, under the F sharp).
+    const sharps = [alto, tenor, bass].flatMap(part => part[2].notes).filter(note => note.noteName === 'D' && note.accidental === '#');
+    expect(sharps).toEqual([]);
+    // The half close at bar 4 is still on B major, with its D sharp.
+    expect([alto, tenor, bass].flatMap(part => part[4].notes).some(note => note.noteName === 'D' && note.accidental === '#')).toBe(true);
+  });
+});
+
 describe('into the score', () => {
   test('a soprano alone gets alto, tenor and bass staves under it, in order', async () => {
     const { withLowerParts } = await import('./harmonize');
