@@ -110,6 +110,14 @@ export function othersGain(others: OthersLevel): number {
   return others === 'mute' ? 0 : others === 'soft' ? 0.32 : 0.9;
 }
 
+/** Whether two practice focuses are the same (a staff focus is compared by its staff). */
+export function sameFocus(a: PlaybackFocus, b: PlaybackFocus): boolean {
+  if (typeof a === 'object' || typeof b === 'object') {
+    return typeof a === 'object' && typeof b === 'object' && a.staffId === b.staffId;
+  }
+  return a === b;
+}
+
 /** Focus targets for the practice bar: one per role, plus one per staff without a role. */
 export interface FocusTarget {
   key: string;

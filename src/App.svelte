@@ -14,6 +14,7 @@
   import NoteIcon from '$lib/components/NoteIcon.svelte';
   import EntryPanel from '$lib/components/EntryPanel.svelte';
   import PlaybackBar from '$lib/components/PlaybackBar.svelte';
+  import PracticeDock from '$lib/components/PracticeDock.svelte';
   import LyricsBar from '$lib/components/LyricsBar.svelte';
   import ScoreSettings from '$lib/components/ScoreSettings.svelte';
   import HarmonizeModal from '$lib/components/HarmonizeModal.svelte';
@@ -66,6 +67,8 @@
   const low = $derived(viewportH < 500);
   const phone = $derived(viewportW < 700 || low);
   const editing = $derived(app.mode === 'edit');
+  /** Reading on a phone held upright: the practice controls sit at the bottom, under the thumb. */
+  const practiceDock = $derived(phone && !low && !editing);
 
   let exportOpen = $state(false);
   let helpOpen = $state(false);
@@ -296,8 +299,10 @@
     {/if}
   </header>
 
-  <div class="practice">
-    <div class={{ tucked: low && editing && (app.marksOpen || keysShown || app.lyricEditing) }}><PlaybackBar compact={phone} /></div>
+  <div class={['practice', { empty: practiceDock }]}>
+    {#if !practiceDock}
+      <div class={{ tucked: low && editing && (app.marksOpen || keysShown || app.lyricEditing) }}><PlaybackBar compact={phone} /></div>
+    {/if}
     {#if editing && readingCheck.current && readingCheck.open}
       <CheckStrip />
     {/if}
@@ -326,6 +331,10 @@
       </div>
     </div>
   </main>
+
+  {#if practiceDock}
+    <PracticeDock />
+  {/if}
 
   {#if editing}
   <footer class="editor-dock">
@@ -708,6 +717,10 @@
   .practice {
     border-bottom: 1px solid var(--line);
     background: color-mix(in oklch, var(--surface) 70%, var(--bg));
+  }
+
+  .practice.empty {
+    border-bottom: 0;
   }
 
   .score-scroll {

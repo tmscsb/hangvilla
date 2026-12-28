@@ -9,6 +9,7 @@ import {
   partForRole,
   partGain,
   partIsFocused,
+  sameFocus,
   scoreParts,
   staffHasVoice2,
   staffPartsLabel,
@@ -96,6 +97,24 @@ describe('parts', () => {
     expect(staffPartsLabel(sheet.staves[0], 0)).toBe('Soprano / Alto');
     expect(staffPartsLabel(sheet.staves[0], 0, true)).toBe('SA');
     expect(unusedRoles({ staves: [sheet.staves[0]] }, ['soprano', 'alto', 'tenor', 'bass'])).toEqual(['tenor', 'bass']);
+  });
+});
+
+describe('practice focus', () => {
+  test('a role or a staff is the same focus as itself only', () => {
+    expect(sameFocus('all', 'all')).toBe(true);
+    expect(sameFocus('alto', 'alto')).toBe(true);
+    expect(sameFocus('alto', 'all')).toBe(false);
+    expect(sameFocus({ staffId: 'a' }, { staffId: 'a' })).toBe(true);
+    expect(sameFocus({ staffId: 'a' }, { staffId: 'b' })).toBe(false);
+    expect(sameFocus({ staffId: 'a' }, 'all')).toBe(false);
+  });
+
+  test('every target of a score is told apart from the others', () => {
+    const targets = focusTargets(satb());
+    for (const target of targets) {
+      expect(targets.filter(other => sameFocus(other.focus, target.focus))).toEqual([target]);
+    }
   });
 });
 
