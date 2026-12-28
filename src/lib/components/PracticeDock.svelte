@@ -3,7 +3,8 @@
    * Practice controls of Read mode on a phone, at the bottom where the thumb is: which part to
    * practise, how loud the others are, and a row to play, change the speed, loop and click.
    */
-  import { app, PRACTICE_SPEED_MAX, PRACTICE_SPEED_MIN } from '$lib/state.svelte';
+  import { app } from '$lib/state.svelte';
+  import { bpmChoices, bpmRange, factorForBpm, nudgedBpm, practiceBpm } from '$lib/practice-speed';
   import { setPracticeSpeed, startPlayback, stopPlayback } from '$lib/playback';
   import { focusTargets, partKey, sameFocus, scoreParts, type OthersLevel } from '$lib/parts';
   import { tempoAt, verseCount } from '$lib/music';
@@ -27,9 +28,6 @@
     { value: 'full', label: 'Full' },
   ];
 
-  const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
-  const STEP = 0.05;
-
   /** One sheet open above the controls at a time. */
   let panel = $state<'speed' | 'page' | null>(null);
 
@@ -40,8 +38,12 @@
   const anyHidden = $derived(hidden.length > 0 || hiddenVerses.length > 0);
   const canHide = $derived(parts.length > 1 || verses.length > 1);
 
-  const speed = $derived(Math.round(app.tempoFactor * 100));
-  const bpm = $derived(Math.round(tempoAt(app.currentSheet, app.playingMeasureIndex ?? app.cursorMeasureIndex) * app.tempoFactor));
+  /** The written tempo of the bar being played, or the one playback starts from. */
+  const written = $derived(tempoAt(app.currentSheet, app.playingMeasureIndex ?? app.cursorMeasureIndex));
+  const bpm = $derived(practiceBpm(written, app.tempoFactor));
+  const range = $derived(bpmRange(written));
+  const choices = $derived(bpmChoices(written));
+  const asWritten = $derived(bpm === Math.round(written));
   const from = $derived(app.cursorMeasureIndex > 0 ? `from bar ${app.cursorMeasureIndex + 1}` : '');
 
   function play(): void {
@@ -53,9 +55,8 @@
     void startPlayback(0);
   }
 
-  function nudge(by: number): void {
-    // Whole steps of 5%, whatever the speed was before.
-    setPracticeSpeed(Math.round((app.tempoFactor + by) / STEP) * STEP);
+  function setBpm(next: number): void {
+    setPracticeSpeed(factorForBpm(written, next));
   }
 
   function toggle(name: 'speed' | 'page'): void {
@@ -67,18 +68,18 @@
   {#if panel === 'speed'}
     <div class="pd-sheet" role="group" aria-label="Speed">
       <div class="pd-stepper">
-        <button class="pd-step" onclick={() => nudge(-STEP)} disabled={app.tempoFactor <= PRACTICE_SPEED_MIN + 1e-6} aria-label="Slower" title="Slower"><Minus size={20} /></button>
+        <button class="pd-step" onclick={() => setBpm(nudgedBpm(written, bpm, -1))} disabled={bpm <= range.min} aria-label="Slower" title="Slower"><Minus size={20} /></button>
         <div class="pd-speed-now" aria-live="polite">
-          <span class="pd-sheet-title">Speed {speed}%</span>
-          <span class="pd-sheet-value">{bpm} bpm{speed === 100 ? ' · as written' : ''}</span>
+          <span class="pd-sheet-title">{bpm} bpm</span>
+          <span class="pd-sheet-value">{asWritten ? 'as written' : `written ${Math.round(written)} bpm`}</span>
         </div>
-        <button class="pd-step" onclick={() => nudge(STEP)} disabled={app.tempoFactor >= PRACTICE_SPEED_MAX - 1e-6} aria-label="Faster" title="Faster"><Plus size={20} /></button>
+        <button class="pd-step" onclick={() => setBpm(nudgedBpm(written, bpm, 1))} disabled={bpm >= range.max} aria-label="Faster" title="Faster"><Plus size={20} /></button>
         <button class="pd-done" onclick={() => { panel = null; }}>Done</button>
       </div>
       <div class="pd-speeds pd-one-row" role="group" aria-label="Speed choices">
-        {#each SPEEDS as choice (choice)}
-          {const on = $derived(Math.abs(app.tempoFactor - choice) < 1e-6)}
-          <button class={['pd-choice', { on }]} onclick={() => setPracticeSpeed(choice)} aria-pressed={on}>{Math.round(choice * 100)}%</button>
+        {#each choices as choice (choice)}
+          {const on = $derived(bpm === choice)}
+          <button class={['pd-choice', { on }]} onclick={() => setBpm(choice)} aria-pressed={on} aria-label={`${choice} bpm`}>{choice}</button>
         {/each}
       </div>
     </div>
@@ -160,8 +161,8 @@
         {#if !app.isPlaying && from}<span class="pd-play-from">{from}</span>{:else if app.isPlaying && focusedLabel}<span class="pd-play-from">{focusedLabel}</span>{/if}
       </span>
     </button>
-    <button class={['pd-tile pd-speed', { on: panel === 'speed', changed: speed !== 100 }]} onclick={() => toggle('speed')} aria-expanded={panel === 'speed'} aria-label={`Speed ${speed}%`}>
-      <span class="pd-speed-value">{speed}%</span><span>Speed</span>
+    <button class={['pd-tile pd-speed', { on: panel === 'speed', changed: !asWritten }]} onclick={() => toggle('speed')} aria-expanded={panel === 'speed'} aria-label={`Speed ${bpm} bpm`}>
+      <span class="pd-speed-value">{bpm}</span><span>bpm</span>
     </button>
     <button class={['pd-tile', { on: app.loopPlayback }]} onclick={() => app.setLoopPlayback(!app.loopPlayback)} aria-pressed={app.loopPlayback}>
       <Repeat size={19} /><span>Loop</span>

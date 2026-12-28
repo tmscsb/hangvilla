@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { app, PRACTICE_SPEED_MAX, PRACTICE_SPEED_MIN } from '$lib/state.svelte';
+  import { app } from '$lib/state.svelte';
+  import { bpmRange, factorForBpm, practiceBpm } from '$lib/practice-speed';
   import type { OthersLevel } from '$lib/parts';
   import { setPracticeSpeed, startPlayback, stopPlayback } from '$lib/playback';
   import { focusTargets, partKey, sameFocus, scoreParts } from '$lib/parts';
@@ -58,8 +59,11 @@
     void startPlayback(0);
   }
 
-  const tempoPercent = $derived(Math.round(app.tempoFactor * 100));
-  const bpm = $derived(Math.round(tempoAt(app.currentSheet, app.playingMeasureIndex ?? app.cursorMeasureIndex) * app.tempoFactor));
+  /** The written tempo of the bar being played, or the one playback starts from. */
+  const written = $derived(tempoAt(app.currentSheet, app.playingMeasureIndex ?? app.cursorMeasureIndex));
+  const bpm = $derived(practiceBpm(written, app.tempoFactor));
+  const range = $derived(bpmRange(written));
+  const sliderBpm = (event: Event) => Number((event.currentTarget as HTMLInputElement).value);
 </script>
 
 <div class={['bar', { compact }]} role="toolbar" aria-label="Playback and practice">
@@ -137,20 +141,21 @@
 
   <div class="sep"></div>
 
-  <label class="tempo" title="Practice speed (double-click: as written)">
-    <span class="muted-label">{compact ? '' : 'Speed '}{tempoPercent}%</span>
+  <label class="tempo" title={`Practice speed, written ${Math.round(written)} bpm (double-click: as written)`}>
+    {#if !compact}<span class="muted-label">Speed</span>{/if}
     <input
       type="range"
-      min={PRACTICE_SPEED_MIN}
-      max={PRACTICE_SPEED_MAX}
-      step="0.05"
-      value={app.tempoFactor}
-      oninput={(event) => { app.setTempoFactor(Number((event.currentTarget as HTMLInputElement).value)); }}
-      onchange={(event) => { setPracticeSpeed(Number((event.currentTarget as HTMLInputElement).value)); }}
+      min={range.min}
+      max={range.max}
+      step="1"
+      value={bpm}
+      oninput={(event) => { app.setTempoFactor(factorForBpm(written, sliderBpm(event))); }}
+      onchange={(event) => { setPracticeSpeed(factorForBpm(written, sliderBpm(event))); }}
       ondblclick={() => setPracticeSpeed(1)}
-      aria-label="Practice speed"
+      aria-label="Practice speed in bpm"
+      aria-valuetext={`${bpm} bpm`}
     />
-    {#if !compact}<span class="bpm">{bpm} bpm</span>{/if}
+    <span class="bpm">{bpm} bpm</span>
   </label>
 
   <button class={['icon', { on: app.loopPlayback, labelled: !compact }]} onclick={() => { app.setLoopPlayback(!app.loopPlayback); }} title="Play it again and again" aria-label="Loop" aria-pressed={app.loopPlayback}><Repeat size={16} />{#if !compact}<span>Loop</span>{/if}</button>
