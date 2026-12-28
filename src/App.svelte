@@ -16,6 +16,8 @@
   import PlaybackBar from '$lib/components/PlaybackBar.svelte';
   import LyricsBar from '$lib/components/LyricsBar.svelte';
   import ScoreSettings from '$lib/components/ScoreSettings.svelte';
+  import HarmonizeModal from '$lib/components/HarmonizeModal.svelte';
+  import WandSparkles from '@lucide/svelte/icons/wand-sparkles';
   import PageSettings from '$lib/components/PageSettings.svelte';
   import ExportModal from '$lib/components/ExportModal.svelte';
   import ImportModal from '$lib/components/ImportModal.svelte';
@@ -95,6 +97,7 @@
     if (exportOpen) { exportOpen = false; return true; }
     if (app.importOpen) { app.importOpen = false; return true; }
     if (app.scoreSettingsOpen) { app.scoreSettingsOpen = false; return true; }
+    if (app.harmonizeOpen) { app.harmonizeOpen = false; return true; }
     if (app.sidebarOpen) { app.sidebarOpen = false; return true; }
     if (app.pageSettingsOpen) { app.pageSettingsOpen = false; return true; }
     return false;
@@ -109,7 +112,7 @@
     }
     if (app.importOpen) return; // the dialog handles its own keys
     if (app.readerOpen) return;
-    if (helpOpen || exportOpen || app.scoreSettingsOpen || app.sidebarOpen) {
+    if (helpOpen || exportOpen || app.scoreSettingsOpen || app.harmonizeOpen || app.sidebarOpen) {
       if (event.key === 'Escape') { closeOverlays(); event.preventDefault(); }
       return;
     }
@@ -172,7 +175,7 @@
   });
 
   onMount(() => {
-    pwa.busy = () => app.isPlaying || app.traceOpen || app.readerOpen || app.lyricEditing || app.importOpen || app.scoreSettingsOpen || exportOpen;
+    pwa.busy = () => app.isPlaying || app.traceOpen || app.readerOpen || app.lyricEditing || app.importOpen || app.scoreSettingsOpen || app.harmonizeOpen || exportOpen;
     pwa.start();
     if (scrollEl) restoreScroll(scrollEl);
     onFilesOpened(files => { void receiveFiles(files); });
@@ -257,6 +260,7 @@
             {#if editing}
               <button role="menuitem" onclick={openTrace}><Camera size={16} /> Type in from a picture</button>
               <button role="menuitem" onclick={() => { moreOpen = false; app.scoreSettingsOpen = true; }}><SlidersHorizontal size={16} /> Score settings & staves</button>
+              <button role="menuitem" onclick={() => { moreOpen = false; app.harmonizeOpen = true; }}><WandSparkles size={16} /> Write alto, tenor, bass</button>
               <button role="menuitem" onclick={() => { moreOpen = false; app.appendMeasure(); }}><Plus size={16} /> Add measure</button>
             {/if}
             {#if editing && readingCheck.current}
@@ -283,6 +287,7 @@
           </button>
         {/if}
         <button class="hbtn wide" onclick={openTrace} title="Type in notes over a photo or PDF"><Camera size={17} /> From picture</button>
+        <button class="hbtn wide" onclick={() => { app.harmonizeOpen = true; }} title="Write alto, tenor and bass under the soprano"><WandSparkles size={17} /> Harmonise</button>
         <button class="hbtn" onclick={() => { app.scoreSettingsOpen = true; }} aria-label="Score settings" title="Score settings & staves"><SlidersHorizontal size={17} /></button>
       {/if}
       <button class={['hbtn', { on: app.pageSettingsOpen }]} onclick={() => { app.pageSettingsOpen = !app.pageSettingsOpen; }} aria-pressed={app.pageSettingsOpen} aria-label="Page layout" title="Page layout: margins, sizes, gaps"><FileSliders size={17} /></button>
@@ -361,6 +366,7 @@
 {/if}
 
 <ScoreSettings />
+<HarmonizeModal />
 <PageSettings {phone} />
 <ExportModal open={exportOpen} onClose={() => { exportOpen = false; }} />
 <ImportModal open={app.importOpen} onClose={() => { app.importOpen = false; }} />

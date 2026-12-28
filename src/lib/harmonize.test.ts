@@ -1,0 +1,187 @@
+import { describe, expect, test } from 'bun:test';
+import { SONGS } from './fixtures/songs';
+import { choirOnTwoStaves, chordGroups, voiceNotes } from './editor';
+import { harmonize, guessMode } from './harmonize';
+import { keyAt, noteDurationBeats, noteToMidiInKey, type Measure, type Note, type Sheet } from './music';
+import { partForRole } from './parts';
+import { decodeSheet } from './sheet-url';
+import { pageTextToSheet, parsePageText } from './score-text';
+
+const songs = Object.entries(SONGS).map(([name, code]) => [name, decodeSheet(code)!] as [string, Sheet]);
+
+function fromText(text: string): Sheet {
+  const read = parsePageText(text);
+  if (!read.ok) throw new Error(read.error);
+  return pageTextToSheet(read.page);
+}
+
+/** The soprano part of a score, alone, as a one-staff score. */
+function sopranoOnly(sheet: Sheet): Sheet {
+  const part = partForRole(sheet, 'soprano')!;
+  const staff = sheet.staves[part.staffIndex];
+  return {
+    ...sheet,
+    staves: [{ id: staff.id, clef: 'treble', choirVoice: 'soprano', measures: staff.measures.map(measure => ({ ...measure, notes: voiceNotes(measure, part.voice).map(note => ({ ...note, voice: undefined })) })) }],
+  };
+}
+
+const beats = (measure: Measure) => chordGroups(measure.notes).reduce((sum, group) => sum + noteDurationBeats(group[0]), 0);
+const pitches = (sheet: Sheet, bars: Measure[]) => bars.flatMap((measure, index) => measure.notes.map(note => (note.isRest ? null : noteToMidiInKey(note.noteName, note.accidental, note.octave, keyAt(sheet, index)))));
+
+/** Sounding pitches of S, A, T, B at every moment a voice starts a note. */
+function verticals(sheet: Sheet, voices: Measure[][]): number[][] {
+  const out: number[][] = [];
+  voices[0].forEach((_, bar) => {
+    const starts = new Set<number>();
+    const timelines = voices.map(measures => {
+      let at = 0;
+      return chordGroups(measures[bar].notes).map(group => {
+        const note: Note = group[0];
+        const start = at;
+        at += noteDurationBeats(note);
+        starts.add(start);
+        return { start, end: at, midi: note.isRest ? null : Math.max(...group.map(member => noteToMidiInKey(member.noteName, member.accidental, member.octave, keyAt(sheet, bar)))) };
+      });
+    });
+    for (const start of [...starts].sort((a, b) => a - b)) {
+      const chord = timelines.map(line => line.find(entry => entry.start <= start + 1e-6 && entry.end > start + 1e-6)?.midi ?? null);
+      if (chord.every(midi => midi !== null)) out.push(chord as number[]);
+    }
+  });
+  return out;
+}
+
+describe('harmonise', () => {
+  test('a simple tune in C ends on a C major chord, tonic in the bass, and every bar adds up', () => {
+    const sheet = fromText('key: 0\ntime: 4/4\nS: E4:q D4:q C4:q D4:q | E4:q E4:q E4:h | D4:q D4:q E4:q D4:q | C4:w\n');
+    const result = harmonize(sheet);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const { alto, tenor, bass, chords, mode } = result.harmony;
+    expect(mode).toBe('major');
+    expect(chords[0]).toBe('I');
+    expect(chords.at(-1)).toBe('I');
+    expect(['V', 'V7', 'vii°6', 'V65']).toContain(chords.at(-2)!);
+    for (const voice of [alto, tenor, bass]) expect(voice.map(beats)).toEqual(sheet.staves[0].measures.map(beats));
+    const last = pitches(sheet, bass).at(-1)!;
+    expect(last % 12).toBe(0);
+  });
+
+  test('voices stay in range and in order, with no parallel fifths or octaves', () => {
+    const sheet = fromText('key: 1\ntime: 3/4\nS: G4:q A4:q B4:q | C5:h B4:q | A4:q G4:q F#4:q | G4:h.\n');
+    const result = harmonize(sheet);
+    if (!result.ok) throw new Error(result.error);
+    const chords = verticals(sheet, [sheet.staves[0].measures, result.harmony.alto, result.harmony.tenor, result.harmony.bass]);
+    for (const [s, a, t, b] of chords) {
+      expect(s > a && a >= t && t > b).toBe(true);
+      expect(a >= 55 && a <= 74 && t >= 48 && t <= 67 && b >= 40 && b <= 62).toBe(true);
+    }
+    for (let index = 1; index < chords.length; index++) {
+      for (let upper = 0; upper < 4; upper++) {
+        for (let lower = upper + 1; lower < 4; lower++) {
+          const before = (chords[index - 1][upper] - chords[index - 1][lower]) % 12;
+          const after = (chords[index][upper] - chords[index][lower]) % 12;
+          const moved = chords[index][upper] !== chords[index - 1][upper] && chords[index][lower] !== chords[index - 1][lower];
+          if (moved && (before === 0 || before === 7)) expect(after === before && Math.sign(chords[index][upper] - chords[index - 1][upper]) === Math.sign(chords[index][lower] - chords[index - 1][lower])).toBe(false);
+        }
+      }
+    }
+  });
+
+  test('short notes off the beat are sung over a held chord, and the held notes join', () => {
+    const sheet = fromText('key: 0\ntime: 4/4\nS: C5:q B4:e A4:e G4:h | C5:w\n');
+    const result = harmonize(sheet);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.harmony.chords).toHaveLength(4);
+    // The bass holds a quarter under the two eighths: q, q, h.
+    expect(result.harmony.bass[0].notes.map(note => `${note.duration}${note.dotted ? '.' : ''}`)).toEqual(['4', '4', '2']);
+  });
+
+  test('rests in the melody are rests in every voice', () => {
+    const sheet = fromText('key: 0\ntime: 4/4\nS: E4:h r:h | G4:h C5:h\n');
+    const result = harmonize(sheet);
+    if (!result.ok) throw new Error(result.error);
+    for (const voice of [result.harmony.alto, result.harmony.tenor, result.harmony.bass]) expect(voice[0].notes[1].isRest).toBe(true);
+  });
+
+  test('a tune ending on the tonic of the relative minor is harmonised in minor, with a raised leading tone', () => {
+    const sheet = fromText('key: 0\ntime: 4/4\nS: A4:q C5:q B4:q A4:q | E5:h D5:q C5:q | B4:h. B4:q | A4:w\n');
+    expect(guessMode(sheet)).toBe('minor');
+    const result = harmonize(sheet);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.harmony.chords.at(-1)).toBe('i');
+    const sung = [result.harmony.alto, result.harmony.tenor, result.harmony.bass].flatMap(voice => voice.flatMap(measure => measure.notes));
+    expect(sung.some(note => note.noteName === 'G' && note.accidental === '#')).toBe(true);
+  });
+
+  test('another variation gives another harmony, the same one each time', () => {
+    const sheet = fromText('key: 0\ntime: 4/4\nS: E4:q D4:q C4:q D4:q | E4:q E4:q E4:h | D4:q D4:q E4:q D4:q | C4:w\n');
+    const chords = (variation: number) => {
+      const result = harmonize(sheet, { variation });
+      return result.ok ? result.harmony.chords.join(' ') : '';
+    };
+    expect(chords(3)).toBe(chords(3));
+    expect(new Set([chords(0), chords(1), chords(2), chords(3), chords(4)]).size).toBeGreaterThan(1);
+  });
+
+  test('a score with nothing to harmonise says so', () => {
+    const sheet = fromText('key: 0\ntime: 4/4\nS: r:w\n');
+    expect(harmonize(sheet).ok).toBe(false);
+  });
+
+  for (const [name, sheet] of songs) {
+    test(`${name}: from the soprano alone, every new part fills the bars the soprano fills`, () => {
+      const melody = sopranoOnly(sheet);
+      const result = harmonize(melody);
+      if (!result.ok) throw new Error(result.error);
+      for (const voice of [result.harmony.alto, result.harmony.tenor, result.harmony.bass]) {
+        expect(voice.map(beats)).toEqual(melody.staves[0].measures.map(beats));
+      }
+    });
+  }
+});
+
+describe('into the score', () => {
+  test('a soprano alone gets alto, tenor and bass staves under it, in order', async () => {
+    const { withLowerParts } = await import('./harmonize');
+    const sheet = fromText('key: 0\ntime: 4/4\nS: E4:q D4:q C4:h\n');
+    const result = harmonize(sheet);
+    if (!result.ok) throw new Error(result.error);
+    const next = withLowerParts(sheet, result.harmony);
+    expect(next.staves.map(staff => staff.choirVoice)).toEqual(['soprano', 'alto', 'tenor', 'bass']);
+    expect(next.staves.map(staff => staff.clef)).toEqual(['treble', 'treble', 'bass', 'bass']);
+    expect(next.staves[0]).toBe(sheet.staves[0]);
+  });
+
+  test('on a hymn-book score (S+A, T+B) the second voices are replaced and the soprano stays', async () => {
+    const { withLowerParts } = await import('./harmonize');
+    const sheet = choirOnTwoStaves(fromText('key: 0\ntime: 4/4\nS: E4:q D4:q C4:h\nA: C4:w\nT: G3:w\nB: C3:w\n'))!;
+    const result = harmonize(sheet);
+    if (!result.ok) throw new Error(result.error);
+    const next = withLowerParts(sheet, result.harmony);
+    expect(next.staves).toHaveLength(2);
+    expect(voiceNotes(next.staves[0].measures[0], 1).map(note => note.noteName)).toEqual(['E', 'D', 'C']);
+    expect(voiceNotes(next.staves[0].measures[0], 2)).toHaveLength(result.harmony.alto[0].notes.length);
+  });
+});
+
+describe('with an assistant', () => {
+  test('the request carries the soprano as page text, and the answer reads back', async () => {
+    const { harmonyRequest, readHarmonyAnswer } = await import('./harmonize-ai');
+    const sheet = fromText('key: -1\ntime: 3/4\nS: F4:q G4:q A4:q | B4:h.\n');
+    const request = harmonyRequest(sheet)!;
+    expect(request).toContain('S: F4:q G4:q A4:q | B4:h.');
+    const answer = 'Here you go:\n```\nkey: -1\ntime: 3/4\nsystem 1\nS: F4:q G4:q A4:q | B4:h.\nA: C4:q E4:q F4:q | F4:h.\nT: A3:q C4:q C4:q | D4:h.\nB: F3:q C3:q F3:q | B2:h.\n```\nEnjoy!';
+    const read = readHarmonyAnswer(sheet, answer);
+    expect(read.ok).toBe(true);
+    if (read.ok) expect(read.parts.bass[1].notes[0].noteName).toBe('B');
+  });
+
+  test('an answer whose bars do not add up is refused, and says where', async () => {
+    const { readHarmonyAnswer } = await import('./harmonize-ai');
+    const sheet = fromText('key: 0\ntime: 4/4\nS: C5:w | C5:w\n');
+    const read = readHarmonyAnswer(sheet, 'S: C5:w | C5:w\nA: E4:w | E4:h\nT: G3:w | G3:w\nB: C3:w | C3:w');
+    expect(read.ok).toBe(false);
+    if (!read.ok) expect(read.error).toContain('A in bar 2');
+  });
+});

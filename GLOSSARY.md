@@ -87,6 +87,13 @@ lines. A bar change is a line of its own: `bar 9: key 2, time 3/4, tempo 72`, wi
 number as printed. What `scripts/read-page.ts` writes and reads back (`score-text.ts`); notes are
 written as printed, the key signature applies. See docs/reading-a-page.md.
 
+**Harmonise** (`harmonize.ts`, `harmonize-ai.ts`): writing alto, tenor and bass under the
+soprano. Two ways: by the rules of four-part writing, on the device (chord candidates per
+*slot*, the cheapest path through them; *another version* is a seeded variation), or by an AI
+assistant: the request carries the soprano as page text, the pasted answer's A, T and B lines
+are checked bar by bar and go in. Either way it is one undo step, and existing lower parts are
+replaced.
+
 **Pickup bar**: a shorter first bar (upbeat), `Sheet.pickup` in quarter beats. Drawn
 as bar 0, played straight into bar 1.
 

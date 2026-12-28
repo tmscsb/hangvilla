@@ -31,6 +31,7 @@ import { selectedBars, selectedParts, selectedRun, type BarBlock } from '$lib/se
 import { beginGesture, createHistory, endGesture, record, redo, undo, type History } from '$lib/history';
 import { focusTargets, partKey, scoreParts, sheetWithoutParts, unusedRoles, type OthersLevel, type PlaybackFocus, type Voice } from '$lib/parts';
 import { normalizeSheet } from '$lib/score';
+import { withLowerParts, type Harmony } from '$lib/harmonize';
 import { normalizeWorkspace, type StoredWorkspace } from '$lib/workspace-storage';
 import type { DeletedScore, LibraryStore } from '$lib/library-storage';
 import { mergeBackup } from '$lib/backup';
@@ -138,6 +139,8 @@ export class AppState {
   sidebarOpen = $state(false);
   traceOpen = $state(false);
   scoreSettingsOpen = $state(false);
+  /** The dialog that writes alto, tenor and bass under the soprano. */
+  harmonizeOpen = $state(false);
   /** The page layout panel. */
   pageSettingsOpen = $state(false);
   scoreView = $state<ScoreViewStyle>(readChoice('scoreView', ['page', 'flow'] as const, 'page'));
@@ -781,6 +784,13 @@ export class AppState {
     }
     this.moveCursor({ staffId, selectedNoteId: null });
     if (typeof this.playbackFocus === 'object' && this.playbackFocus.staffId === next.id) this.playbackFocus = { staffId };
+  }
+
+  /** Put alto, tenor and bass parts under the soprano (written by the harmoniser or an assistant). One undo step. */
+  writeLowerParts(parts: Pick<Harmony, 'alto' | 'tenor' | 'bass'>, notice: string): boolean {
+    const changed = this.edit(sheet => withLowerParts(sheet, parts));
+    if (changed) this.notify(notice);
+    return changed;
   }
 
   /** Soprano + Alto on one staff, Tenor + Bass on another (see choirOnTwoStaves). */

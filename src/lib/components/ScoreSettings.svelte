@@ -27,6 +27,7 @@
   import Merge from '@lucide/svelte/icons/merge';
   import Split from '@lucide/svelte/icons/split';
   import Plus from '@lucide/svelte/icons/plus';
+  import WandSparkles from '@lucide/svelte/icons/wand-sparkles';
   import FileSliders from '@lucide/svelte/icons/file-sliders';
 
   const sheet = $derived(app.currentSheet);
@@ -197,6 +198,7 @@
         </ul>
         <div class="row-actions">
           <button class="btn" onclick={() => app.addStaff()}><Plus size={15} /> Add staff</button>
+          <button class="btn" onclick={() => { close(); app.harmonizeOpen = true; }} title="Write alto, tenor and bass under the soprano"><WandSparkles size={15} /> Write alto, tenor, bass</button>
           {#if canUseTwoStaves}
             <button class="btn" onclick={() => app.choirOnTwoStaves()} title="Soprano + Alto on the top staff, Tenor + Bass on the bottom one"><Merge size={15} /> Choir on two staves</button>
           {/if}
