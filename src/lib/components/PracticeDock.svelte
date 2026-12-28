@@ -235,7 +235,7 @@
   .pd-small {
     max-width: 100%;
     overflow: hidden;
-    font: 500 10px/1.3 Inter, sans-serif;
+    font: 500 11px/1.3 Inter, sans-serif;
     opacity: 0.75;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -311,7 +311,7 @@
     border-radius: 12px;
     background: transparent;
     color: var(--ink-2);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
   }
 
@@ -367,7 +367,7 @@
   .pd-play-from {
     max-width: 100%;
     overflow: hidden;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 500;
     opacity: 0.85;
     text-overflow: ellipsis;

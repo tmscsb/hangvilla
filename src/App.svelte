@@ -52,6 +52,8 @@
   import CheckStrip from '$lib/components/CheckStrip.svelte';
   import { readingCheck } from '$lib/reading-check.svelte';
   import ScanSearch from '@lucide/svelte/icons/scan-search';
+  import KeyboardMusic from '@lucide/svelte/icons/keyboard-music';
+  import { midi as midiInput } from '$lib/midi.svelte';
 
   // A score in the address: a share link, or page text written by a chat assistant.
   const pageLink = typeof window !== 'undefined' ? scoreFromPageLink(window.location.href) : null;
@@ -265,6 +267,15 @@
               <button role="menuitem" onclick={() => { moreOpen = false; app.scoreSettingsOpen = true; }}><SlidersHorizontal size={16} /> Score settings & staves</button>
               <button role="menuitem" onclick={() => { moreOpen = false; app.harmonizeOpen = true; }}><WandSparkles size={16} /> Write alto, tenor, bass</button>
               <button role="menuitem" onclick={() => { moreOpen = false; app.appendMeasure(); }}><Plus size={16} /> Add measure</button>
+              {#if midiInput.supported}
+                <button
+                  role="menuitemcheckbox"
+                  aria-checked={midiInput.enabled}
+                  class={{ checked: midiInput.enabled }}
+                  onclick={() => { moreOpen = false; void midiInput.setEnabled(!midiInput.enabled); }}
+                  title={midiInput.connected ? `MIDI keyboard: ${midiInput.deviceName}` : 'Enter notes from a MIDI keyboard'}
+                ><KeyboardMusic size={16} /> MIDI keyboard{midiInput.enabled ? (midiInput.connected ? ': on' : ': on, none found') : ''}</button>
+              {/if}
             {/if}
             {#if editing && readingCheck.current}
               <button role="menuitem" onclick={() => { moreOpen = false; readingCheck.open = !readingCheck.open; }}><ScanSearch size={16} /> {readingCheck.open ? 'Hide the photo' : `Compare with the photo${readingCheck.remaining ? ` (${readingCheck.remaining})` : ''}`}</button>
@@ -349,7 +360,10 @@
         </button>
       </div>
     {/if}
-    <EditorPalette compact={phone} {low} />
+    <!-- Typing words on a phone: the note tools are no use, and the keyboard takes half the screen. -->
+    {#if !(phone && app.lyricEditing)}
+      <EditorPalette compact={phone} {low} />
+    {/if}
     {#if app.lyricEditing}
       <LyricsBar {phone} />
     {:else if app.marksOpen}
@@ -532,7 +546,15 @@
   }
 
   .phone .mode-switch button {
+    justify-content: center;
+    min-width: 40px;
+    height: 38px;
     padding: 0 9px;
+  }
+
+  /* Header buttons as tall as a fingertip; the title keeps the width. */
+  .phone .topbar .hbtn {
+    height: 44px;
   }
 
   .phone .mode-switch button:not(.on) span,
@@ -642,6 +664,10 @@
     background: var(--surface-2);
   }
 
+  .more-menu > button.checked {
+    color: var(--accent);
+  }
+
   .more-menu-zoom {
     display: flex;
     align-items: center;
@@ -704,9 +730,10 @@
   }
 
   .phone .dock-tab {
-    height: 34px;
+    height: 36px;
+    padding: 0 12px;
     color: var(--ink-2);
-    font-size: 12px;
+    font-size: 13px;
     touch-action: manipulation;
   }
 

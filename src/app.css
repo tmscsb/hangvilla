@@ -282,8 +282,9 @@ button:focus-visible,
 
 /* Coarse pointer = bump tap targets */
 @media (pointer: coarse) {
-  .btn { min-height: 36px; }
-  .btn-icon { width: 38px; min-height: 38px; }
+  .btn { min-height: 40px; font-size: 13px; }
+  .btn-small { min-height: 38px; padding: 0 11px; font-size: 13px; }
+  .btn-icon { width: 40px; min-height: 40px; }
 }
 
 /* Respect prefers-reduced-motion */

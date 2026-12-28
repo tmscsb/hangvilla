@@ -419,4 +419,53 @@
     color: var(--ink-2);
     font: 600 12px Inter, sans-serif;
   }
+
+  /* A finger needs bigger part and verse chips than a mouse does. */
+  @media (pointer: coarse) {
+    .chip {
+      display: inline-grid;
+      min-width: 36px;
+      min-height: 36px;
+      place-items: center;
+      padding: 0 12px;
+      font-size: 14px;
+    }
+
+    .done,
+    .copy {
+      height: 38px;
+      font-size: 13px;
+    }
+
+    .hint {
+      font-size: 12px;
+    }
+
+    .hint b {
+      font-size: 13px;
+    }
+
+    /* Done goes up beside the parts, so the bigger chips take no extra row. */
+    .top {
+      gap: 6px;
+    }
+
+    .done {
+      order: 1;
+    }
+
+    .chips[aria-label='Verse'] {
+      order: 2;
+    }
+  }
+
+  /* The phone's keyboard is up: keep the panel short. */
+  @media (pointer: coarse) and (max-height: 499px) {
+    .chip,
+    .done,
+    .copy {
+      min-height: 30px;
+      height: auto;
+    }
+  }
 </style>

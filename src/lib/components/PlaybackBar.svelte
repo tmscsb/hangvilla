@@ -43,6 +43,11 @@
   const anyHidden = $derived(hidden.length > 0 || hiddenVerses.length > 0);
   let choosingParts = $state(false);
 
+  /** A phone held upright: speed, loop and click fold behind one button, so nothing runs off the edge. */
+  let barWidth = $state(0);
+  const narrow = $derived(compact && barWidth > 0 && barWidth < 560);
+  let extrasOpen = $state(false);
+
   const LEVELS: Array<{ value: OthersLevel; label: string }> = [
     { value: 'mute', label: 'Mute' },
     { value: 'soft', label: 'Soft' },
@@ -66,7 +71,7 @@
   const sliderBpm = (event: Event) => Number((event.currentTarget as HTMLInputElement).value);
 </script>
 
-<div class={['bar', { compact }]} role="toolbar" aria-label="Playback and practice">
+<div class={['bar', { compact, narrow }]} bind:clientWidth={barWidth} role="toolbar" aria-label="Playback and practice">
   <button class={['play', { playing: app.isPlaying }]} onclick={play} title={app.isPlaying ? 'Stop (Space)' : `Play from measure ${app.cursorMeasureIndex + 1} (Space)`}>
     {#if app.isPlaying}<Square size={15} fill="currentColor" />{:else}<Play size={16} fill="currentColor" />{/if}
     {#if !compact}<span>{app.isPlaying ? 'Stop' : `Play${app.cursorMeasureIndex > 0 ? ` from m.${app.cursorMeasureIndex + 1}` : ''}`}</span>{/if}
@@ -139,10 +144,26 @@
     {/if}
   {/if}
 
-  <div class="sep"></div>
+  {#if narrow}
+    <button
+      class={['pb-speed', { on: extrasOpen, busy: app.loopPlayback || app.metronome }]}
+      onclick={() => { extrasOpen = !extrasOpen; }}
+      title="Speed, loop and click"
+      aria-label={`Speed ${bpm} bpm, loop and click`}
+      aria-expanded={extrasOpen}
+    ><b>{bpm}</b><span>bpm</span></button>
+    {#if extrasOpen}
+      <div class="pb-extras" role="group" aria-label="Speed, loop and click">{@render speedControls()}</div>
+    {/if}
+  {:else}
+    <div class="sep"></div>
+    {@render speedControls()}
+  {/if}
+</div>
 
+{#snippet speedControls()}
   <label class="tempo" title={`Practice speed, written ${Math.round(written)} bpm (double-click: as written)`}>
-    {#if !compact}<span class="muted-label">Speed</span>{/if}
+    {#if !compact || narrow}<span class="muted-label">Speed</span>{/if}
     <input
       type="range"
       min={range.min}
@@ -158,9 +179,9 @@
     <span class="bpm">{bpm} bpm</span>
   </label>
 
-  <button class={['icon', { on: app.loopPlayback, labelled: !compact }]} onclick={() => { app.setLoopPlayback(!app.loopPlayback); }} title="Play it again and again" aria-label="Loop" aria-pressed={app.loopPlayback}><Repeat size={16} />{#if !compact}<span>Loop</span>{/if}</button>
-  <button class={['icon', { on: app.metronome, labelled: !compact }]} onclick={() => { app.setMetronome(!app.metronome); }} title="Metronome click" aria-label="Metronome" aria-pressed={app.metronome}><Metronome size={16} />{#if !compact}<span>Click</span>{/if}</button>
-</div>
+  <button class={['icon', { on: app.loopPlayback, labelled: !compact || narrow }]} onclick={() => { app.setLoopPlayback(!app.loopPlayback); }} title="Play it again and again" aria-label="Loop" aria-pressed={app.loopPlayback}><Repeat size={16} />{#if !compact || narrow}<span>Loop</span>{/if}</button>
+  <button class={['icon', { on: app.metronome, labelled: !compact || narrow }]} onclick={() => { app.setMetronome(!app.metronome); }} title="Metronome click" aria-label="Metronome" aria-pressed={app.metronome}><Metronome size={16} />{#if !compact || narrow}<span>Click</span>{/if}</button>
+{/snippet}
 
 <style>
   .bar {
@@ -310,6 +331,122 @@
 
   .compact .tempo input {
     width: 76px;
+  }
+
+  /* A phone held upright (see narrow): one row of fingertip-sized buttons, the rest below. */
+  .narrow {
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 5px 8px;
+    overflow: visible;
+  }
+
+  .narrow > .sep {
+    display: none;
+  }
+
+  .narrow .play,
+  .narrow .icon {
+    width: 40px;
+    height: 40px;
+  }
+
+  .narrow .icon.labelled {
+    width: auto;
+  }
+
+  .narrow .chip {
+    min-width: 36px;
+    height: 36px;
+    padding: 0 8px;
+    font-size: 13px;
+  }
+
+  .narrow .chip.small {
+    height: 34px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+
+  .narrow .others {
+    order: 2;
+    flex: 1 0 100%;
+    gap: 4px;
+  }
+
+  .narrow .others .muted-label {
+    font-size: 12px;
+  }
+
+  .pb-speed {
+    display: grid;
+    min-width: 44px;
+    height: 40px;
+    margin-left: auto;
+    place-content: center;
+    padding: 0 4px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--ink);
+    line-height: 1.05;
+    cursor: pointer;
+  }
+
+  .pb-speed b {
+    font: 700 14px 'JetBrains Mono', monospace;
+  }
+
+  .pb-speed span {
+    color: var(--ink-3);
+    font: 600 10px Inter, sans-serif;
+  }
+
+  .pb-speed.busy {
+    border-color: color-mix(in oklch, var(--accent) 45%, var(--line));
+  }
+
+  .pb-speed.on {
+    border-color: var(--ink);
+    background: var(--ink);
+    color: white;
+  }
+
+  .pb-speed.on span {
+    color: rgb(255 255 255 / 0.7);
+  }
+
+  .pb-extras {
+    display: flex;
+    order: 3;
+    flex: 1 0 100%;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .pb-extras .tempo {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .pb-extras .tempo input {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+    height: 36px;
+  }
+
+  .pb-extras .muted-label {
+    min-width: 0;
+    font-size: 12px;
+  }
+
+  .pb-extras .bpm {
+    font-size: 12px;
+  }
+
+  .pb-extras .icon.labelled {
+    font-size: 13px;
   }
 
   @media (pointer: coarse) {

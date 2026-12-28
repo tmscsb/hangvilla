@@ -306,7 +306,21 @@
     }
 
     .segmented {
-      height: 36px;
+      height: 40px;
+    }
+
+    .segmented button {
+      min-width: 40px;
+      font-size: 13px;
+    }
+
+    .measure-row .tool {
+      min-width: 36px;
+    }
+
+    .row-label,
+    .pal-status {
+      font-size: 12px;
     }
   }
 </style>

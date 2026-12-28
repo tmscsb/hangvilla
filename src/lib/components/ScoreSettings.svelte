@@ -304,6 +304,7 @@
     }
   }
 
+
   .panel {
     display: flex;
     flex-direction: column;
@@ -477,5 +478,19 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
     gap: 8px;
+  }
+
+  /* Fingertip-sized: these come after the rules they change. */
+  @media (pointer: coarse) {
+    .close,
+    .icon {
+      width: 40px;
+      height: 40px;
+    }
+
+    .to-key {
+      height: 38px;
+      font-size: 13px;
+    }
   }
 </style>

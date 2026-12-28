@@ -101,9 +101,7 @@
       {:else}
         <button onclick={() => setMode('letters')} title="Letter pad" aria-label="Show letter pad"><CaseUpper size={16} /></button>
       {/if}
-      {#if effectiveMode !== 'hidden'}
-        <button onclick={() => setMode('hidden')} title="Hide input" aria-label="Hide input"><ChevronDown size={16} /></button>
-      {/if}
+      <!-- No hide button here: the Hide keys tab above does that on a phone. -->
     {:else}
       <button class={{ on: effectiveMode === 'letters' }} onclick={() => setMode('letters')} title="Letter pad" aria-label="Letter pad"><CaseUpper size={16} /></button>
       <button class={{ on: effectiveMode === 'piano' }} onclick={() => setMode('piano')} title="Piano" aria-label="Piano"><Piano size={16} /></button>
@@ -112,7 +110,7 @@
     {#if effectiveMode !== 'hidden'}
       <button class={{ on: app.keyHints }} onclick={() => app.setKeyHints(!app.keyHints)} title="Show where each key is written on the staff" aria-label="Staff hints on keys" aria-pressed={app.keyHints}><Music size={15} /></button>
     {/if}
-    {#if midiInput.supported}
+    {#if midiInput.supported && !phone}
       <button
         class={['midi', { on: midiInput.enabled, live: midiInput.connected }]}
         onclick={() => midiInput.setEnabled(!midiInput.enabled)}
@@ -234,9 +232,22 @@
     color: #15803d;
   }
 
+  /* Two buttons as big as the octave ones beside the keys (MIDI is in the ⋮ menu on a phone). */
+  .phone .switcher {
+    align-self: stretch;
+    display: grid;
+    grid-auto-rows: minmax(0, 1fr);
+    gap: 4px;
+  }
+
   .phone .switcher button {
-    width: 34px;
-    height: 20px;
+    width: 40px;
+    height: auto;
+    min-height: 31px;
+  }
+
+  .phone:has(.switcher:first-child) .switcher {
+    grid-auto-flow: column;
   }
 
   .phone .letter {
