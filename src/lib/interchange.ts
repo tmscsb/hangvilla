@@ -6,7 +6,7 @@
  * (valid fields, legacy rows migrated, equal measure counts) or a readable error.
  */
 import { pageTextToSheet, parsePageText } from './score-text';
-import { BEAT_EPS, getMeasureCapacity, measureCapacity, noteDurationBeats, pickupBeats, type Measure, type Sheet } from './music';
+import { BEAT_EPS, genId, getMeasureCapacity, measureCapacity, noteDurationBeats, pickupBeats, sameTime, timeAt, type Measure, type Note, type Sheet } from './music';
 import { choirOnTwoStaves, voiceNotes } from './editor';
 import { parseMusicXml } from './musicxml';
 import { decodeSheet, encodeSheet } from './sheet-url';
@@ -34,12 +34,126 @@ export function withDetectedPickup(sheet: Sheet): Sheet {
   return first > BEAT_EPS && first < full - BEAT_EPS && secondFull ? { ...sheet, pickup: first } : sheet;
 }
 
+/** How long the notes of a bar last, in quarter beats: its longer voice, across all staves. */
+function barFilled(sheet: Sheet, index: number): number {
+  return Math.max(0, ...sheet.staves.flatMap(staff => [1, 2].map(voice => voiceNotes(staff.measures[index], voice as 1 | 2).reduce((sum, note) => sum + (note.chord ? 0 : noteDurationBeats(note)), 0))));
+}
+
+/** Two bars as one: each voice's notes in turn; the signs at the left of the first and the right of the second. */
+function joinBars(first: Measure, second: Measure): Measure {
+  const voice = (measure: Measure, which: 1 | 2) => measure.notes.filter(note => (note.voice === 2 ? 2 : 1) === which);
+  const joined: Measure = { ...first, notes: [...voice(first, 1), ...voice(second, 1), ...voice(first, 2), ...voice(second, 2)] };
+  delete joined.repeatEnd;
+  delete joined.doubleBar;
+  if (second.repeatEnd) joined.repeatEnd = true;
+  if (second.doubleBar) joined.doubleBar = true;
+  return joined;
+}
+
+/** A copy of a bar with new ids, its words as given. */
+function copyBar(measure: Measure, words: (note: Note) => Pick<Note, 'lyric' | 'verses'>): Measure {
+  return {
+    ...measure,
+    id: genId(),
+    notes: measure.notes.map(note => {
+      const { lyric: _lyric, verses: _verses, ...rest } = note;
+      return { ...rest, ...words(note), id: genId() };
+    }),
+  };
+}
+
+/** A bar as long as its notes, in a time of its own (3/4 among 4/4), and the time it interrupts again after it. */
+function withTimeOfItsOwn(sheet: Sheet, index: number, time: NonNullable<Sheet['timeSignature']>): Sheet {
+  const beats = barFilled(sheet, index);
+  const own: Measure['timeChange'] = Number.isInteger(beats) ? [beats, 4] : Number.isInteger(beats * 2) ? [beats * 2, 8] : undefined;
+  if (!own || index === 0) return sheet;
+  return {
+    ...sheet,
+    staves: sheet.staves.map(staff => ({
+      ...staff,
+      measures: staff.measures.map((measure, at) => (at === index ? { ...measure, timeChange: own } : at === index + 1 && !measure.timeChange ? { ...measure, timeChange: time } : measure)),
+    })),
+  };
+}
+
+/**
+ * Bars a file splits in two (3 + 1 beats of 4/4, often numbered "4" and "4a"), mostly where a
+ * repeat sign or a line of the hymn ends in the middle of a bar: joined back into whole bars,
+ * so they are drawn and played as bars of their time. A repeat sign cannot stand in the middle
+ * of a bar, so such a repeat is written out: the first time through runs on into the repeated
+ * upbeat, the second into what follows; a bar left short becomes a bar of its own time. The
+ * second time through sings the second line of words where the repeated part has two and the
+ * rest one.
+ */
+export function withWholeBars(sheet: Sheet): Sheet {
+  if (!sheet.timeSignature || !sheet.staves.length) return sheet;
+  let current = sheet;
+  const full = (index: number) => getMeasureCapacity(timeAt(current, index));
+  const short = (index: number) => {
+    const filled = barFilled(current, index);
+    return filled > BEAT_EPS && filled < full(index) - BEAT_EPS;
+  };
+  const fits = (index: number, other: number) => short(index) && short(other) && Math.abs(barFilled(current, index) + barFilled(current, other) - full(index)) < BEAT_EPS;
+  const plain = (measure: Measure | undefined) => !!measure && !measure.ending && !measure.keyChange && !measure.timeChange && !measure.tempoChange && !measure.repeatStart;
+  const bars = () => current.staves[0].measures;
+  const pickup = pickupBeats(current) > 0;
+  const joinsNext = (index: number) => plain(bars()[index + 1]) && sameTime(timeAt(current, index), timeAt(current, index + 1)) && fits(index, index + 1);
+  for (let index = pickup ? 1 : 0; index < bars().length - 1; index++) {
+    const here = bars()[index];
+    if (here.ending || !short(index)) continue;
+    if (!here.repeatEnd) {
+      if (!joinsNext(index)) continue;
+      current = { ...current, staves: current.staves.map(staff => ({ ...staff, measures: [...staff.measures.slice(0, index), joinBars(staff.measures[index], staff.measures[index + 1]), ...staff.measures.slice(index + 2)] })) };
+      continue;
+    }
+    // A repeat in the middle of a bar: written out.
+    let from = index;
+    while (from >= 0 && !bars()[from].repeatStart) from--;
+    const section = Math.max(0, from);
+    if (bars().slice(section, index + 1).some(measure => measure.ending) || bars()[index + 1]?.ending) continue;
+    const verses = (measures: Measure[]) => Math.max(0, ...measures.flatMap(measure => measure.notes.map(note => (note.lyric ? 1 : 0) + (note.verses?.length ?? 0))));
+    const twoLines = verses(bars().slice(section, index + 1)) === 2 && verses(bars().slice(index + 1)) <= 1;
+    const firstTime = (note: Note) => (twoLines ? (note.lyric ? { lyric: note.lyric } : {}) : { lyric: note.lyric, verses: note.verses });
+    const secondTime = (note: Note) => (twoLines ? (note.verses?.[0] ? { lyric: note.verses[0] } : {}) : { lyric: note.lyric, verses: note.verses });
+    const clean = (measure: Measure) => {
+      const next = { ...measure };
+      delete next.repeatStart;
+      delete next.repeatEnd;
+      return next;
+    };
+    const time = timeAt(current, index)!;
+    const intoUpbeat = section === 0 && pickup && fits(index, 0);
+    const intoNext = joinsNext(index);
+    const last = index - section;
+    const written = current.staves.map(staff => {
+      const m = staff.measures;
+      const once = m.slice(section, index + 1).map(measure => clean(copyBar(measure, firstTime)));
+      const again = m.slice(section, index + 1).map(measure => clean(copyBar(measure, secondTime)));
+      return [
+        ...m.slice(0, section),
+        ...once.slice(0, last),
+        intoUpbeat ? joinBars(once[last], again[0]) : once[last],
+        ...again.slice(intoUpbeat ? 1 : 0, last),
+        intoNext ? joinBars(again[last], m[index + 1]) : again[last],
+      ];
+    });
+    const rest = intoNext ? index + 2 : index + 1;
+    current = { ...current, staves: current.staves.map((staff, at) => ({ ...staff, measures: [...written[at], ...staff.measures.slice(rest)] })) };
+    const secondEnd = written[0].length - 1;
+    // Bars left short: the first time through at `index`, the second at its end.
+    if (!intoNext) current = withTimeOfItsOwn(current, secondEnd, time);
+    if (!intoUpbeat) current = withTimeOfItsOwn(current, index, time);
+    index = secondEnd;
+  }
+  return current;
+}
+
 /** Import pasted or uploaded text: MusicXML, a saved score (JSON), a share link or page text. */
 export function importScore(text: string): ImportResult {
   const trimmed = text.trim();
   if (!trimmed) return { ok: false, error: 'Nothing to import' };
   try {
-    if (trimmed.startsWith('<')) return { ok: true, sheet: normalizeImported(parseMusicXml(trimmed)) };
+    if (trimmed.startsWith('<')) return { ok: true, sheet: withWholeBars(normalizeImported(parseMusicXml(trimmed))) };
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       const value = JSON.parse(trimmed) as unknown;
       if (!value || typeof value !== 'object' || !Array.isArray((value as { staves?: unknown }).staves)) {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { createNewSheet, type Sheet } from './music';
 import { encodeSheet } from './sheet-url';
-import { findLinkedSheet, importScore, scoreFromPageLink, sheetFromLink } from './interchange';
+import { findLinkedSheet, importScore, scoreFromPageLink, sheetFromLink, withWholeBars } from './interchange';
 import { AI_PAGE_GUIDE, APP_ADDRESS } from './assistant-guide';
 
 function withNotes(): Sheet {
@@ -99,5 +99,70 @@ describe('a link written by a chat assistant', () => {
     expect(scoreFromPageLink(`${APP_ADDRESS}/?s=abc`)).toBeNull();
     const broken = scoreFromPageLink(`${APP_ADDRESS}/#page=S:%20X9:q`)!;
     expect(broken.ok).toBe(false);
+  });
+});
+
+describe('bars a file splits in two', () => {
+  const note = (noteName: 'C' | 'D' | 'E' | 'F' | 'G' | 'A' | 'B', octave: number, duration: '1' | '2' | '4', words?: string[]) => ({
+    id: `${noteName}${octave}${duration}${Math.random()}`, noteName, accidental: '' as const, octave, duration, dotted: duration === '2' && words?.[2] === 'dotted', isRest: false,
+    ...(words?.[0] ? { lyric: words[0] } : {}), ...(words?.[1] ? { verses: [words[1]] } : {}),
+  });
+  const show = (sheet: Sheet) => sheet.staves[0].measures.map(measure => measure.notes.map(n => `${n.noteName}${n.octave}${n.lyric ? `(${n.lyric})` : ''}`).join(' ')).join(' | ');
+
+  test('3 + 1 beats of 4/4 become one bar', () => {
+    const sheet = createNewSheet('Split');
+    sheet.staves = [sheet.staves[0]];
+    sheet.staves[0].measures = [
+      { id: 'a', notes: [note('C', 4, '4'), note('D', 4, '4'), note('E', 4, '4')] },
+      { id: 'b', notes: [note('F', 4, '4')], doubleBar: true },
+      { id: 'c', notes: [note('G', 4, '1')] },
+    ];
+    const whole = withWholeBars(sheet);
+    expect(show(whole)).toBe('C4 D4 E4 F4 | G4');
+    expect(whole.staves[0].measures[0].doubleBar).toBe(true);
+  });
+
+  test('a repeat in the middle of a bar, back to the upbeat, is written out with the second line of words', () => {
+    const sheet = createNewSheet('Ein feste Burg');
+    sheet.staves = [sheet.staves[0]];
+    sheet.pickup = 1;
+    const dotted = (noteName: 'G', octave: number, words: string[]) => ({ ...note(noteName, octave, '2', words), dotted: true });
+    sheet.staves[0].measures = [
+      { id: 'p', notes: [note('D', 5, '4', ['Ein', 'Er'])] },
+      { id: '1', notes: [note('D', 5, '2', ['fes-', 'hilft']), note('C', 5, '4', ['te', 'uns']), note('B', 4, '4', ['Burg', 'frei'])] },
+      { id: '2', notes: [dotted('G', 4, ['Gott,', 'Not,'])], repeatEnd: true },
+      { id: '2a', notes: [note('D', 4, '4', ['Der'])] },
+      { id: '3', notes: [note('E', 4, '1', ['Feind.'])] },
+    ];
+    const whole = withWholeBars(sheet);
+    expect(show(whole)).toBe('D5(Ein) | D5(fes-) C5(te) B4(Burg) | G4(Gott,) D5(Er) | D5(hilft) C5(uns) B4(frei) | G4(Not,) D4(Der) | E4(Feind.)');
+    expect(whole.staves[0].measures.some(measure => measure.repeatStart || measure.repeatEnd)).toBe(false);
+    expect(new Set(whole.staves[0].measures.flatMap(measure => measure.notes.map(n => n.id))).size).toBe(12);
+  });
+
+  test('a repeat in the middle of a bar, back to a whole first bar: the bar before it is a 3/4 bar of its own', () => {
+    const sheet = createNewSheet('Wachet auf');
+    sheet.staves = [sheet.staves[0]];
+    const dotted = { ...note('G', 4, '2'), dotted: true };
+    sheet.staves[0].measures = [
+      { id: '1', notes: [note('C', 5, '1')] },
+      { id: '2', notes: [dotted], repeatEnd: true },
+      { id: '2a', notes: [note('B', 4, '4')] },
+      { id: '3', notes: [note('E', 4, '1')] },
+    ];
+    const whole = withWholeBars(sheet);
+    expect(show(whole)).toBe('C5 | G4 | C5 | G4 B4 | E4');
+    expect(whole.staves[0].measures.map(measure => measure.timeChange ?? null)).toEqual([null, [3, 4], [4, 4], null, null]);
+  });
+
+  test('whole bars and a repeat at a barline are left as they are', () => {
+    const sheet = createNewSheet('Whole');
+    sheet.staves = [sheet.staves[0]];
+    sheet.staves[0].measures = [
+      { id: 'a', notes: [note('C', 4, '1')], repeatStart: true },
+      { id: 'b', notes: [note('D', 4, '1')], repeatEnd: true },
+      { id: 'c', notes: [note('E', 4, '1')] },
+    ];
+    expect(withWholeBars(sheet)).toBe(sheet);
   });
 });
