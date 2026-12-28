@@ -14,6 +14,7 @@
   import NoteIcon from '$lib/components/NoteIcon.svelte';
   import EntryPanel from '$lib/components/EntryPanel.svelte';
   import PlaybackBar from '$lib/components/PlaybackBar.svelte';
+  import PhonePlayBar from '$lib/components/PhonePlayBar.svelte';
     import LyricsBar from '$lib/components/LyricsBar.svelte';
   import ScoreSettings from '$lib/components/ScoreSettings.svelte';
   import HarmonizeModal from '$lib/components/HarmonizeModal.svelte';
@@ -373,7 +374,7 @@
   {/if}
 
   {#if bottomBar}
-    <div class="practice-bottom"><PlaybackBar compact bottom /></div>
+    <PhonePlayBar />
   {/if}
 </div>
 
@@ -823,12 +824,6 @@
     padding-bottom: 0;
   }
 
-  .practice-bottom {
-    padding-bottom: env(safe-area-inset-bottom);
-    border-top: 1px solid var(--line);
-    background: color-mix(in oklch, var(--surface) 70%, var(--bg));
-  }
-
   .phone .score-scroll {
     padding: 8px 4px 48px; /* the last line clears the tabs of the dock */
   }
@@ -893,11 +888,11 @@
 
   /* Clear of the play bar at the bottom of a phone (and of the note tools above it). */
   .notice.lifted {
-    bottom: calc(env(safe-area-inset-bottom) + 245px);
+    bottom: calc(env(safe-area-inset-bottom) + 290px);
   }
 
   .notice.low.lifted {
-    bottom: calc(env(safe-area-inset-bottom) + 72px);
+    bottom: calc(env(safe-area-inset-bottom) + 116px);
   }
 
   .notice.warn {
