@@ -22,6 +22,19 @@
  *    seventh, and anything but a cadence where a phrase ends (a fermata, a rest after,
  *    a double bar, the end).
  *
+ * 4. The search remembers a little of each path (how long a voice has held its note, the
+ *    bass's last leap, the chord before) and keeps the best finished paths, judged again
+ *    as whole pieces: chord variety per phrase, cadences that differ, one high point in
+ *    the bass, about a quarter to two fifths of the chords inverted.
+ *
+ * Besides the key's own chords: borrowed dominants (V/V, V/vi, V7/IV, V/ii; in minor V/V,
+ * V7/iv), the cadential and the passing six-four, a major tonic ending a minor piece, and
+ * a phrase moving to a neighbouring key (the dominant, subdominant or relative key) where
+ * the melody sings that key's notes, through a chord both keys share, ending at home.
+ *
+ * `ornamented` adds what a hymn book prints for the choir to enjoy: a 4–3 suspension (or
+ * a passing seventh) at cadences, and passing notes between notes a third apart.
+ *
  * `variation` adds a seeded wobble to the chord choices, so "another version" gives
  * another good harmony, and the same number always gives the same one.
  */
@@ -40,6 +53,8 @@ export interface HarmonizeOptions {
   mode?: HarmonyMode;
   /** 0: the best harmony. Any other number: another good one, the same each time. */
   variation?: number;
+  /** With suspensions at cadences and passing notes in the lower voices; left out: plain, note for note. */
+  ornamented?: boolean;
 }
 
 export interface Harmony {
@@ -88,6 +103,10 @@ interface ChordKind {
   leading?: Tone;
   /** A dominant: its leading tone and seventh resolve into the next chord. */
   dominant?: boolean;
+  /** The chords it leads to, its leading tone rising and its seventh falling into them (dominants and borrowed dominants). */
+  resolves?: string[];
+  /** Only the last chord of the piece (the major tonic ending a minor piece). */
+  final?: boolean;
 }
 
 const t = (degree: number, alter = 0): Tone => (alter ? { degree, alter } : { degree });
@@ -97,12 +116,16 @@ const MAJOR_CHORDS: ChordKind[] = [
   { name: 'ii', tones: [t(1), t(3), t(5)], inversions: [0, 1], cost: 0.6 },
   { name: 'iii', tones: [t(2), t(4), t(6)], inversions: [0], cost: 1.6 },
   { name: 'IV', tones: [t(3), t(5), t(0)], inversions: [0, 1], cost: 0.2 },
-  { name: 'V', tones: [t(4), t(6), t(1)], inversions: [0, 1], cost: 0.1, leading: t(6), dominant: true },
-  { name: 'V7', tones: [t(4), t(6), t(1), t(3)], inversions: [0, 1, 2, 3], cost: 0.6, leading: t(6), dominant: true },
+  { name: 'V', tones: [t(4), t(6), t(1)], inversions: [0, 1, 2], cost: 0.1, leading: t(6), dominant: true, resolves: ['I', 'vi'] },
+  { name: 'V7', tones: [t(4), t(6), t(1), t(3)], inversions: [0, 1, 2, 3], cost: 0.6, leading: t(6), dominant: true, resolves: ['I', 'vi'] },
   { name: 'I64', tones: [t(0), t(2), t(4)], inversions: [2], cost: 0.6 },
   { name: 'vi', tones: [t(5), t(0), t(2)], inversions: [0], cost: 0.6 },
-  { name: 'vii', tones: [t(6), t(1), t(3)], inversions: [1], cost: 1.4, leading: t(6), dominant: true },
-  { name: 'V/V', tones: [t(1), t(3, 1), t(5)], inversions: [0, 1], cost: 1.6, leading: t(3, 1) },
+  { name: 'vii', tones: [t(6), t(1), t(3)], inversions: [1], cost: 1.4, leading: t(6), dominant: true, resolves: ['I'] },
+  // Borrowed dominants: of V, vi, IV and ii.
+  { name: 'V/V', tones: [t(1), t(3, 1), t(5)], inversions: [0, 1], cost: 1.6, leading: t(3, 1), resolves: ['V', 'V7', 'I64'] },
+  { name: 'V/vi', tones: [t(2), t(4, 1), t(6)], inversions: [0, 1], cost: 1.9, leading: t(4, 1), resolves: ['vi'] },
+  { name: 'V7/IV', tones: [t(0), t(2), t(4), t(6, -1)], inversions: [0, 1, 2, 3], cost: 2, leading: t(2), resolves: ['IV'] },
+  { name: 'V/ii', tones: [t(5), t(0, 1), t(2)], inversions: [0, 1], cost: 2, leading: t(0, 1), resolves: ['ii'] },
 ];
 
 const MINOR_CHORDS: ChordKind[] = [
@@ -110,43 +133,61 @@ const MINOR_CHORDS: ChordKind[] = [
   { name: 'ii', tones: [t(1), t(3), t(5)], inversions: [1], cost: 0.8 },
   { name: 'iii', tones: [t(2), t(4), t(6)], inversions: [0, 1], cost: 0.9 },
   { name: 'IV', tones: [t(3), t(5), t(0)], inversions: [0, 1], cost: 0.2 },
-  { name: 'V', tones: [t(4), t(6, 1), t(1)], inversions: [0, 1], cost: 0.1, leading: t(6, 1), dominant: true },
-  { name: 'V7', tones: [t(4), t(6, 1), t(1), t(3)], inversions: [0, 1, 2, 3], cost: 0.6, leading: t(6, 1), dominant: true },
+  { name: 'V', tones: [t(4), t(6, 1), t(1)], inversions: [0, 1, 2], cost: 0.1, leading: t(6, 1), dominant: true, resolves: ['I', 'vi', 'I+'] },
+  { name: 'V7', tones: [t(4), t(6, 1), t(1), t(3)], inversions: [0, 1, 2, 3], cost: 0.6, leading: t(6, 1), dominant: true, resolves: ['I', 'vi', 'I+'] },
   { name: 'I64', tones: [t(0), t(2), t(4)], inversions: [2], cost: 0.6 },
   { name: 'vi', tones: [t(5), t(0), t(2)], inversions: [0], cost: 0.5 },
   { name: 'VII', tones: [t(6), t(1), t(3)], inversions: [0], cost: 1.2 },
-  { name: 'vii', tones: [t(6, 1), t(1), t(3)], inversions: [1], cost: 1.4, leading: t(6, 1), dominant: true },
+  { name: 'vii', tones: [t(6, 1), t(1), t(3)], inversions: [1], cost: 1.4, leading: t(6, 1), dominant: true, resolves: ['I', 'I+'] },
+  // Borrowed dominants: of V and of iv (VII is already the dominant of III).
+  { name: 'V/V', tones: [t(1), t(3, 1), t(5, 1)], inversions: [0, 1], cost: 1.8, leading: t(3, 1), resolves: ['V', 'V7', 'I64'] },
+  { name: 'V7/iv', tones: [t(0), t(2, 1), t(4), t(6)], inversions: [0, 1, 2, 3], cost: 2, leading: t(2, 1), resolves: ['IV'] },
+  // The Tierce de Picardy: a minor piece ending on the major tonic.
+  { name: 'I+', tones: [t(0), t(2, 1), t(4)], inversions: [0], cost: 0, final: true },
 ];
 
 /** How the chord is printed for the user, in the mode's case (ii, iv, V7, vii°6 …). */
 function chordLabel(kind: ChordKind, inversion: number, mode: HarmonyMode): string {
-  const minorNames: Record<string, string> = { I: 'i', I64: 'i', ii: 'ii°', iii: 'III', IV: 'iv', vi: 'VI', vii: 'vii°' };
+  const minorNames: Record<string, string> = { I: 'i', I64: 'i', 'I+': 'I', ii: 'ii°', iii: 'III', IV: 'iv', vi: 'VI', vii: 'vii°' };
   const majorNames: Record<string, string> = { I64: 'I', vii: 'vii°' };
   const name = (mode === 'minor' ? minorNames : majorNames)[kind.name] ?? kind.name;
   if (!inversion) return name;
-  if (name.endsWith('7')) return `${name.slice(0, -1)}${['', '65', '43', '42'][inversion]}`;
-  return `${name}${inversion === 2 ? '64' : '6'}`;
+  // Figures go after the chord, before what it is borrowed from: V65, V43/IV, V/vi6 is written V6/vi.
+  const [chord, of] = name.split('/');
+  const figure = chord.endsWith('7') ? ['7', '65', '43', '42'][inversion] : ['', '6', '64'][inversion];
+  return `${chord.replace(/7$/, '')}${figure}${of ? `/${of}` : ''}`;
 }
 
-/** How well chord `to` follows chord `from` (0 best). Unlisted: 3. */
+/**
+ * How well chord `to` follows chord `from` (0 best), after how often each move comes in
+ * Bach's chorales and in hymn books: the dominant to the tonic, pre-dominants to the dominant,
+ * falling fifths and thirds (I–vi–IV–ii–V–I) are cheap; moving backwards (V–IV, V–ii) is dear.
+ * Unlisted: 3.
+ */
 const PROGRESSION: Record<string, Record<string, number>> = {
   I64: { V: 0, V7: 0 },
-  I: { I: 2, ii: 1, iii: 1.8, IV: 0.5, V: 0.5, V7: 1, vi: 1, vii: 1.5, VII: 2, 'V/V': 1.5 },
-  ii: { V: 0, V7: 0, I64: 0.2, vii: 0.5, IV: 2, ii: 1.5, I: 3, 'V/V': 2 },
-  iii: { vi: 0, IV: 0.5, ii: 1.5, I: 2, V: 2.5 },
-  IV: { V: 0.3, V7: 0.3, I64: 0.4, I: 0.8, ii: 1, vii: 1, IV: 1.5, vi: 2.5, 'V/V': 1.5 },
-  V: { I: 0, vi: 1, V7: 0.5, V: 1.5, IV: 4, ii: 5, iii: 3, vii: 3, 'V/V': 5 },
+  I: { I: 2, ii: 1.1, iii: 1.8, IV: 0.5, V: 0.5, V7: 1, vi: 0.8, vii: 1.3, VII: 2, 'V/V': 1.4, 'V/vi': 1.6, 'V7/IV': 1.2, 'V7/iv': 1.2, 'V/ii': 1.8 },
+  ii: { V: 0, V7: 0, I64: 0.2, vii: 0.5, IV: 2, ii: 1.5, I: 3, 'V/V': 1.5 },
+  iii: { vi: 0, IV: 0.4, ii: 1.2, I: 2, V: 2.5, 'V/ii': 1.2, 'V7/IV': 1.5 },
+  IV: { V: 0.3, V7: 0.3, I64: 0.4, I: 0.8, ii: 0.6, vii: 0.9, IV: 1.5, vi: 2.5, 'V/V': 1.2 },
+  V: { I: 0, vi: 1, V7: 0.5, V: 1.5, IV: 4, ii: 5, iii: 2.5, vii: 3, 'V/V': 5, 'V/vi': 1.8, 'V7/IV': 2.5 },
   V7: { I: 0, vi: 1.2, V: 5, 'V/V': 6 },
-  vi: { ii: 0.3, IV: 0.3, V: 1, V7: 1.2, iii: 2, I: 1.2, vi: 2, 'V/V': 1.5 },
+  vi: { ii: 0.2, IV: 0.3, V: 1, V7: 1.2, iii: 1.8, I: 1.2, vi: 2, 'V/V': 1, 'V/ii': 1.4 },
   vii: { I: 0, iii: 2.5, vi: 3 },
-  VII: { iii: 0.5, I: 1.5, vi: 2, V: 3 },
+  VII: { iii: 0.3, I: 1.5, vi: 2, V: 3 },
   'V/V': { V: 0, V7: 0, I64: 0.3, I: 4 },
+  'V/vi': { vi: 0, IV: 3 },
+  'V7/IV': { IV: 0, ii: 3 },
+  'V7/iv': { IV: 0 },
+  'V/ii': { ii: 0, V: 3 },
 };
 
 function progressionCost(from: string, to: string): number {
+  if (to === 'I+') return progressionCost(from, 'I');
   const row = PROGRESSION[from];
   if (!row) return 3;
-  return row[to] ?? (from === 'I64' ? 8 : from === 'V7' || from === 'V/V' || from === 'vii' ? 6 : 3);
+  // A borrowed dominant or a six-four that goes anywhere but where it leads sounds wrong.
+  return row[to] ?? (from === 'I64' || from.includes('/') ? 8 : from === 'V7' || from === 'vii' ? 6 : 3);
 }
 
 // ─────────────────────────────────────────────────────────── key
@@ -172,23 +213,69 @@ function tonality(key: number, mode: HarmonyMode): Tonality {
     : { key, mode, tonic: mod(majorTonic + 9, 12), letter: mod(majorLetter + 5, 7), scale: MINOR };
 }
 
+const sameKey = (a: Tonality, b: Tonality) => a.key === b.key && a.mode === b.mode;
+
+/** The pitch classes a key's melodies use: its scale, and in minor the raised sixth and seventh too. */
+function keyPitchClasses(key: Tonality): number[] {
+  const classes = key.scale.map(step => mod(key.tonic + step, 12));
+  return key.mode === 'minor' ? [...classes, mod(key.tonic + 9, 12), mod(key.tonic + 11, 12)] : classes;
+}
+
+/** The keys a piece may move to for a phrase: the dominant, the subdominant and the relative key. */
+function neighbourKeys(home: Tonality): Tonality[] {
+  return home.mode === 'major'
+    ? [tonality(home.key + 1, 'major'), tonality(home.key - 1, 'major'), tonality(home.key, 'minor')]
+    : [tonality(home.key, 'major'), tonality(home.key + 1, 'minor'), tonality(home.key - 1, 'minor')];
+}
+
+/** A key's name, as a chord list shows a move to it: "G", "e", "Bb". */
+function keyName(key: Tonality): string {
+  const name = LETTERS[key.letter];
+  const shift = mod(key.tonic - NATURAL[name] + 6, 12) - 6;
+  const written = `${name}${shift > 0 ? '#'.repeat(shift) : 'b'.repeat(-shift)}`;
+  return key.mode === 'minor' ? written.toLowerCase() : written;
+}
+
+/** What a chord is called in another key, if it is one of that key's own chords there (a pivot chord). */
+const pivots = new WeakMap<Candidate, Map<string, string | null>>();
+
+function pivotName(candidate: Candidate, key: Tonality): string | null {
+  let known = pivots.get(candidate);
+  if (!known) pivots.set(candidate, (known = new Map()));
+  const id = `${key.key} ${key.mode}`;
+  if (!known.has(id)) known.set(id, findPivot(candidate, key));
+  return known.get(id)!;
+}
+
+function findPivot(candidate: Candidate, key: Tonality): string | null {
+  const classes = new Set(candidate.voicing.map(midi => mod(midi, 12)));
+  if (candidate.tones.some(tone => !tone)) return null;
+  for (const kind of key.mode === 'major' ? MAJOR_CHORDS : MINOR_CHORDS) {
+    if (kind.name.includes('/') || kind.final || kind.name === 'I64') continue;
+    const own = kind.tones.map(tone => tonePitchClass(tone, key));
+    if (own.length === candidate.kind.tones.length && own.every(pc => classes.has(pc)) && [...classes].every(pc => own.includes(pc))) return kind.name;
+  }
+  return null;
+}
+
 function tonePitchClass(tone: Tone, key: Tonality): number {
   return mod(key.tonic + key.scale[tone.degree] + (tone.alter ?? 0), 12);
 }
 
 /** A MIDI pitch written on the letter of its scale degree, as notes are stored (the key signature applies). */
-function spell(midi: number, tone: Tone | undefined, key: Tonality): Pick<Note, 'noteName' | 'accidental' | 'octave'> {
+function spell(midi: number, tone: Tone | undefined, key: Tonality, signature: number): Pick<Note, 'noteName' | 'accidental' | 'octave'> {
   if (tone) {
     const name = LETTERS[mod(key.letter + tone.degree, 7)];
     const shift = mod(midi - NATURAL[name] + 6, 12) - 6;
     if (Math.abs(shift) <= 1) {
       const sounding: Accidental = shift === 1 ? '#' : shift === -1 ? 'b' : '';
-      const signature = keySignatureAccidentalFor(name, key.key);
-      const accidental: Accidental = sounding === signature ? '' : sounding === '' ? 'n' : sounding;
+      // Written against the key signature of the score, whatever key the music has moved to.
+      const written = keySignatureAccidentalFor(name, signature);
+      const accidental: Accidental = sounding === written ? '' : sounding === '' ? 'n' : sounding;
       return { noteName: name, accidental, octave: Math.floor((midi - shift) / 12) - 1 };
     }
   }
-  const note = midiToNoteInKey(midi, key.key);
+  const note = midiToNoteInKey(midi, signature);
   return { noteName: note.name, accidental: note.accidental, octave: note.octave };
 }
 
@@ -345,7 +432,7 @@ function voicingCost(kind: ChordKind, inversion: number, voicing: Voicing, tones
   if (seventh && count(seventh) > 1) cost += 10;
   if (!seventh) {
     const doubled = kind.tones.find(tone => count(tone) > 1);
-    if (kind.name === 'I64') cost += doubled && sameTone(doubled, fifth) ? 0 : 1;
+    if (inversion === 2) cost += doubled && sameTone(doubled, fifth) ? 0 : 1;
     else if (kind.name === 'vii' || kind.name === 'ii') cost += doubled && sameTone(doubled, third) ? 0 : 0.6;
     else if (doubled && sameTone(doubled, third)) cost += inversion ? 1.2 : 1.5;
     else if (doubled && sameTone(doubled, fifth)) cost += 0.8;
@@ -370,6 +457,19 @@ function voicingCost(kind: ChordKind, inversion: number, voicing: Voicing, tones
  * A note outside the chord (a passing or neighbour note, in any voice) moves on by step.
  * Held, or left by a leap, it costs.
  */
+/** A dominant triad over its fifth: only as a passing chord, the bass stepping through it on a weak beat. */
+function isPassingSixFour(candidate: Candidate): boolean {
+  return candidate.inversion === 2 && candidate.kind.tones.length === 3 && candidate.kind.name !== 'I64';
+}
+
+/** The chord tone a pitch is in a candidate's chord, if it is one (an ornament's note may not be). */
+function toneIn(candidate: Candidate, midi: number): Tone | undefined {
+  const at = candidate.kind.tones.findIndex(tone => tonePitchClass(tone, candidate.key) === mod(midi, 12));
+  if (at >= 0) return candidate.kind.tones[at];
+  const degree = stepsOf(midi, candidate.key);
+  return degree === null ? undefined : t(mod(degree, 7));
+}
+
 function resolutionCost(from: Candidate, to: Voicing): number {
   let cost = 0;
   for (let voice = 0; voice < 4; voice++) {
@@ -385,14 +485,19 @@ function resolutionCost(from: Candidate, to: Voicing): number {
  * of the beats: a chord changing between beats costs, one carried on within the bar is
  * cheap, one carried over the bar line costs a little.
  */
-function rhythmCost(from: Candidate, to: Candidate, { level, beat, intoPhrase = 9 }: Moment): number {
-  if (from.kind.name === to.kind.name && from.key.tonic === to.key.tonic) {
+function rhythmCost(from: Candidate, to: Candidate, { level, beat, intoPhrase = 9, phraseStart }: Moment): number {
+  if (from.kind.name === to.kind.name && sameKey(from.key, to.key)) {
     // Short beats (quarters) usually each get a chord; long ones (6/8) often share one. Held into
     // a downbeat it works against the metre, except the tonic opening a phrase.
     const openingTonic = from.kind.name === 'I' && intoPhrase <= 1;
     const again = level === 'down' ? (openingTonic ? 1.2 : 2.5) : level === 'off' ? 0.6 : beat >= 1.5 - BEAT_EPS ? 0.3 : 1.5;
     // A new bass note (another inversion, another octave) livens a repeated chord.
     return from.voicing[3] === to.voicing[3] ? again : again * 0.5;
+  }
+  if (!sameKey(from.key, to.key)) {
+    // Into another key through a chord both keys share; without one, only where a phrase starts.
+    const pivot = pivotName(from, to.key);
+    return (pivot ? progressionCost(pivot, to.kind.name) + 2.5 : phraseStart ? 1.5 : 5) + (level === 'off' ? 2.5 : 0);
   }
   return progressionCost(from.kind.name, to.kind.name) + (level === 'off' ? 2.5 : 0);
 }
@@ -404,6 +509,8 @@ type Moment = Pick<MelodyEvent, 'level' | 'beat'> & {
   intoPhrase?: number;
   /** Notes on to the end of the phrase (0: the phrase ends on this one). */
   toCadence?: number;
+  /** The last chord of the piece. */
+  final?: boolean;
 };
 
 /** All four voices frozen on their notes from one beat to the next: rare in a good hymn book, where the harmony moves under a repeated melody note. */
@@ -411,6 +518,9 @@ function frozenCost({ level, beat }: Moment): number {
   if (level === 'off') return 0.3;
   return beat >= 1.5 - BEAT_EPS ? 1.2 : 2.5;
 }
+
+/** Which voice could move past where which neighbour just was, and in which direction. */
+const OVERLAPS: Array<[mover: number, passed: number, up: boolean]> = [[1, 0, true], [1, 2, false], [2, 1, true], [2, 3, false], [3, 2, true]];
 
 function transitionCost(from: Candidate, to: Candidate, at: Moment): number {
   const a = from.voicing;
@@ -426,8 +536,7 @@ function transitionCost(from: Candidate, to: Candidate, at: Moment): number {
       const upperMove = b[upper] - a[upper];
       const lowerMove = b[lower] - a[lower];
       if (!upperMove || !lowerMove) continue;
-      const perfect = (interval: number) => interval === 0 || interval === 7;
-      if (perfect(before) && before === after) cost += Math.sign(upperMove) === Math.sign(lowerMove) ? 50 : 10;
+      if ((before === 0 || before === 7) && before === after) cost += Math.sign(upperMove) === Math.sign(lowerMove) ? 50 : 10;
     }
   }
   // Hidden fifths and octaves in the outer voices, the soprano leaping into them.
@@ -445,9 +554,8 @@ function transitionCost(from: Candidate, to: Candidate, at: Moment): number {
   }
 
   // Overlaps: a voice moving past where its neighbour just was. Following a neighbour that has leapt away is fine.
-  const overlaps: Array<[mover: number, passed: number, up: boolean]> = [[1, 0, true], [1, 2, false], [2, 1, true], [2, 3, false], [3, 2, true]];
   let overlap = 0;
-  for (const [mover, passed, up] of overlaps) {
+  for (const [mover, passed, up] of OVERLAPS) {
     if (up ? b[mover] <= a[passed] : b[mover] >= a[passed]) continue;
     const leptAway = up ? b[passed] - a[passed] > 2 : a[passed] - b[passed] > 2;
     overlap = Math.max(overlap, leptAway || at.phraseStart ? 1 : 4);
@@ -468,6 +576,10 @@ function transitionCost(from: Candidate, to: Candidate, at: Moment): number {
   // Under a repeated melody note the bass moves.
   if (!sopranoMove && bassMove && at.level !== 'off') cost -= 0.6;
   if (sopranoMove && bassMove && Math.sign(sopranoMove) !== Math.sign(bassMove)) cost -= 0.5;
+  // Soprano and bass stepping against each other (trading notes, as in I–V43–I6) is the best of it.
+  if (Math.abs(sopranoMove) <= 2 && bassLeap <= 2 && sopranoMove && bassMove && Math.sign(sopranoMove) !== Math.sign(bassMove)) cost -= 0.5;
+  // A passing six-four (V64 between I and I6) is reached by step in the bass.
+  if (isPassingSixFour(to) && !(bassLeap >= 1 && bassLeap <= 2)) cost += 6;
   else if (Math.abs(sopranoMove) > 2 && bassLeap > 2 && Math.sign(sopranoMove) === Math.sign(bassMove)) cost += 0.4;
   if (from.kind.tones[3] && from.inversion === 3 && !(bassMove === -1 || bassMove === -2)) cost += 4;
   if (from.kind.tones[3] && from.inversion === 2 && !(bassLeap >= 1 && bassLeap <= 2)) cost += 2;
@@ -485,12 +597,14 @@ function transitionCost(from: Candidate, to: Candidate, at: Moment): number {
     cost += name === 'ii' || name === 'IV' || name === 'V/V' || name === 'I64' ? -1.5 : name === 'I' || name === 'vi' || name === 'iii' ? 1 : 0;
   }
 
-  // A dominant's leading tone rises and its seventh falls, into the tonic chord.
-  if (from.kind.dominant && (to.kind.name === 'I' || to.kind.name === 'vi')) {
+  // A dominant's leading tone rises and its seventh falls, into the chord it leads to. At the very end an
+  // inner voice may drop from the leading tone to the fifth, so the last chord is complete.
+  if (from.kind.resolves?.includes(to.kind.name)) {
     for (let voice = 0; voice < 4; voice++) {
       const tone = from.tones[voice];
       const move = b[voice] - a[voice];
-      if (from.kind.leading && sameTone(tone, from.kind.leading) && move !== 1) cost += voice === 0 || voice === 3 ? 5 : 1;
+      const dropsToFifth = at.final && (voice === 1 || voice === 2) && (move === -3 || move === -4);
+      if (from.kind.leading && sameTone(tone, from.kind.leading) && move !== 1) cost += voice === 0 || voice === 3 ? 5 : dropsToFifth ? 0.2 : 1;
       if (from.kind.tones[3] && sameTone(tone, from.kind.tones[3]) && !(move === -1 || move === -2)) cost += 5;
     }
   }
@@ -500,8 +614,10 @@ function transitionCost(from: Candidate, to: Candidate, at: Moment): number {
 /** What a chord costs where it stands: the opening, before a cadence, a cadence, the end. */
 function placeCost(candidate: Candidate, level: Level, toCadence: number, first: boolean, cadence: boolean, last: boolean, beforeLast: boolean): number {
   const name = candidate.kind.name;
-  const tonicInBass = name === 'I' && candidate.inversion === 0;
+  const tonicInBass = (name === 'I' || name === 'I+') && candidate.inversion === 0;
   let cost = 0;
+  if (isPassingSixFour(candidate) && level === 'down') cost += 6;
+  if (candidate.kind.final) cost += last && candidate.inversion === 0 ? -0.3 : 20;
   // The six-four is a strong-beat chord, on its way to the dominant of a cadence (a note or two before it).
   if (name === 'I64') cost += (level === 'off' ? 6 : level === 'beat' ? 0.6 : 0) + (toCadence >= 1 && toCadence <= 2 ? 0 : 5);
   // The final cadence is a perfect one: the dominant in root position, then the tonic.
@@ -509,7 +625,9 @@ function placeCost(candidate: Candidate, level: Level, toCadence: number, first:
   if (first) cost += tonicInBass ? 0 : name === 'V' && candidate.inversion === 0 ? 1.5 : 3;
   if (last) cost += tonicInBass ? 0 : 20;
   else if (cadence) {
-    cost += tonicInBass ? 0 : (name === 'V' && candidate.inversion === 0) ? 0.8 : 4;
+    // Inside the piece a phrase may also end on the relative key's tonic: III in minor, vi in major.
+    const relative = candidate.inversion === 0 && (candidate.key.mode === 'minor' ? name === 'iii' : name === 'vi');
+    cost += tonicInBass ? 0 : (name === 'V' && candidate.inversion === 0) ? 0.8 : relative ? 1.5 : 4;
   }
   return cost;
 }
@@ -607,6 +725,12 @@ function carried(from: Candidate, soprano: number, at: Moment, melisma = false):
 /** How many of the best paths the search keeps at each note. */
 const BEAM = 160;
 
+/** More than any move between two chords can take off the cost (its bonuses together, negated). */
+const BEST_MOVE = -4;
+
+/** How many of the likeliest chords under a note the search tries. */
+const FRESH = 90;
+
 /** What a path remembers of itself, for what costs more than one chord back. */
 interface Trail {
   /** On how many beats in a row the alto, tenor and bass have sung the same note. */
@@ -632,8 +756,10 @@ function counted(at: Moment, melisma: boolean): boolean {
 }
 
 function historyCost({ state: from, trail }: Step, to: Candidate, at: Moment, melisma: boolean): number {
-  if (!counted(at, melisma)) return 0;
-  let cost = 0;
+  const leaving = to.voicing[3] - from.voicing[3];
+  const through = isPassingSixFour(from) && leaving && !(Math.abs(leaving) <= 2 && Math.sign(leaving) === Math.sign(trail.bassMove)) ? 6 : 0;
+  if (!counted(at, melisma)) return through;
+  let cost = through;
   for (let voice = 0; voice < 2; voice++) {
     if (to.voicing[voice + 1] === from.voicing[voice + 1] && trail.held[voice] >= 3) cost += 0.5 * (trail.held[voice] - 2);
   }
@@ -642,8 +768,8 @@ function historyCost({ state: from, trail }: Step, to: Candidate, at: Moment, me
   const before = trail.bassMove;
   if (Math.abs(move) > 2 && Math.abs(before) > 2 && Math.sign(move) === Math.sign(before) && Math.abs(move) !== 12) cost += 1.5;
   if (Math.abs(before) > 4 && Math.abs(before) !== 12 && move && !(Math.sign(move) !== Math.sign(before) && Math.abs(move) <= 2)) cost += 1;
-  const rocking = new Set([from.kind.name, to.kind.name]);
-  if (from.kind.name !== to.kind.name && trail.before === to.kind.name && rocking.has('I') && (rocking.has('V') || rocking.has('V7'))) cost += 1;
+  const pair = [from.kind.name, to.kind.name];
+  if (pair[0] !== pair[1] && trail.before === pair[1] && pair.includes('I') && (pair.includes('V') || pair.includes('V7'))) cost += 1;
   return cost;
 }
 
@@ -676,18 +802,37 @@ function choose(events: MelodyEvent[], mode: HarmonyMode, variation: number): Ca
     const next = events.findIndex((event, at) => at >= index && event.cadence);
     return next < 0 ? Infinity : next - index;
   });
+  // The keys each phrase may move to: a neighbouring key whose notes the melody sings and the home key's lacks.
+  const keysFor: Tonality[][] = [];
+  for (let start = 0, index = 0; index < events.length; index++) {
+    if (!events[index].cadence && index !== last) continue;
+    const phrase = events.slice(start, index + 1);
+    const home = tonality(phrase[0].key, mode);
+    const outside = [...new Set(phrase.map(event => mod(event.midi, 12)))].filter(pc => !keyPitchClasses(home).includes(pc));
+    const away = neighbourKeys(home).filter(key => outside.some(pc => keyPitchClasses(key).includes(pc)));
+    for (const event of phrase) keysFor.push([tonality(event.key, mode), ...(sameKey(home, tonality(event.key, mode)) ? away : [])]);
+    start = index + 1;
+  }
   for (const [index, event] of events.entries()) {
     const key = tonality(event.key, mode);
     if (index === 0 || events[index - 1].cadence) phraseBar = event.measure;
-    const moment: Moment = { ...event, phraseStart: !!events[index - 1]?.cadence, intoPhrase: event.measure - phraseBar, toCadence: toCadence[index] };
-    const place = (candidate: Candidate) => placeCost(candidate, event.level, toCadence[index], index === 0, event.cadence, index === last, index === last - 1 && events.length > 2);
-    const fresh = event.melisma ? [] : chordsFor(event.midi, key);
+    const moment: Moment = { ...event, phraseStart: !!events[index - 1]?.cadence, intoPhrase: event.measure - phraseBar, toCadence: toCadence[index], final: index === last };
+    // Away from home costs a little for every note: the music goes there for a reason, and the piece ends at home.
+    const place = (candidate: Candidate) => placeCost(candidate, event.level, toCadence[index], index === 0, event.cadence, index === last, index === last - 1 && events.length > 2)
+      + (sameKey(candidate.key, key) ? 0 : index === last || index === 0 ? 20 : 0.6);
+    const fresh = event.melisma ? [] : keysFor[index].flatMap(each => chordsFor(event.midi, each));
     const next: Step[] = [];
-    for (const candidate of fresh) {
-      const own = candidate.cost + place(candidate) + (variation ? wobble(variation, index, `${candidate.kind.name}${candidate.inversion}`) * 2.5 : 0);
+    // Only the likelier chords are tried against every path so far: far dearer ones would not win.
+    const owned = fresh
+      .map(candidate => ({ candidate, own: candidate.cost + place(candidate) + (variation ? wobble(variation, index, `${candidate.kind.name}${candidate.inversion}${candidate.key.key}${candidate.key.mode}`) * 2.5 : 0) }))
+      .sort((a, b) => a.own - b.own);
+    const cheapest = owned[0]?.own ?? 0;
+    for (const { candidate, own } of owned.slice(0, FRESH).filter(entry => entry.own <= cheapest + 6)) {
       let score = layer.length ? Infinity : 0;
       let back = -1;
       for (let at = 0; at < layer.length; at++) {
+        // The paths so far are in order of cost, and no move earns back more than BEST_MOVE: the rest cannot win.
+        if (layer[at].score + BEST_MOVE >= score) break;
         const total = layer[at].score + transitionCost(layer[at].state, candidate, moment) + historyCost(layer[at], candidate, moment, false);
         if (total < score) {
           score = total;
@@ -698,7 +843,6 @@ function choose(events: MelodyEvent[], mode: HarmonyMode, variation: number): Ca
     }
     for (let at = 0; at < layer.length; at++) {
       const previous = layer[at].state;
-      if (previous.key.key !== key.key || previous.key.mode !== key.mode) continue;
       for (const state of carried(previous, event.midi, moment, event.melisma)) {
         next.push({ state, score: layer[at].score + state.cost + place(state) + historyCost(layer[at], state, moment, event.melisma), back: at, trail: nextTrail(layer[at], state, moment, event.melisma) });
       }
@@ -708,12 +852,65 @@ function choose(events: MelodyEvent[], mode: HarmonyMode, variation: number): Ca
     history.push(layer);
   }
   if (!history.length) return 'the melody has no notes';
-  const path: Candidate[] = [];
-  for (let index = history.length - 1, at = 0; index >= 0; index--) {
-    path.unshift(history[index][at].state);
-    at = history[index][at].back;
+  // The best few finished paths, judged again as whole pieces.
+  let best: Candidate[] = [];
+  let bestScore = Infinity;
+  for (let end = 0; end < Math.min(FINISHED, layer.length); end++) {
+    const path: Candidate[] = [];
+    for (let index = history.length - 1, at = end; index >= 0; index--) {
+      path.unshift(history[index][at].state);
+      at = history[index][at].back;
+    }
+    const score = layer[end].score + wholeCost(path, events);
+    if (score < bestScore) {
+      bestScore = score;
+      best = path;
+    }
   }
-  return path;
+  return best;
+}
+
+/** How many finished paths are judged again as whole pieces. */
+const FINISHED = 40;
+
+/**
+ * What only shows in the whole piece: phrases with too few different chords, the same
+ * cadence ending two phrases running, more than one full close before the last phrase,
+ * a bass that keeps returning to its top note, too few or too many inversions.
+ */
+function wholeCost(path: Candidate[], events: MelodyEvent[]): number {
+  let cost = 0;
+  const ends: number[] = [];
+  let changes: string[] = [];
+  path.forEach((state, index) => {
+    const name = `${state.kind.name}${state.inversion}`;
+    if (!index || name !== changes[changes.length - 1]) changes.push(name);
+    if (events[index].cadence || index === path.length - 1) {
+      const kinds = new Set(changes.map(change => change.replace(/\d$/, '')));
+      if (changes.length >= 4 && kinds.size <= 2) cost += 2;
+      else if (changes.length >= 6 && kinds.size === 3) cost += 0.8;
+      ends.push(index);
+      changes = [];
+    }
+  });
+  const closes = (index: number) => {
+    const state = path[index];
+    const before = path.slice(0, index).reverse().find(other => other.kind.name !== state.kind.name);
+    return state.kind.name === 'I' && state.inversion === 0 && !!before?.kind.dominant && before.inversion === 0;
+  };
+  const inner = ends.slice(0, -1);
+  cost += Math.max(0, inner.filter(closes).length - 1) * 1.5;
+  for (let at = 1; at < inner.length; at++) {
+    if (path[inner[at]].kind.name === path[inner[at - 1]].kind.name) cost += 1;
+  }
+  const bass = path.map(state => state.voicing[3]);
+  const top = Math.max(...bass);
+  const peaks = bass.filter((pitch, index) => pitch === top && bass[index - 1] !== top).length;
+  cost += Math.max(0, peaks - 1) * 0.5;
+  const chords = path.filter((state, index) => !index || state.kind !== path[index - 1].kind || state.inversion !== path[index - 1].inversion);
+  const inverted = chords.filter(state => state.inversion > 0).length / Math.max(1, chords.length);
+  cost += Math.max(0, 0.25 - inverted, inverted - 0.4) * 6;
+  return cost;
 }
 
 // ─────────────────────────────────────────────────────────── writing it out
@@ -740,6 +937,7 @@ function joinHeld(notes: Note[]): Note[] {
           ...previous,
           ...joined,
           tie: note.tie || undefined,
+          ...(note.slurStart ? { slurStart: true } : {}),
           ...(note.marks?.includes('fermata') ? { marks: [...new Set([...(previous.marks ?? []), 'fermata' as const])] } : {}),
         };
         if (!out[out.length - 1].tie) delete out[out.length - 1].tie;
@@ -751,20 +949,151 @@ function joinHeld(notes: Note[]): Note[] {
   return out;
 }
 
-function voiceNote(event: MelodyEvent, pitch: Pick<Note, 'noteName' | 'accidental' | 'octave'> | null): Note {
+function voiceNote(event: MelodyEvent, pitch: Pick<Note, 'noteName' | 'accidental' | 'octave'> | null, beats?: number): Note {
   const { note } = event;
+  const length = beats === undefined ? { duration: note.duration, dotted: note.dotted } : writtenAs(beats)!;
   return {
     id: genId(),
     noteName: pitch?.noteName ?? 'B',
     accidental: pitch?.accidental ?? '',
     octave: pitch?.octave ?? 4,
-    duration: note.duration,
-    dotted: note.dotted,
+    duration: length.duration,
+    dotted: length.dotted,
     isRest: !pitch,
     ...(note.triplet ? { triplet: true } : {}),
     ...(event.sung && note.dynamic ? { dynamic: note.dynamic } : {}),
     ...(note.marks?.includes('fermata') ? { marks: ['fermata'] } : {}),
   };
+}
+
+// ─────────────────────────────────────────────────────────── ornaments
+
+/** A lower voice's note split in two: a suspension resolving, a passing note, a passing seventh. */
+interface Ornament {
+  first: number;
+  second: number;
+  /** The first half is tied over from the note before (a suspension). */
+  tieIn: boolean;
+  /** The two halves, in quarter beats. */
+  lengths: [number, number];
+}
+
+/** A note split into two written halves, the second no shorter than an eighth: halves, or 2 + 1 in compound time. */
+function halves(beats: number): [number, number] | null {
+  if (Math.abs(beats - 1.5) < BEAT_EPS) return [1, 0.5];
+  if (Math.abs(beats - 3) < BEAT_EPS) return [2, 1];
+  const half = beats / 2;
+  return half >= 0.5 - BEAT_EPS && writtenAs(half) ? [half, half] : null;
+}
+
+const isPerfect = (interval: number) => interval === 0 || interval === 7;
+
+/**
+ * The ornaments of the ornamented style, as a hymn book might print them: a 4–3 suspension
+ * in the alto or tenor at a cadence (else a passing seventh on its dominant), and passing
+ * notes in the bass, tenor or alto between notes a third apart. Each on the second half of
+ * a note, checked for parallels and crossings, and sparing: at most two in a bar, never on
+ * two notes running. Keyed by event index and voice (0 alto, 1 tenor, 2 bass).
+ */
+function ornaments(events: MelodyEvent[], states: Array<Candidate | null>): Map<string, Ornament> {
+  const out = new Map<string, Ornament>();
+  const used = new Set<number>();
+  const perBar = new Map<number, number>();
+  const pitch = (index: number, voice: number) => states[index]!.voicing[voice];
+  // Plain notes only: sung, followed straight by another sung one, long enough to split.
+  const plain = (index: number) => {
+    const event = events[index];
+    const next = events[index + 1];
+    return event.sung && !event.note.triplet && states[index] && next?.sung && states[index + 1] && halves(noteDurationBeats(event.note));
+  };
+  const free = (index: number) => !used.has(index) && !used.has(index - 1) && !used.has(index + 1) && (perBar.get(events[index].measure) ?? 0) < 2;
+  // The voice at its new note, against every other voice, into the next chord: no parallels, no crossing.
+  const clean = (index: number, voice: number, middle: number) => {
+    const now = [...states[index]!.voicing] as Voicing;
+    now[voice] = middle;
+    if (!(now[0] > now[1] && now[1] > now[2] && now[2] > now[3])) return false;
+    for (let other = 0; other < 4; other++) {
+      if (other === voice) continue;
+      // Measured from the lower voice up.
+      const sign = other < voice ? -1 : 1;
+      const before = mod(sign * (middle - now[other]), 12);
+      const after = mod(sign * (pitch(index + 1, voice) - pitch(index + 1, other)), 12);
+      const moves = pitch(index + 1, other) !== now[other];
+      if (moves && isPerfect(before) && before === after) return false;
+    }
+    return true;
+  };
+  const add = (index: number, voice: number, ornament: Omit<Ornament, 'lengths'>) => {
+    out.set(`${index} ${voice - 1}`, { ...ornament, lengths: halves(noteDurationBeats(events[index].note))! });
+    used.add(index);
+    perBar.set(events[index].measure, (perBar.get(events[index].measure) ?? 0) + 1);
+  };
+
+  // At cadences: the dominant before the tonic (or ending a phrase on it).
+  for (let index = 1; index < events.length; index++) {
+    const state = states[index];
+    if (!state || !plain(index) || !free(index) || !state.kind.dominant || state.kind.name === 'vii' || state.inversion !== 0) continue;
+    const next = states[index + 1]!;
+    const cadential = events[index].cadence || (events[index + 1].cadence && state.kind.resolves?.includes(next.kind.name));
+    if (!cadential) continue;
+    const before = states[index - 1];
+    const tonic = mod(state.key.tonic, 12);
+    let done = false;
+    // 4–3: the voice held the tonic in the chord before, and falls to the leading tone a step below.
+    if (before && events[index - 1].sung) {
+      for (const voice of [1, 2]) {
+        const held = pitch(index - 1, voice);
+        const leading = pitch(index, voice);
+        if (!sameTone(state.tones[voice], state.kind.leading) || mod(held, 12) !== tonic || !(held - leading === 1 || held - leading === 2)) continue;
+        if (state.voicing.some((other, at) => at !== voice && mod(other, 12) === tonic)) continue;
+        if (!clean(index, voice, held)) continue;
+        add(index, voice, { first: held, second: leading, tieIn: true });
+        done = true;
+        break;
+      }
+    }
+    // 8–7: the voice on the root of V passes through the seventh into the third of I.
+    if (!done && state.kind.name === 'V' && next.kind.name === 'I') {
+      for (const voice of [1, 2]) {
+        const root = pitch(index, voice);
+        const seventh = stepBy(root, -1, state.key);
+        if (!sameTone(state.tones[voice], state.kind.tones[0]) || !(root - pitch(index + 1, voice) === 3 || root - pitch(index + 1, voice) === 4)) continue;
+        if (state.voicing.some(other => mod(other, 12) === mod(seventh, 12))) continue;
+        if (!clean(index, voice, seventh)) continue;
+        add(index, voice, { first: root, second: seventh, tieIn: false });
+        break;
+      }
+    }
+  }
+
+  // Passing notes between notes a third apart, on a beat, the bass first.
+  for (let index = 0; index < events.length; index++) {
+    const state = states[index];
+    if (!state || !plain(index) || !free(index) || events[index].level === 'off' || events[index].cadence) continue;
+    for (const voice of [3, 2, 1]) {
+      const from = pitch(index, voice);
+      const to = pitch(index + 1, voice);
+      const below = stepsOf(from, state.key);
+      const above = stepsOf(to, state.key);
+      if (below === null || above === null || Math.abs(above - below) !== 2 || ![3, 4].includes(Math.abs(to - from))) continue;
+      const middle = stepBy(from, Math.sign(above - below), state.key);
+      if (!clean(index, voice, middle)) continue;
+      add(index, voice, { first: from, second: middle, tieIn: false });
+      break;
+    }
+  }
+  return out;
+}
+
+/** The chords in order, a chord held on named once, a move to another key marked with its name ("G: V7"). */
+function chordNames(path: Candidate[], home: Tonality): string[] {
+  const names: string[] = [];
+  path.forEach((candidate, index) => {
+    const moved = !sameKey(index > 0 ? path[index - 1].key : home, candidate.key);
+    const name = `${moved ? `${keyName(candidate.key)}: ` : ''}${chordLabel(candidate.kind, candidate.inversion, candidate.key.mode)}`;
+    if (moved || name !== names[names.length - 1]) names.push(name);
+  });
+  return names;
 }
 
 /** Alto, tenor and bass for the score's soprano (or top part). */
@@ -778,32 +1107,51 @@ export function harmonize(sheet: Sheet, options: HarmonizeOptions = {}): Harmoni
   const chosen = choose(sung, mode, Math.trunc(options.variation ?? 0));
   if (typeof chosen === 'string') return { ok: false, error: `Could not harmonise: ${chosen}` };
 
+  // The chord in force under every melody note.
+  const states: Array<Candidate | null> = [];
+  for (let sungIndex = -1, current: Candidate | null = null, index = 0; index < events.length; index++) {
+    const event = events[index];
+    if (event.rest) current = null;
+    else if (event.sung || event.melisma) current = chosen[++sungIndex];
+    states.push(current);
+  }
+  const ornamented = options.ornamented ? ornaments(events, states) : new Map<string, Ornament>();
+
   const bars = sheet.staves[part.staffIndex].measures.length;
   const notes: Note[][][] = [0, 1, 2].map(() => Array.from({ length: bars }, () => []));
-  let sungIndex = -1;
-  let current: Candidate | null = null;
-  for (const event of events) {
+  events.forEach((event, index) => {
+    const current = states[index];
     if (event.rest) {
-      current = null;
       for (const voice of notes) voice[event.measure].push(voiceNote(event, null));
-      continue;
+      return;
     }
-    const before = current;
-    if (event.sung || event.melisma) current = chosen[++sungIndex];
-    if (!current) continue;
+    if (!current) return;
+    const before = states[index - 1];
     for (let voice = 0; voice < 3; voice++) {
       const bar = notes[voice][event.measure];
       const last = bar[bar.length - 1] ?? notes[voice][event.measure - 1]?.at(-1);
+      const written = (midi: number) => spell(midi, toneIn(current, midi), current.key, event.key);
+      const ornament = ornamented.get(`${index} ${voice}`);
+      if (ornament) {
+        if (ornament.tieIn && last && !last.isRest) last.tie = true;
+        // Slurred in two halves: the dynamic on the first, a fermata on the second.
+        const first: Note = { ...voiceNote(event, written(ornament.first), ornament.lengths[0]), slurStart: true };
+        const second: Note = { ...voiceNote(event, written(ornament.second), ornament.lengths[1]), slurStop: true };
+        delete first.marks;
+        delete second.dynamic;
+        bar.push(first, second);
+        continue;
+      }
       // Held over a tie or a melisma, unless the voice moves with the soprano.
       const held = !event.sung && before?.voicing[voice + 1] === current.voicing[voice + 1];
       if (held && last && !last.isRest) last.tie = true;
-      bar.push(voiceNote(event, spell(current.voicing[voice + 1], current.tones[voice + 1], current.key)));
+      bar.push(voiceNote(event, spell(current.voicing[voice + 1], current.tones[voice + 1], current.key, event.key)));
     }
-  }
+  });
   const [alto, tenor, bass] = notes.map(voice => voice.map(bar => ({ id: genId(), notes: joinHeld(bar) })));
   return {
     ok: true,
-    harmony: { alto, tenor, bass, mode, chords: chosen.map(candidate => chordLabel(candidate.kind, candidate.inversion, mode)).filter((label, index, all) => label !== all[index - 1]) },
+    harmony: { alto, tenor, bass, mode, chords: chordNames(chosen, tonality(sung[0].key, mode)) },
   };
 }
 

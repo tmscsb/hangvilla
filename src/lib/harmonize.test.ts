@@ -189,6 +189,68 @@ describe('harmonise', () => {
   }
 });
 
+describe('richer harmony', () => {
+  const old100 = 'key: 1\ntime: 4/4\nS: G4:h G4:q F#4:q | E4:q D4:q G4:q A4:q | B4:h B4:q B4:q | B4:q A4:q G4:q C5:q | B4:h A4:h | G4:w\n';
+
+  test('a sharpened fifth in the melody is harmonised by the dominant of vi, its G# written out', () => {
+    const sheet = fromText('key: 0\ntime: 4/4\nS: C5:q B4:q A4:q G#4:q | A4:h E4:h | F4:q D4:q B3:q D4:q | C4:w\n');
+    const result = harmonize(sheet);
+    if (!result.ok) throw new Error(result.error);
+    // Either borrowed (V/vi) or a short move to A minor ("a: …").
+    expect(result.harmony.chords.some(chord => /^V.*\/vi$/.test(chord) || chord.startsWith('a: '))).toBe(true);
+    expect(result.harmony.chords[0]).toBe('I');
+    expect(result.harmony.chords.at(-1)).toBe('I');
+  });
+
+  test('a minor tune may end on the major tonic (a Tierce de Picardy), its third raised', () => {
+    const sheet = fromText('key: -1\ntime: 3/4\nS: D4:q F4:q A4:q | G4:q F4:e E4:e D4:q | C#4:q E4:q A4:q | A4:h. | Bb4:q A4:q G4:q | F4:q E4:q D4:q | E4:q C#4:q E4:q | D4:h.\n');
+    const result = harmonize(sheet, { mode: 'minor' });
+    if (!result.ok) throw new Error(result.error);
+    const finals = [result.harmony.alto, result.harmony.tenor, result.harmony.bass].map(voice => voice.at(-1)!.notes.at(-1)!);
+    if (result.harmony.chords.at(-1) === 'I') expect(finals.some(note => note.noteName === 'F' && note.accidental === '#')).toBe(true);
+    else expect(result.harmony.chords.at(-1)).toBe('i');
+  });
+
+  test('ornamented: passing notes and a 4–3 suspension at the cadence, slurred, every bar adding up', () => {
+    const sheet = fromText(old100);
+    const result = harmonize(sheet, { ornamented: true });
+    if (!result.ok) throw new Error(result.error);
+    const { alto, tenor, bass } = result.harmony;
+    for (const voice of [alto, tenor, bass]) {
+      expect(voice.map(beats)).toEqual(sheet.staves[0].measures.map(beats));
+      const sung = voice.flatMap(measure => measure.notes);
+      expect(sung.filter(note => note.slurStart).length).toBe(sung.filter(note => note.slurStop).length);
+    }
+    const all = [alto, tenor, bass].flatMap(voice => voice.flatMap(measure => measure.notes));
+    expect(all.filter(note => note.slurStop).length).toBeGreaterThanOrEqual(3);
+    // The cadence (bar 5, B4 then A4 over the dominant): an inner voice holds G over the bar's middle and falls to F#.
+    const cadence = [alto, tenor].map(voice => voice[4].notes.map(note => `${note.noteName}${note.accidental}:${lengthOf(note)}`).join(' '));
+    expect(cadence).toContain('G:2. F:4');
+  });
+
+  test('ornamented, the real songs still have no parallel fifths or octaves and no crossed voices', () => {
+    for (const [name, sheet] of songs) {
+      const melody = sopranoOnly(sheet);
+      const result = harmonize(melody, { ornamented: true });
+      if (!result.ok) throw new Error(result.error);
+      const parts = [melody.staves[0].measures, result.harmony.alto, result.harmony.tenor, result.harmony.bass];
+      for (const voice of parts.slice(1)) expect(voice.map(beats)).toEqual(melody.staves[0].measures.map(beats));
+      const chords = verticals(melody, parts);
+      for (const [s, a, t, b] of chords) expect({ name, ordered: s >= a && a >= t && t > b }).toEqual({ name, ordered: true });
+      for (let index = 1; index < chords.length; index++) {
+        for (let upper = 0; upper < 4; upper++) {
+          for (let lower = upper + 1; lower < 4; lower++) {
+            const before = (chords[index - 1][upper] - chords[index - 1][lower]) % 12;
+            const after = (chords[index][upper] - chords[index][lower]) % 12;
+            const moved = chords[index][upper] !== chords[index - 1][upper] && chords[index][lower] !== chords[index - 1][lower];
+            expect({ name, index, parallel: moved && (before === 0 || before === 7) && after === before }).toEqual({ name, index, parallel: false });
+          }
+        }
+      }
+    }
+  });
+});
+
 describe('into the score', () => {
   test('a soprano alone gets alto, tenor and bass staves under it, in order', async () => {
     const { withLowerParts } = await import('./harmonize');

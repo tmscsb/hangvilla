@@ -25,6 +25,8 @@
   let way = $state<Way>('rules');
   let mode = $state<HarmonyMode | null>(null);
   let variation = $state(0);
+  /** Plain hymn-book parts, or with suspensions and passing notes. */
+  let ornamented = $state(false);
   let chords = $state<string[]>([]);
   let style = $state<HarmonyStyle>('hymn');
   let answer = $state('');
@@ -66,7 +68,7 @@
 
   function write(next: number): void {
     error = null;
-    const result = harmonize(app.currentSheet, { mode: chosenMode, variation: next });
+    const result = harmonize(app.currentSheet, { mode: chosenMode, variation: next, ornamented });
     if (!result.ok) {
       error = result.error;
       return;
@@ -185,6 +187,13 @@
                     {label}{guessed === value ? ' (guessed)' : ''}
                   </button>
                 {/each}
+              </div>
+            </div>
+            <div class="harm-field">
+              <span>Style</span>
+              <div class="harm-choice small" role="group" aria-label="Plain or ornamented">
+                <button class={{ on: !ornamented }} aria-pressed={!ornamented} onclick={() => { ornamented = false; }}>Plain</button>
+                <button class={{ on: ornamented }} aria-pressed={ornamented} onclick={() => { ornamented = true; }}>With passing notes and suspensions</button>
               </div>
             </div>
             <div class="harm-actions">

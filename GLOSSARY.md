@@ -90,7 +90,8 @@ written as printed, the key signature applies. See docs/reading-a-page.md.
 **Harmonise** (`harmonize.ts`, `harmonize-ai.ts`): writing alto, tenor and bass under the
 soprano. Two ways: by the rules of four-part writing, on the device (hymn-book style: every
 voice sings every syllable; under each one a chord of its own or the chord before carried on,
-the cheapest path through them; *another version* is a seeded variation), or by an AI
+the cheapest path through them, phrases free to move to a neighbouring key; *another version*
+is a seeded variation; *ornamented* adds suspensions and passing notes), or by an AI
 assistant: the request carries the soprano as page text, the pasted answer's A, T and B lines
 are checked bar by bar and go in. They go into the score (one undo step, replacing any lower
 parts) or, to compare, on a copy, "<title> (harmonised)", which the dialog switches to and from.
