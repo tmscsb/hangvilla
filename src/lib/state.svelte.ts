@@ -87,8 +87,8 @@ export const SCORE_ZOOM_MIN = 0.5;
 export const SCORE_ZOOM_MAX: Record<ScoreViewStyle, number> = { page: 4, flow: 2 };
 
 /** Practice speed, relative to the score's tempo. */
-export const PRACTICE_SPEED_MIN = 0.4;
-export const PRACTICE_SPEED_MAX = 1.5;
+export const PRACTICE_SPEED_MIN = 0.5;
+export const PRACTICE_SPEED_MAX = 2;
 
 export class AppState {
   sheets = $state.raw<Sheet[]>([]);

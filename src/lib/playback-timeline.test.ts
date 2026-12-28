@@ -67,6 +67,19 @@ describe('round scheduler', () => {
     expect(rounds.finished(100)).toBe(false);
   });
 
+  test('Loop switched on or off while playing is heard from the end of the round', () => {
+    let loop = false;
+    const rounds = createRoundScheduler(timeline(), 1, 0, () => loop); // a round is 1 s
+    expect(rounds.book(0.6).sounds.map(sound => sound.at)).toEqual([0, 0.5]);
+    loop = true; // switched on in round 1: round 2 follows
+    expect(rounds.book(1.6).sounds.map(sound => sound.at)).toEqual([1, 1.5]);
+    expect(rounds.finished(1.9)).toBe(false);
+    loop = false; // switched off in round 2: it ends there
+    expect(rounds.book(5).sounds).toEqual([]);
+    expect(rounds.finished(1.9)).toBe(false);
+    expect(rounds.finished(2)).toBe(true);
+  });
+
   test('without repeat it books one round and then finishes', () => {
     const rounds = createRoundScheduler(timeline(), 1, 0, false);
     expect(rounds.book(5)).toEqual({

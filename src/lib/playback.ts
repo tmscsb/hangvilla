@@ -27,7 +27,8 @@ interface PlayTarget {
   /** Read on every tick, like the metronome, so both can be changed while playing. */
   gain: (staffId: string, voice: 1 | 2) => number;
   metronome: () => boolean;
-  loop: boolean;
+  /** Read whenever a round ends, so Loop can be switched while playing. */
+  loop: () => boolean;
   /** Speed relative to the score's tempo. */
   tempoFactor: number;
   onError: (message: string) => void;
@@ -55,7 +56,7 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
   }
   await run(timeline, {
     gain: (staffId, voice) => partGain(sheet, app.playbackFocus, app.othersLevel, staffId, voice),
-    loop: app.loopPlayback,
+    loop: () => app.loopPlayback,
     tempoFactor: app.tempoFactor,
     metronome: () => app.metronome,
     onError: message => app.notify(message, 'warn'),
@@ -78,7 +79,7 @@ export async function playPreview(
   if (!timeline.notes.length) return;
   await run(timeline, {
     gain: () => 1,
-    loop: false,
+    loop: () => false,
     tempoFactor: app.tempoFactor, // the practice speed slows the preview too
     metronome: () => false,
     onError: () => {},

@@ -27,7 +27,7 @@
     { value: 'full', label: 'Full' },
   ];
 
-  const SPEEDS = [0.5, 0.6, 0.75, 0.9, 1, 1.1];
+  const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
   const STEP = 0.05;
 
   /** One sheet open above the controls at a time. */

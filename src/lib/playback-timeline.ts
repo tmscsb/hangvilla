@@ -288,8 +288,10 @@ export type TimedSound = ReturnType<typeof timelineSounds>[number];
  * Books a timeline's sounds on the audio clock, round after round when looping. Each
  * round starts exactly where the last one ends: the next round is booked as soon as its
  * start comes within the look-ahead, not after the previous one has finished.
+ * `loop` may be a function, read whenever a round ends: Loop can be switched while playing.
  */
-export function createRoundScheduler(timeline: PlaybackTimeline, tempoFactor: number, start: number, loop: boolean) {
+export function createRoundScheduler(timeline: PlaybackTimeline, tempoFactor: number, start: number, loop: boolean | (() => boolean)) {
+  const looping = typeof loop === 'function' ? loop : () => loop;
   const clock = timelineClock(timeline, tempoFactor);
   const sounds = timelineSounds(timeline, tempoFactor);
   const clicks = timeline.beats.map(beat => ({ time: clock.secondOf(beat.beat), accent: beat.accent }));
@@ -313,7 +315,7 @@ export function createRoundScheduler(timeline: PlaybackTimeline, tempoFactor: nu
           nextClick += 1;
         }
         const roundEnd = roundStart + roundSec;
-        if (!loop || nextSound < sounds.length || nextClick < clicks.length || roundEnd > horizon || roundSec <= 0) return out;
+        if (nextSound < sounds.length || nextClick < clicks.length || roundEnd > horizon || roundSec <= 0 || !looping()) return out;
         roundStarts.push(roundEnd);
         nextSound = 0;
         nextClick = 0;
@@ -325,9 +327,9 @@ export function createRoundScheduler(timeline: PlaybackTimeline, tempoFactor: nu
       while (round + 1 < roundStarts.length && roundStarts[round + 1] <= now) round += 1;
       return { round, beat: clock.beatOf(now - roundStarts[round]) };
     },
-    /** Whether a playback without repeat has played everything by `now`. */
+    /** Whether the playback has played its last round by `now` (Loop off, or switched off). */
     finished(now: number): boolean {
-      return !loop && nextSound >= sounds.length && now >= roundStarts[0] + roundSec;
+      return !looping() && nextSound >= sounds.length && now >= roundStarts[roundStarts.length - 1] + roundSec;
     },
   };
 }
