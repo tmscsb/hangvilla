@@ -14,8 +14,7 @@
   import NoteIcon from '$lib/components/NoteIcon.svelte';
   import EntryPanel from '$lib/components/EntryPanel.svelte';
   import PlaybackBar from '$lib/components/PlaybackBar.svelte';
-  import PracticeDock from '$lib/components/PracticeDock.svelte';
-  import LyricsBar from '$lib/components/LyricsBar.svelte';
+    import LyricsBar from '$lib/components/LyricsBar.svelte';
   import ScoreSettings from '$lib/components/ScoreSettings.svelte';
   import HarmonizeModal from '$lib/components/HarmonizeModal.svelte';
   import WandSparkles from '@lucide/svelte/icons/wand-sparkles';
@@ -69,8 +68,11 @@
   const low = $derived(viewportH < 500);
   const phone = $derived(viewportW < 700 || low);
   const editing = $derived(app.mode === 'edit');
-  /** Reading on a phone held upright: the practice controls sit at the bottom, under the thumb. */
-  const practiceDock = $derived(phone && !low && !editing);
+  /**
+   * A phone held upright: the play bar sits at the bottom, under the thumb, in Read and Edit alike,
+   * so it never moves when the mode changes; Edit puts its note tools above it.
+   */
+  const bottomBar = $derived(phone && !low);
 
   let exportOpen = $state(false);
   let helpOpen = $state(false);
@@ -310,8 +312,8 @@
     {/if}
   </header>
 
-  <div class={['practice', { empty: practiceDock }]}>
-    {#if !practiceDock}
+  <div class={['practice', { empty: bottomBar && !(editing && readingCheck.current && readingCheck.open) }]}>
+    {#if !bottomBar}
       <div class={{ tucked: low && editing && (app.marksOpen || keysShown || app.lyricEditing) }}><PlaybackBar compact={phone} /></div>
     {/if}
     {#if editing && readingCheck.current && readingCheck.open}
@@ -343,12 +345,8 @@
     </div>
   </main>
 
-  {#if practiceDock}
-    <PracticeDock />
-  {/if}
-
   {#if editing}
-  <footer class="editor-dock">
+  <footer class={['editor-dock', { 'over-bar': bottomBar }]}>
     {#if !app.lyricEditing}
       <div class="dock-tabs">
         {#if phone}
@@ -373,6 +371,10 @@
     {/if}
   </footer>
   {/if}
+
+  {#if bottomBar}
+    <div class="practice-bottom"><PlaybackBar compact bottom /></div>
+  {/if}
 </div>
 
 {#if app.sidebarOpen}
@@ -384,7 +386,7 @@
 
 {#if app.notice}
   {#key app.notice.id}
-    <div class={['notice', { warn: app.notice.tone === 'warn', low: !editing }]} role="status">{app.notice.text}</div>
+    <div class={['notice', { warn: app.notice.tone === 'warn', low: !editing, lifted: bottomBar }]} role="status">{app.notice.text}</div>
   {/key}
 {/if}
 
@@ -435,7 +437,7 @@
 <style>
   .app {
     display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
     grid-template-columns: minmax(0, 1fr);
     height: 100dvh;
     overflow: hidden;
@@ -817,6 +819,16 @@
     box-shadow: 0 -6px 18px rgb(0 0 0 / 0.04);
   }
 
+  .editor-dock.over-bar {
+    padding-bottom: 0;
+  }
+
+  .practice-bottom {
+    padding-bottom: env(safe-area-inset-bottom);
+    border-top: 1px solid var(--line);
+    background: color-mix(in oklch, var(--surface) 70%, var(--bg));
+  }
+
   .phone .score-scroll {
     padding: 8px 4px 48px; /* the last line clears the tabs of the dock */
   }
@@ -877,6 +889,15 @@
 
   .notice.low {
     bottom: calc(env(safe-area-inset-bottom) + 24px);
+  }
+
+  /* Clear of the play bar at the bottom of a phone (and of the note tools above it). */
+  .notice.lifted {
+    bottom: calc(env(safe-area-inset-bottom) + 245px);
+  }
+
+  .notice.low.lifted {
+    bottom: calc(env(safe-area-inset-bottom) + 72px);
   }
 
   .notice.warn {
