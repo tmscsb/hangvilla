@@ -34,6 +34,9 @@
  * a phrase moving to a neighbouring key (the dominant, subdominant or relative key) where
  * the melody sings that key's notes, through a chord both keys share, ending at home.
  *
+ * The costs are part set by hand, part measured: which chord real chorale settings put under
+ * each note of the scale, and which follows which (`harmonize-habits.ts`).
+ *
  * `ornamented` adds what a hymn book prints for the choir to enjoy: a 4–3 suspension (or
  * a passing seventh) at cadences, and passing notes between notes a third apart.
  *
@@ -46,6 +49,7 @@ import {
   timeAt,
   type Accidental, type Duration, type Measure, type Note, type NoteName, type Sheet,
 } from './music';
+import { HABITS } from './harmonize-habits';
 import { partForRole, scoreParts, type Part } from './parts';
 
 export type HarmonyMode = 'major' | 'minor';
@@ -188,8 +192,15 @@ const PROGRESSION: Record<string, Record<string, number>> = {
   'V/ii': { ii: 0, V: 3 },
 };
 
-function progressionCost(from: string, to: string): number {
-  if (to === 'I+') return progressionCost(from, 'I');
+function progressionCost(from: string, to: string, mode: HarmonyMode = 'major'): number {
+  if (to === 'I+') return progressionCost(from, 'I', mode);
+  const known = HABITS[mode].next[from];
+  if (!known || from === to) return handCost(from, to);
+  return (1 - HABIT_NEXT) * handCost(from, to) + HABIT_NEXT * (known[to] ?? UNHEARD);
+}
+
+/** The progression table's cost, set by hand. */
+function handCost(from: string, to: string): number {
   const row = PROGRESSION[from];
   if (!row) return 3;
   // A borrowed dominant or a six-four that goes anywhere but where it leads sounds wrong.
@@ -197,6 +208,12 @@ function progressionCost(from: string, to: string): number {
 }
 
 // ─────────────────────────────────────────────────────────── key
+
+/** How far the measured habits (harmonize-habits.ts) count beside the costs set by hand, 0 to 1. */
+const HABIT_UNDER = 0.7;
+const HABIT_NEXT = 0.5;
+/** What a chord or a move the habits do not know costs. */
+const UNHEARD = 5;
 
 const LETTERS: NoteName[] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
 const NATURAL: Record<NoteName, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
@@ -309,6 +326,8 @@ interface MelodyEvent {
   cadence: boolean;
   /** The phrase ends a sentence of the words (a full stop, "!" or "?"): it wants a full close. */
   stop?: boolean;
+  /** Where in its bar the note ends, in quarters. */
+  end: number;
   /** On the downbeat, or the middle of a bar of four beats (the third beat of 4/4): where a six-four may stand. */
   strong: boolean;
 }
@@ -344,19 +363,24 @@ function melodyEvents(sheet: Sheet, part: Part): MelodyEvent[] {
       const level: Level = !onBeat && beats < beat - BEAT_EPS && !afterRest ? 'off' : Math.abs(at) < BEAT_EPS ? 'down' : 'beat';
       const bar = fullBar(sheet, index);
       const strong = level === 'down' || (level === 'beat' && Math.round(bar / beat) === 4 && Math.abs(at - bar / 2) < BEAT_EPS);
-      events.push({ measure: index, note, rest, midi, key, tiedOver, sung: !rest && !tiedOver && (syllable || afterRest), melisma: !rest && !tiedOver && !syllable && !afterRest, level, beat, cadence: false, strong });
+      events.push({ measure: index, note, rest, midi, key, tiedOver, sung: !rest && !tiedOver && (syllable || afterRest), melisma: !rest && !tiedOver && !syllable && !afterRest, level, beat, cadence: false, strong, end: at + beats });
       at += beats;
     }
   });
   // Where phrases end: a fermata, a rest or a double bar after, the end of the piece; else a
   // line of the words ending (a comma, a full stop) on a note of a beat or more and longer than
-  // the usual ones, or a note twice the usual length ending its bar; a phrase two bars or more.
+  // the usual ones, or a note twice the usual length ending its bar (or followed by the
+  // next line's upbeat, or, without words, four bars into its line); a phrase two bars or more.
   const bars = staff.measures;
   const lengths = events.filter(event => event.sung).map(event => noteDurationBeats(event.note)).sort((a, b) => a - b);
   const usual = lengths[Math.floor(lengths.length / 2)] ?? 1;
+  // A tune that starts with an upbeat starts its other lines with one: a line may end that much before the bar line.
+  const upbeat = pickupBeats(sheet);
   let phraseFrom = 0;
+  let beatsIn = 0; // quarters since the line began
   for (let index = 0; index < events.length; index++) {
     const event = events[index];
+    beatsIn += noteDurationBeats(event.note);
     if (event.rest) continue;
     const next = events[index + 1];
     const lastInBar = !next || next.measure !== event.measure;
@@ -368,10 +392,13 @@ function melodyEvents(sheet: Sheet, part: Part): MelodyEvent[] {
     const tiesOn = !!event.note.tie && next && !next.rest;
     const words = noteLyrics(events[start].note)[0] ?? '';
     const line = !tiesOn && held >= event.beat - BEAT_EPS && held >= 1.5 * usual - BEAT_EPS && /[.,;:!?…]["”»’)]*$/.test(words.trim());
-    const long = !tiesOn && lastInBar && held >= 2 * usual - BEAT_EPS && held >= 2 * event.beat - BEAT_EPS;
+    const beforeUpbeat = upbeat > 0 && Math.abs(event.end - (fullBar(sheet, event.measure) - upbeat)) < BEAT_EPS;
+    const fourBars = beatsIn >= 4 * fullBar(sheet, event.measure) - BEAT_EPS && fullBar(sheet, event.measure) > 0;
+    const long = !tiesOn && (lastInBar || beforeUpbeat || (!hasWords && fourBars)) && held >= 2 * usual - BEAT_EPS && held >= 2 * event.beat - BEAT_EPS;
     const room = event.measure - phraseFrom >= 1;
     if (!next || next.rest || event.note.marks?.includes('fermata') || barEnds || (room && (line || long))) {
       phraseFrom = event.measure + 1;
+      beatsIn = 0;
       // The chord of a held note's phrase end is the one it was sung on.
       let sung = index;
       while (sung > 0 && !events[sung].sung) sung--;
@@ -527,10 +554,10 @@ function rhythmCost(from: Candidate, to: Candidate, { level, beat, intoPhrase = 
   if (!sameKey(from.key, to.key)) {
     // Into another key through a chord both keys share; without one, only where a phrase starts.
     const pivot = pivotName(from, to.key);
-    return (pivot ? progressionCost(pivot, to.kind.name) + 2.5 : phraseStart ? 1.5 : 5) + (level === 'off' ? 2.5 : 0);
+    return (pivot ? progressionCost(pivot, to.kind.name, to.key.mode) + (from.key.key === to.key.key ? 1 : 2.5) : phraseStart ? 1.5 : 5) + (level === 'off' ? 2.5 : 0);
   }
   // Off the beat a new chord is a stumble, but for the dominant arriving just before a phrase ends.
-  return progressionCost(from.kind.name, to.kind.name) + (level === 'off' ? (to.kind.dominant && toCadence === 1 ? 1 : 2.5) : 0);
+  return progressionCost(from.kind.name, to.kind.name, to.key.mode) + (level === 'off' ? (to.kind.dominant && toCadence === 1 ? 1 : 2.5) : 0);
 }
 
 /** Where the new chord falls, and whether a phrase has just ended (a new one starts freely). */
@@ -574,7 +601,7 @@ function transitionCost(from: Candidate, to: Candidate, at: Moment): number {
   const outer = mod(b[0] - b[3], 12);
   const sopranoMove = b[0] - a[0];
   const bassMove = b[3] - a[3];
-  if ((outer === 0 || outer === 7) && Math.sign(sopranoMove) === Math.sign(bassMove) && sopranoMove && Math.abs(sopranoMove) > 2 && !at.phraseStart) cost += 0.8;
+  if ((outer === 0 || outer === 7) && Math.sign(sopranoMove) === Math.sign(bassMove) && sopranoMove && Math.abs(sopranoMove) > 2 && !at.phraseStart) cost += 1.6;
 
   // A cross relation: a note raised in one voice, its natural in another, one after the other.
   for (let voice = 0; voice < 4; voice++) {
@@ -659,7 +686,7 @@ function placeCost(candidate: Candidate, level: Level, strong: boolean, toCadenc
   const tonicInBass = (name === 'I' || name === 'I+') && candidate.inversion === 0;
   let cost = 0;
   if (isPassingSixFour(candidate) && level === 'down') cost += 6;
-  if (candidate.kind.final) cost += last && candidate.inversion === 0 ? -0.3 : 20;
+  if (candidate.kind.final) cost += last && candidate.inversion === 0 ? 1.5 : 20;
   // The six-four is a strong-beat chord, on its way to the dominant of a cadence (a note or two before it).
   if (name === 'I64') cost += (level === 'off' ? 6 : strong ? 0 : 2) + (toCadence >= 1 && toCadence <= 2 ? 0 : 5);
   // The final cadence is a perfect one: the dominant in root position, then the tonic.
@@ -838,8 +865,26 @@ interface Search {
   phraseBars: number[];
   /** The keys each note may be harmonised in: home, and a neighbouring key whose notes its phrase sings. */
   keysFor: Tonality[][];
+  /** What the relative key costs for each note, by how well its line fits that key. */
+  awayFor: number[];
   /** The chords under a melody note in a key (worked out once). */
   chordsFor: (midi: number, key: Tonality) => Candidate[];
+}
+
+/**
+ * What each note of a line costs in the relative major of a minor home: less, the better the
+ * line's notes, and the one it rests on, fit that key. (About one line in three of a minor
+ * chorale is harmonised there.)
+ */
+function relativeCost(line: MelodyEvent[], home: Tonality): number {
+  const sung = line.filter(event => !event.rest);
+  if (home.mode !== 'minor' || !sung.length) return 0.6;
+  const strange = (key: Tonality) => {
+    const { note, end } = HABITS[key.mode];
+    const degree = (event: MelodyEvent) => mod(event.midi - key.tonic, 12);
+    return sung.reduce((sum, event) => sum + note[degree(event)], 0) + end[degree(sung[sung.length - 1])];
+  };
+  return Math.max(0, 0.4 + (3 * (strange(tonality(home.key, 'major')) - strange(home))) / sung.length);
 }
 
 function prepare(events: MelodyEvent[], mode: HarmonyMode, variation: number): Search {
@@ -861,19 +906,23 @@ function prepare(events: MelodyEvent[], mode: HarmonyMode, variation: number): S
   });
   const phraseBars: number[] = [];
   const keysFor: Tonality[][] = [];
+  const awayFor: number[] = [];
   for (let start = 0, index = 0; index < events.length; index++) {
     if (!events[index].cadence && index !== last) continue;
     const phrase = events.slice(start, index + 1);
     const home = tonality(phrase[0].key, mode);
     const outside = [...new Set(phrase.map(event => mod(event.midi, 12)))].filter(pc => !keyPitchClasses(home).includes(pc));
-    const away = neighbourKeys(home).filter(key => outside.some(pc => keyPitchClasses(key).includes(pc)));
+    // The relative major shares all of a minor tune's notes, so no strange note announces it: it is always open.
+    const away = neighbourKeys(home).filter(key => (home.mode === 'minor' && key.key === home.key) || outside.some(pc => keyPitchClasses(key).includes(pc)));
+    const awayCost = relativeCost(phrase, home);
     for (const event of phrase) {
+      awayFor.push(awayCost);
       keysFor.push([tonality(event.key, mode), ...(sameKey(home, tonality(event.key, mode)) ? away : [])]);
       phraseBars.push(phrase[0].measure);
     }
     start = index + 1;
   }
-  return { events, mode, variation, last, toCadence, phraseBars, keysFor, chordsFor };
+  return { events, mode, variation, last, toCadence, phraseBars, keysFor, awayFor, chordsFor };
 }
 
 function momentAt(search: Search, index: number): Moment {
@@ -893,20 +942,21 @@ function placeAt(search: Search, index: number, candidate: Candidate): number {
   const { events, last, toCadence } = search;
   const event = events[index];
   return placeCost(candidate, event.level, event.strong, toCadence[index], index === 0, event.cadence, index === last, index === last - 1 && events.length > 2, event.stop)
-    + (sameKey(candidate.key, tonality(event.key, search.mode)) ? 0 : index === last || index === 0 ? 20 : 0.6)
+    + (sameKey(candidate.key, tonality(event.key, search.mode)) ? 0 : index === last || index === 0 ? 20 : candidate.key.key === event.key ? search.awayFor[index] : 0.6)
     + againstTheTune(search, index, candidate);
 }
 
 /**
  * The tune's own sixth and seventh, raised or not: in minor (and wherever a chord raises a note),
- * a lower voice singing the other form of a note the melody sings a note or two away sounds out
- * of key: D sharp under a tune that comes down through D natural, as in a modal carol.
+ * a lower voice singing the other form of a note the melody has just sung, or is coming to within two
+ * notes, sounds out of key: D sharp under a tune coming down to D natural, as in a modal carol.
+ * Rising away from D natural to a cadence, D sharp is right again.
  */
 function againstTheTune(search: Search, index: number, candidate: Candidate): number {
   const { events } = search;
   const key = candidate.key;
   const near = new Set<number>();
-  for (let at = Math.max(0, index - 2); at <= Math.min(events.length - 1, index + 2); at++) {
+  for (let at = Math.max(0, index - 1); at <= Math.min(events.length - 1, index + 2); at++) {
     if (at !== index && !events[at].rest && events[at].key === events[index].key) near.add(mod(events[at].midi, 12));
   }
   // The minor dominant belongs where the tune itself sings the plain seventh, here or a note or two away.
@@ -924,11 +974,21 @@ function againstTheTune(search: Search, index: number, candidate: Candidate): nu
   return cost;
 }
 
+/** How usual the chord, in its inversion, is under this note of the scale. */
+function habitCost(candidate: Candidate): number {
+  if (candidate.kind.final) return 0;
+  const row = HABITS[candidate.key.mode].under[mod(candidate.voicing[0] - candidate.key.tonic, 12)];
+  return row ? HABIT_UNDER * (row[candidate.kind.name + candidate.inversion] ?? UNHEARD) : 0;
+}
+
+/** Below this (F2) a choir's bass is weak: sparingly. */
+const LOW_BASS = 41;
+
 /** What a chord of its own costs under a note, before what leads into it. */
 function ownAt(search: Search, index: number, candidate: Candidate): number {
   const { variation } = search;
   const wobbled = variation ? wobble(variation, index, `${candidate.kind.name}${candidate.inversion}${candidate.key.key}${candidate.key.mode}`) * 2.5 : 0;
-  return candidate.cost + placeAt(search, index, candidate) + wobbled;
+  return candidate.cost * (1 - HABIT_UNDER) + habitCost(candidate) + (candidate.voicing[3] < LOW_BASS ? 0.8 : 0) + placeAt(search, index, candidate) + wobbled;
 }
 
 /** One note of the search: every path so far, extended by a chord of its own or by carrying its chord on. */

@@ -269,6 +269,30 @@ describe('phrases from the words', () => {
   });
 });
 
+// God rest you merry, gentlemen, without words: lines end before an upbeat, some in the middle of a bar.
+const CAROL = 'S: E4:q | E4:q B4:q B4:q A4:q | G4:q F#4:q E4:q D4:q | E4:q F#4:q G4:q A4:q | B4:h. E4:q | E4:q B4:q B4:q A4:q | G4:q F#4:q E4:q D4:q | E4:q F#4:q G4:q A4:q | B4:h r:q B4:q | C5:q A4:q B4:q C5:q | D5:q E5:q B4:q A4:q | G4:q E4:q F#4:q G4:q | A4:h G4:q A4:q | B4:h C5:q B4:q | B4:q A4:q G4:q F#4:q | E4:h G4:e F#4:e E4:q | A4:h G4:q A4:q | B4:q C5:q D5:q E5:q | B4:q A4:q G4:q F#4:q | E4:h.';
+
+describe('a minor tune visits its relative major', () => {
+  const sheet = fromText(['key: 1', 'time: 4/4', 'pickup: 1', CAROL, ''].join('\n'));
+  const result = harmonize(sheet);
+  if (!result.ok) throw new Error(result.error);
+  const { alto, tenor, bass, chords } = result.harmony;
+  const under = (bar: number, at: number) => [alto, tenor, bass].map(part => part[bar].notes[at]).map(note => `${note.noteName}${note.accidental}`);
+
+  test('though its line sings no note strange to the home key', () => {
+    expect(chords.some(chord => chord.startsWith('G:'))).toBe(true);
+    expect(chords.at(-1)).toBe('i');
+  });
+
+  test('a line ending before the next upbeat rests on a plain chord, without a seventh', () => {
+    expect(new Set(under(4, 0))).toEqual(new Set(['B', 'D#', 'F']));
+  });
+
+  test('rising to the cadence, the dominant is major', () => {
+    expect(under(3, 1)).toContain('D#');
+  });
+});
+
 describe('a modal tune', () => {
   test('where the tune comes down through the plain seventh, the lower voices sing no raised one near it', () => {
     // God rest you merry, gentlemen: E minor, the tune singing D natural.
@@ -276,7 +300,7 @@ describe('a modal tune', () => {
       'key: 1',
       'time: 4/4',
       'pickup: 1',
-      'S: E4:q | E4:q B4:q B4:q A4:q | G4:q F#4:q E4:q D4:q | E4:q F#4:q G4:q A4:q | B4:h. E4:q | E4:q B4:q B4:q A4:q | G4:q F#4:q E4:q D4:q | E4:q F#4:q G4:q A4:q | B4:h r:q B4:q | C5:q A4:q B4:q C5:q | D5:q E5:q B4:q A4:q | G4:q E4:q F#4:q G4:q | A4:h G4:q A4:q | B4:h C5:q B4:q | B4:q A4:q G4:q F#4:q | E4:h G4:e F#4:e E4:q | A4:h G4:q A4:q | B4:q C5:q D5:q E5:q | B4:q A4:q G4:q F#4:q | E4:h.',
+      CAROL,
       '',
     ].join('\n'));
     const result = harmonize(sheet);
