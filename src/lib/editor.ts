@@ -876,6 +876,14 @@ export function choirOnTwoStaves(sheet: Sheet): Sheet | null {
   };
 }
 
+/** The voices that share a staff on the page (`staffs`: the voices on each staff) put on one staff here too. */
+export function voicesOnSharedStaves(sheet: Sheet, staffs: ReadonlyArray<readonly ChoirVoice[]>): Sheet {
+  return staffs.reduce((merged, [upper, lower]) => {
+    const [above, below] = [upper, lower].map(voice => merged.staves.find(staff => voice && staff.choirVoice === voice));
+    return above && below ? mergeStavesAsVoices(merged, above.id, below.id) : merged;
+  }, sheet);
+}
+
 /** A merged staff drawn in `clef`, remembering the upper part's own clef when it differs. */
 function drawnIn(staff: Staff, clef: Clef): Staff {
   if (staff.clef === clef) return staff;

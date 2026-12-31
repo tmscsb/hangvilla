@@ -2,7 +2,7 @@
 /**
  * Read a photographed or scanned page of a choir score into Hangvilla, cheaply.
  *
- *   bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|one-per-staff|melody] [--title "…"] [--out DIR] [--no-reader]
+ *   bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|sa-t-b|s-a-tb|s-a-b|one-per-staff|melody] [--title "…"] [--out DIR] [--no-reader]
  *     Reads the page with the app's note reader (src/lib/omr: homr's model, see
  *     omr-models/README.md), cross-checked by Hangvilla's own Auto-detect, and writes to DIR:
  *       page.txt     every voice as short note text, bar by bar, plus the bars to check
@@ -21,7 +21,7 @@
  */
 import { mkdirSync, existsSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { detectPage } from '../src/lib/page-detect';
+import { DETECT_LAYOUTS, detectPage } from '../src/lib/page-detect';
 import { compareReadings, readDetection, type BarBox } from '../src/lib/page-read';
 import { buildPageReading, readPageSymbols, type PageSymbols } from '../src/lib/omr/reader';
 import type { StaffReader } from '../src/lib/omr/tromr';
@@ -63,11 +63,11 @@ async function writeOutputs(dir: string, text: string): Promise<{ problems: BarP
 
 async function read(args: string[]): Promise<void> {
   const photo = args.find(value => !value.startsWith('--') && !args[args.indexOf(value) - 1]?.startsWith('--'));
-  if (!photo) fail('Usage: bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|one-per-staff|melody] [--title "…"] [--out DIR]');
+  if (!photo) fail(`Usage: bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout ${DETECT_LAYOUTS.join('|')}] [--title "…"] [--out DIR]`);
   const key = Number(arg(args, 'key') ?? 0);
   const [beats, unit] = (arg(args, 'time') ?? '4/4').split('/').map(Number);
   const time: [number, number] = [beats || 4, unit || 4];
-  const layout = (['one-per-staff', 'melody'] as const).find(choice => choice === arg(args, 'layout')) ?? 'satb-2';
+  const layout = DETECT_LAYOUTS.find(choice => choice === arg(args, 'layout')) ?? 'satb-2';
   const out = resolve(arg(args, 'out') ?? join(dirname(photo), `${basename(photo).replace(/\.[^.]+$/, '')}-read`));
   mkdirSync(out, { recursive: true });
 

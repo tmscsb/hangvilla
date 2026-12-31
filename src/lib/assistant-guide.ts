@@ -54,6 +54,8 @@ lyrics S: Ma- gasz- tal- juk Is- te- nün- ket
 - Write notes AS PRINTED. The key signature applies by itself: in a key with B flat, write
   B4, not Bb4. Write an accidental only where one is printed next to the note:
   F#4 (sharp), Bb4 (flat), Bn4 (natural).
+- A tenor in a treble clef (often with a small 8 under it) sounds an octave lower than it
+  looks: write it as it sounds (the middle line is B3) and add "clefs: T=treble8" to the header.
 - r:q is a rest. C4+E4:h is a chord in one voice. "~" after a note ties it to the next
   note of the same pitch (B3:q.~ B3:q).
 - Lyrics (optional), one line per voice that has words under it: "lyrics S: …", syllables

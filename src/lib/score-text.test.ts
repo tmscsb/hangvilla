@@ -69,6 +69,13 @@ describe('OMR MusicXML (homr)', () => {
   });
 });
 
+test('a printed sharp or flat is no reason to look again: the second reading never sees them', () => {
+  const main = parsePageText('system 1\nS: C#5:q Bn4:q\nA: F4:q G#4:q');
+  const other = parsePageText('system 1\nS: C5:q B4:q\nA: F4:q');
+  if (!main.ok || !other.ok) throw new Error('parse');
+  expect(compareReadings(main.page, other.page, 'Auto-detect').map(problem => problem.message)).toEqual(['Auto-detect does not see G#4 here']);
+});
+
 describe('OMR clefs', () => {
   const part = (id: string, measures: string) => `<part id="${id}">${measures}</part>`;
   const measure = (clef: string, step: string, octave: number, newSystem = false) =>

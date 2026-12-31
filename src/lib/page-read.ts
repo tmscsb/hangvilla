@@ -2,8 +2,8 @@
  * Reading a page: Auto-detect's findings (page-detect) as page text (score-text), with
  * where each bar sits on the picture so the bars worth checking can be cut out and shown.
  */
-import { getMeasureCapacity, noteDurationBeats, staffStepToNote, type ChoirVoice, type Duration, type TimeSignature } from './music';
-import { detectionToRows, staffsPerSystem, type DetectLayout, type DetectedRowPlan, type PageDetection } from './page-detect';
+import { getMeasureCapacity, noteDurationBeats, staffStepToNote, type ChoirVoice, type Clef, type Duration, type TimeSignature } from './music';
+import { detectionToRows, layoutVoices, staffsPerSystem, type DetectLayout, type DetectedRowPlan, type PageDetection } from './page-detect';
 import { checkPage, type BarProblem, type PageText, type PageTextChange, type PageTextVoiceLine } from './score-text';
 
 export interface BarBox {
@@ -33,6 +33,8 @@ export interface ReadOptions {
   layout?: DetectLayout;
   /** The voice of a one-voice page (layout `melody`); soprano when left out. */
   single?: ChoirVoice;
+  /** The clefs the page prints, where they are known. */
+  clefs?: Partial<Record<ChoirVoice, Clef>>;
 }
 
 /** For each staff found on the page: the bar of the page it starts with (0-based). */
@@ -53,14 +55,17 @@ export function readDetection(detection: PageDetection, options: ReadOptions = {
   const timeSignature = options.timeSignature === undefined ? [4, 4] as TimeSignature : options.timeSignature;
   // The clef a photographed page most likely prints, which can differ from the app's default
   // (choirVoiceClef): a tenor on a staff of its own is usually written in treble 8vb.
-  const plans = detectionToRows(detection, layout, voice => (voice === 'tenor' ? 'treble8' : voice === 'bass' ? 'bass' : 'treble'), options.single);
-  const perSystem = staffsPerSystem(layout);
-  const staffsPerPlan = layout === 'satb-2' ? 0.5 : 1; // satb-2: two rows share a staff
+  const plans = detectionToRows(detection, layout, voice => (voice === 'tenor' ? 'treble8' : voice === 'bass' ? 'bass' : 'treble'), options.single)
+    .map(plan => ({ ...plan, clef: options.clefs?.[plan.voice] ?? plan.clef }));
+  const voices = layoutVoices(layout, options.single);
+  const perSystem = voices.length;
   const systems: Array<{ plans: DetectedRowPlan[]; staffs: number[] }> = [];
+  let from = 0;
   for (let staff = 0; staff < detection.staffs.length; staff += perSystem) {
     const staffs = Array.from({ length: Math.min(perSystem, detection.staffs.length - staff) }, (_, i) => staff + i);
-    const from = staff / staffsPerPlan;
-    systems.push({ plans: plans.slice(from, from + staffs.length / staffsPerPlan), staffs });
+    const rows = voices.slice(0, staffs.length).flat().length; // voices sharing a staff have a row each
+    systems.push({ plans: plans.slice(from, from + rows), staffs });
+    from += rows;
   }
 
   const W = detection.width;
@@ -95,7 +100,7 @@ export function readDetection(detection: PageDetection, options: ReadOptions = {
       bars: segments.map(([a, b]) => notesOf(plan)
         .filter(mark => mark.x > a && mark.x < b)
         .map(mark => {
-          const pitch = staffStepToNote(mark.staffStep, plan.clef === 'treble8' ? 'treble' : plan.clef);
+          const pitch = staffStepToNote(mark.staffStep, plan.clef);
           return `${pitch.name}${pitch.octave}:${LETTER[mark.duration]}${mark.dotted ? '.' : ''}`;
         })
         .join(' ')),
@@ -138,11 +143,10 @@ export type { ChoirVoice };
  * Bars where a second reading (Auto-detect) does not confirm the main one (homr): a pitch
  * the main reading has in a bar that the second sees nowhere on that staff in that bar.
  * Extra marks in the second reading are ignored (stray dots, flags), as is rhythm.
- * Systems whose bar counts differ are skipped.
+ * Systems whose bar counts differ are skipped. `staffs`: the voices on each staff (layoutVoices).
  */
-export function compareReadings(main: PageText, other: PageText, label = 'the second reading'): BarProblem[] {
+export function compareReadings(main: PageText, other: PageText, label = 'the second reading', staffs = layoutVoices('satb-2')): BarProblem[] {
   const problems: BarProblem[] = [];
-  const staffOf = (voice: string) => (voice === 'soprano' || voice === 'alto' ? 'upper' : 'lower');
   let bar = main.pickup ? 0 : 1;
   main.systems.forEach((system, systemIndex) => {
     const otherSystem = other.systems[systemIndex] ?? [];
@@ -150,10 +154,10 @@ export function compareReadings(main: PageText, other: PageText, label = 'the se
     const otherCount = Math.max(0, ...otherSystem.map(line => line.bars.length));
     if (otherCount === count) {
       for (let position = 0; position < count; position++) {
-        for (const staff of ['upper', 'lower']) {
-          const seen = new Set(otherSystem.filter(line => staffOf(line.voice) === staff).flatMap(line => pitches(line.bars[position] ?? '')));
-          const lines = system.filter(line => staffOf(line.voice) === staff);
-          const missing = [...new Set(lines.flatMap(line => pitches(line.bars[position] ?? '')))].filter(pitch => !seen.has(pitch));
+        for (const staff of staffs) {
+          const seen = new Set(otherSystem.filter(line => staff.includes(line.voice)).flatMap(line => pitches(line.bars[position] ?? '')).map(plain));
+          const lines = system.filter(line => staff.includes(line.voice));
+          const missing = [...new Set(lines.flatMap(line => pitches(line.bars[position] ?? '')))].filter(pitch => !seen.has(plain(pitch)));
           if (missing.length) problems.push({ bar: bar + position, system: systemIndex + 1, position: position + 1, voice: lines[0]?.voice, message: `${label} does not see ${missing.join(' ')} here` });
         }
       }
@@ -163,7 +167,10 @@ export function compareReadings(main: PageText, other: PageText, label = 'the se
   return problems;
 }
 
-/** The pitches of a bar (accidentals as written, a natural sign ignored), without lengths or rests. */
+/** The line or space a pitch stands on: Auto-detect does not see accidentals. */
+const plain = (pitch: string): string => pitch.replace(/[#bn]+(?=-?\d)/, '');
+
+/** The pitches of a bar, as written, without lengths or rests. */
 function pitches(bar: string): string[] {
-  return bar.split(/\s+/).filter(token => token && !/^r(:|$)/i.test(token)).flatMap(token => token.split(':')[0].split('+')).map(pitch => pitch.replace(/n(?=-?\d)/, ''));
+  return bar.split(/\s+/).filter(token => token && !/^r(:|$)/i.test(token)).flatMap(token => token.split(':')[0].split('+'));
 }

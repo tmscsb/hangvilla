@@ -37,7 +37,7 @@ bun scripts/read-page.ts photo.jpg --title "87. Magasztaljuk Istenünket" --out 
 
 Options: `--key -5` (flats −, sharps +; read from the page when left out), `--time 3/4`,
 `--layout one-per-staff` (default: as the page looks; `satb-2` is soprano+alto on the upper
-staff, tenor+bass on the lower; `melody` is one voice, every staff going on where the one above
+staff, tenor+bass on the lower; `sa-t-b`, `s-a-tb` and `s-a-b` are three staffs; `melody` is one voice, every staff going on where the one above
 ended), `--no-reader` (Hangvilla's own Auto-detect alone, weaker
 on rhythm).
 
@@ -59,6 +59,8 @@ heads Auto-detect saw; they help, they are not the answer.
 Note text: `A4:q` = A4 quarter; lengths `:w :h :q :e :s`, `.` dotted; `r:q` rest;
 `C4+E4` chord; `|` between bars. Write notes **as printed**: the key signature applies, so
 in D♭ major `B4` means B♭; write `Bn4` only for a printed natural, `F#4` for a printed sharp.
+The one exception: a tenor in a treble clef with a small 8 is written as it sounds, an octave
+below how it looks (`clefs: T=treble8`, and the note on the middle line is `B3`).
 
 Change only what is wrong. Every line of a system must keep the same number of bars, and
 every bar must add up (4 quarters in 4/4; the first bar may be a pickup: `pickup: 1`).

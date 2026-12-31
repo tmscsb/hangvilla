@@ -104,7 +104,24 @@ export interface ReadPageResult {
   height: number;
   staffs: number;
   /** Left out when no staffs were found on the picture. */
-  result?: Pick<PageReadingResult, 'page' | 'problems' | 'boxes' | 'found' | 'layout'>;
+  result?: Pick<PageReadingResult, 'page' | 'problems' | 'boxes' | 'found' | 'layout'> & Partial<Pick<PageReadingResult, 'runOn'>>;
+}
+
+/** Notes at the end of a page with a tie running on (`voices`), tied to the same note at the start of the next. */
+function tieOverPages(before: PageText['systems'], after: PageText['systems'], voices: readonly ChoirVoice[]): void {
+  const pitchOf = (note: string) => /^([A-G])([#bn]*)(-?\d):/.exec(note);
+  for (const voice of voices) {
+    const from = before.at(-1)?.find(line => line.voice === voice);
+    const to = after[0]?.find(line => line.voice === voice);
+    if (!from?.bars.length || !to?.bars.length) continue;
+    const last = from.bars.at(-1)!.split(' ');
+    const next = to.bars[0].split(' ');
+    const [a, b] = [pitchOf(last.at(-1)!), pitchOf(next[0])];
+    if (!a || !b || a[1] !== b[1] || a[3] !== b[3]) continue; // a slur to another note
+    from.bars[from.bars.length - 1] = `${last.join(' ')}~`;
+    // An accidental holds on through the tie and is not printed again.
+    to.bars[0] = [`${a[0]}${next[0].slice(b[0].length)}`, ...next.slice(1)].join(' ');
+  }
 }
 
 export function buildScoreReading(pages: PageSymbols[], options: ScoreReadingOptions): ScoreReading {
@@ -134,6 +151,7 @@ export function joinPages(pages: ReadPageResult[], title: string): ScoreReading 
   const places: BarPlace[] = [];
   const summary: ScoreReading['pages'] = [];
   let bars = 0;
+  let runOn: readonly ChoirVoice[] = [];
 
   pages.forEach(({ width, height, staffs, result }, pageIndex) => {
     if (!result) {
@@ -170,6 +188,8 @@ export function joinPages(pages: ReadPageResult[], title: string): ScoreReading 
     bars += count;
 
     // A short first bar on a later page is the other half of a bar split by the page turn, not a pickup.
+    if (combined) tieOverPages(combined.systems, result.page.systems, runOn);
+    runOn = result.runOn ?? [];
     combined = combined ? { ...combined, systems: [...combined.systems, ...result.page.systems] } : { ...result.page, title };
   });
 

@@ -7,8 +7,8 @@
  * (parts, measures, notes, chords, two voices with backup/forward, rests, dots,
  * new-system marks). It runs anywhere (no DOM), so the command line can use it.
  */
-import { CHOIR_VOICES, getMeasureCapacity, type ChoirVoice, type TimeSignature } from './music';
-import type { DetectLayout } from './page-detect';
+import { getMeasureCapacity, type ChoirVoice, type TimeSignature } from './music';
+import { layoutVoices, type DetectLayout } from './page-detect';
 import type { BarBox } from './page-read';
 import { VOICE_LETTERS, type BarProblem, type PageText, type PageTextVoiceLine } from './score-text';
 
@@ -195,14 +195,8 @@ export function partsToReading(
 ): OmrReading {
   const { parts, keySignature, timeSignature, title } = read;
   const layout = options.layout ?? (parts.length === 2 ? 'satb-2' : 'one-per-staff');
-  const voices: Array<{ voice: ChoirVoice; part: number; which: 'upper' | 'lower' | 'only' }> = layout === 'satb-2'
-    ? [
-      { voice: 'soprano', part: 0, which: 'upper' },
-      { voice: 'alto', part: 0, which: 'lower' },
-      { voice: 'tenor', part: 1, which: 'upper' },
-      { voice: 'bass', part: 1, which: 'lower' },
-    ]
-    : (layout === 'melody' ? [options.single ?? 'soprano'] : CHOIR_VOICES.slice(0, parts.length)).map((voice, part) => ({ voice, part, which: 'only' as const }));
+  const voices: Array<{ voice: ChoirVoice; part: number; which: 'upper' | 'lower' | 'only' }> = layoutVoices(layout, options.single).slice(0, parts.length)
+    .flatMap((names, part) => names.map((voice, index) => ({ voice, part, which: names.length === 1 ? 'only' as const : index === 0 ? 'upper' as const : 'lower' as const })));
 
   const first = parts[0] ?? [];
   const systems: number[][] = [];
@@ -251,12 +245,12 @@ export function partsToReading(
     const sounding = (part[index]?.events ?? []).filter(event => !event.rest).sort((a, b) => a.at - b.at || a.voice - b.voice);
     sounding.forEach((event, at) => {
       if (!event.slur) return;
-      const staff = layout === 'satb-2' ? (partIndex === 0 ? 'upper staff (S/A)' : 'lower staff (T/B)') : VOICE_LETTERS[voices[partIndex]?.voice ?? 'soprano'];
+      const staff = voices.filter(entry => entry.part === partIndex).map(entry => VOICE_LETTERS[entry.voice]).join('/');
       slurs.push({
         bar: page.pickup ? index : index + 1,
         system: systemIndex + 1,
         position: position + 1,
-        message: `slur from note ${at + 1} in the ${staff}: if it joins notes of one voice, that syllable is held ("_" in the lyrics)`,
+        message: `slur from note ${at + 1} in the ${staff} staff: if it joins notes of one voice, that syllable is held ("_" in the lyrics)`,
       });
     });
   })));

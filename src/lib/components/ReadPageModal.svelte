@@ -5,9 +5,9 @@
    */
   import { untrack } from 'svelte';
   import { app } from '$lib/state.svelte';
-  import { choirOnTwoStaves } from '$lib/editor';
+  import { choirOnTwoStaves, voicesOnSharedStaves } from '$lib/editor';
   import { KEY_SIGNATURES, TIME_SIGNATURES, timeSignatureFromKey, timeSignatureKey, timeSignatureLabel } from '$lib/music';
-  import type { DetectLayout } from '$lib/page-detect';
+  import { layoutVoices, type DetectLayout } from '$lib/page-detect';
   import { pageTextToSheet } from '$lib/score-text';
   import { AI_PAGE_GUIDE, APP_ADDRESS } from '$lib/assistant-guide';
   import { importSourceFile, rotatePageBlob } from '$lib/source-import';
@@ -73,7 +73,9 @@
     }
   }
 
-  const LAYOUT_LABELS: Record<DetectLayout, string> = { melody: 'one voice', 'satb-2': 'two staffs', 'one-per-staff': 'four staffs' };
+  const LAYOUT_LABELS: Record<DetectLayout, string> = {
+    melody: 'one voice', 'satb-2': 'S+A, T+B', 'sa-t-b': 'S+A, T, B', 's-a-tb': 'S, A, T+B', 's-a-b': 'S, A, B', 'one-per-staff': 'S, A, T, B',
+  };
   const megabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / 1e6))} MB`;
   const keyLabel = (value: number) => KEY_SIGNATURES.find(key => key.value === value)?.label ?? String(value);
 
@@ -222,7 +224,7 @@
   async function create(): Promise<void> {
     if (!reading || !reading.bars) return;
     const plain = pageTextToSheet(reading.page);
-    const sheet = app.addImportedSheet((reading.layout === 'satb-2' ? choirOnTwoStaves(plain) : null) ?? plain);
+    const sheet = app.addImportedSheet((reading.layout === 'satb-2' ? choirOnTwoStaves(plain) : null) ?? voicesOnSharedStaves(plain, layoutVoices(reading.layout)));
     app.setMode('edit');
     const check = toReadingCheck(sheet, reading.checks, reading.places, pages.map(page => page.assetId));
     const first = sheet.staves[0]?.measures.findIndex(measure => measure.id === check.checks[0]?.measureId) ?? -1;
@@ -394,6 +396,9 @@
               <option value="auto">Auto ({LAYOUT_LABELS[reading.found.layout]})</option>
               <option value="melody">One voice (melody only)</option>
               <option value="satb-2">Two staffs (S+A, T+B)</option>
+              <option value="sa-t-b">Three staffs (S+A, T, B)</option>
+              <option value="s-a-tb">Three staffs (S, A, T+B)</option>
+              <option value="s-a-b">Three voices (S, A, B)</option>
               <option value="one-per-staff">Four staffs (S, A, T, B)</option>
             </select>
           </label>

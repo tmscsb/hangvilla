@@ -62,6 +62,29 @@ function clefBottomOf(rhythm: string): number | undefined {
   return base - 2 * (Number(match[2]) - 1) + (match[3] === 'b' ? -7 : match[3] === 'a' ? 7 : 0);
 }
 
+/** Octaves between how a clef's notes look and how they sound: −1 for the tenor's treble clef with a small 8. */
+const octaveOf = (rhythm: string): number => (rhythm.endsWith('_8vb') ? -1 : rhythm.endsWith('_8va') ? 1 : 0);
+
+/**
+ * A slur onto the same pitch is a tie. Over all the bars of a staff's part, in order: the next
+ * note may stand in the next bar, or at the start of the next line.
+ */
+export function slursToTies(measures: PartMeasure[]): void {
+  for (const voice of [1, 2]) {
+    const line = measures.flatMap((measure, bar) => measure.events.filter(event => event.voice === voice).map(event => ({ event, bar })));
+    line.forEach(({ event, bar }, index) => {
+      const next = line[index + 1];
+      if (!event.slur || !next || next.bar > bar + 1 || event.pitches.length !== 1 || next.event.pitches.length !== 1) return;
+      const [a, b] = [event.pitches[0], next.event.pitches[0]];
+      if (a.step === b.step && a.octave === b.octave) {
+        a.tie = true;
+        b.alter = a.alter;
+        delete event.slur;
+      }
+    });
+  }
+}
+
 /** The measures of one staff, from its symbols. `toPage` maps the reader's rough positions onto the page. */
 export function readStaffSymbols(
   symbols: StaffSymbol[],
@@ -85,6 +108,8 @@ export function readStaffSymbols(
   let sounding: number[] = [];
   let voiceFree = new Map<string, number>();
   let sawNote = false;
+  // The reader writes pitches as they look on the staff; from here on they are as they sound.
+  let octave = 0;
   const close = () => {
     reading.measures.push({ events, newSystem: false, divisions: DIVISIONS });
     events = [];
@@ -102,6 +127,7 @@ export function readStaffSymbols(
           if (sawNote && events.length) close();
         } else if (!sawNote && symbol.rhythm.startsWith('clef') && reading.clefBottom === undefined) {
           reading.clefBottom = clefBottomOf(symbol.rhythm);
+          octave = octaveOf(symbol.rhythm);
           reading.clef = symbol.rhythm.startsWith('clef_F') ? 'bass' : symbol.rhythm.endsWith('_8vb') ? 'treble8' : 'treble';
         } else if (!sawNote && symbol.rhythm.startsWith('keySignature') && reading.keySignature === undefined) {
           reading.keySignature = Number(symbol.rhythm.split('_')[1]);
@@ -134,7 +160,7 @@ export function readStaffSymbols(
           const step = member.symbol.pitch[0];
           const lift = member.symbol.lift;
           const alter = lift === '#' ? 1 : lift === 'b' ? -1 : lift === '##' ? 2 : lift === 'bb' ? -2 : lift === 'N' ? 0 : keyAlter(step, keySignature);
-          return { step, alter, octave: Number(member.symbol.pitch[1]) };
+          return { step, alter, octave: Number(member.symbol.pitch[1]) + octave };
         }).sort((a, b) => (a.octave * 7 + STEPS.indexOf(a.step)) - (b.octave * 7 + STEPS.indexOf(b.step))),
         ...(members.some(member => /slurStart/.test(member.symbol.slur)) ? { slur: true } : {}),
         x: where.x,
@@ -150,20 +176,7 @@ export function readStaffSymbols(
   }
   if (events.length) close();
 
-  // A slur onto the same pitch is a tie.
-  for (const voice of [1, 2]) {
-    const line = reading.measures.flatMap(measure => measure.events.filter(event => event.voice === voice));
-    line.forEach((event, index) => {
-      const next = line[index + 1];
-      if (!event.slur || !next || event.rest || next.rest || event.pitches.length !== 1 || next.pitches.length !== 1) return;
-      const [a, b] = [event.pitches[0], next.pitches[0]];
-      if (a.step === b.step && a.octave === b.octave) {
-        a.tie = true;
-        b.alter = a.alter;
-        delete event.slur;
-      }
-    });
-  }
+  slursToTies(reading.measures);
   return reading;
 }
 

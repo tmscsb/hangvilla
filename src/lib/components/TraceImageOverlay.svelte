@@ -63,7 +63,7 @@
   import { AI_TRACING_GUIDE, ROW_TEXT_HELP } from '$lib/trace-text';
   import { DEFAULT_DARKNESS, type PageView } from '$lib/page-enhance';
   import { detectPageBlob, enhancePageBlob } from '$lib/page-enhance-client';
-  import { detectionToRows, type DetectLayout, type PageDetection } from '$lib/page-detect';
+  import { DETECT_LAYOUTS, detectionToRows, type DetectLayout, type PageDetection } from '$lib/page-detect';
   import { readDetection, staffFirstBars } from '$lib/page-read';
   import { changesFrom } from '$lib/score-text';
   import WandSparkles from '@lucide/svelte/icons/wand-sparkles';
@@ -526,7 +526,7 @@
   }
 
   // ── Auto-detect: a first draft of the page's rows and notes, read from the picture.
-  let detectLayout = $state<DetectLayout>(readChoice<DetectLayout>('detectLayout', ['one-per-staff', 'satb-2', 'melody'], 'satb-2'));
+  let detectLayout = $state<DetectLayout>(readChoice<DetectLayout>('detectLayout', DETECT_LAYOUTS, 'satb-2'));
   let detecting = $state(false);
   let detectMessage = $state('');
 
@@ -821,7 +821,7 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
   setNotes(rowId, text) → { ok, notes } or { ok: false, error }
   setClef(rowId, 'treble' | 'treble8' | 'bass')
   selectRow(rowId), removeRow(rowId), undo()
-  autoDetect(layout?: 'satb-2' | 'one-per-staff' | 'melody') → { rows, checkBars }: rows and notes found in the picture
+  autoDetect(layout?: ${DETECT_LAYOUTS.map(layout => `'${layout}'`).join(' | ')}) → { rows, checkBars }: rows and notes found in the picture
     (replacing this page's rows); start here, then fix only the checkBars and what sounds wrong.`,
       pages: () => project?.pages.map(page => ({ pageNumber: page.pageNumber, width: page.width, height: page.height })) ?? [],
       rows: () => orderedRows.map(row => ({
@@ -1704,6 +1704,9 @@ window.hangvillaTracer (coordinates are fractions of the page: 0..1 from the lef
     </button>
     <div class="chip-row" role="group" aria-label="How the voices sit on the staffs">
       <button type="button" class={['chip', { active: detectLayout === 'satb-2' }]} onclick={() => chooseDetectLayout('satb-2')} title="Soprano + alto on the upper staff, tenor + bass on the lower">Hymn: S+A / T+B</button>
+      <button type="button" class={['chip', { active: detectLayout === 'sa-t-b' }]} onclick={() => chooseDetectLayout('sa-t-b')} title="Three staffs: soprano + alto, then tenor, then bass">S+A / T / B</button>
+      <button type="button" class={['chip', { active: detectLayout === 's-a-tb' }]} onclick={() => chooseDetectLayout('s-a-tb')} title="Three staffs: soprano, then alto, then tenor + bass">S / A / T+B</button>
+      <button type="button" class={['chip', { active: detectLayout === 's-a-b' }]} onclick={() => chooseDetectLayout('s-a-b')} title="Three voices, each on its own staff: soprano, alto, bass">S / A / B</button>
       <button type="button" class={['chip', { active: detectLayout === 'one-per-staff' }]} onclick={() => chooseDetectLayout('one-per-staff')} title="Each staff is one voice: soprano, alto, tenor, bass, then again">One voice per staff</button>
       <button type="button" class={['chip', { active: detectLayout === 'melody' }]} onclick={() => chooseDetectLayout('melody')} title="Only a melody: every staff goes on where the one above ended">Melody only</button>
     </div>

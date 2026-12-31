@@ -54,6 +54,44 @@ describe('detectPage', () => {
     expect(stacked(true).joined).toEqual([true, false]);
   });
 
+  /** Staffs (line spacing 16px) from `left` to `right`, tilted; `blank`: stretches where the lines are too faint to follow. */
+  function tilted(lines: Array<{ top: number; left: number; right: number }>, tilt: number, blank: Array<[number, number]> = []) {
+    const W = 1400, H = 500;
+    const gray = new Uint8Array(W * H).fill(235);
+    for (const { top, left, right } of lines) for (let k = 0; k < 5; k++) for (let x = left; x < right; x++) {
+      if (blank.some(([from, to]) => x > from && x < to) && (k === 1 || x % 3 === 0)) continue;
+      const y = Math.round(top + k * 16 + (x - left) * tilt);
+      gray[y * W + x] = 20;
+      gray[(y + 1) * W + x] = 20;
+    }
+    return detectPage(gray, W, H);
+  }
+
+  test('a tilted staff found in two pieces is one staff', () => {
+    const { staffs } = tilted([{ top: 100, left: 60, right: 1340 }], 0.03, [[560, 860]]);
+    expect(staffs).toHaveLength(1);
+    expect(staffs[0].left).toBeLessThan(70);
+    expect(staffs[0].right).toBeGreaterThan(1330);
+    const last = staffs[0].tops[staffs[0].tops.length - 1];
+    expect(last.y).toBeCloseTo(100 + (last.x - 60) * 0.03, -1);
+  });
+
+  test('two staffs printed side by side stay two', () => {
+    expect(tilted([{ top: 100, left: 60, right: 600 }, { top: 100, left: 760, right: 1340 }], 0).staffs).toHaveLength(2);
+  });
+
+  test('three staffs a system: soprano and alto share the first, tenor and bass have their own', () => {
+    const { gray, W, H } = page([0, 2, 4]);
+    const detection = detectPage(gray, W, H);
+    const staffs = Array.from({ length: 6 }, () => detection.staffs[0]);
+    const heads = detection.heads.flatMap(head => staffs.map((_, staff) => ({ ...head, staff, group: head.group + staff * 100 })));
+    const rows = detectionToRows({ ...detection, staffs, heads }, 'sa-t-b', choirVoiceClef);
+    expect(rows.map(row => row.voice)).toEqual(['soprano', 'alto', 'tenor', 'bass', 'soprano', 'alto', 'tenor', 'bass']);
+    expect(rows.every(row => row.marks.filter(mark => !mark.barline).length === 3)).toBe(true);
+    // The barline seen on one staff of the system counts for all of them.
+    expect(rows.slice(0, 4).every(row => row.marks.some(mark => mark.barline))).toBe(true);
+  });
+
   test('a melody is one voice on every staff', () => {
     const { gray, W, H } = page([0, 2, 4]);
     const detection = detectPage(gray, W, H);
