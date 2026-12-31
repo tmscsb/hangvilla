@@ -183,7 +183,7 @@
     };
   });
 
-  /** Fetched when it is first opened: most visits never need it. */
+  /** Not part of the first load: most visits never need it. */
   let MelodyModal = $state.raw<Component | null>(null);
   $effect(() => {
     if (!app.melodyOpen || MelodyModal) return;

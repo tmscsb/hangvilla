@@ -55,6 +55,11 @@ export class MelodySession {
 
   constructor(private readonly parts: SessionParts = browser()) {}
 
+  /** Whether closing would lose what cannot be had again at once: a hum, or a long wait. */
+  get precious(): boolean {
+    return this.step !== 'pick' || !!this.heard || !!this.recording?.hummed;
+  }
+
   pickFile(file: File): void {
     this.cancel();
     this.recording = { file, hummed: false };
@@ -156,6 +161,14 @@ export class MelodySession {
     this.hearing?.end();
     this.hearing = null;
     this.answer = null;
+  }
+
+  /** From the tune to the start and back: it need not be heard again. */
+  back(): void { if (this.step === 'result') this.step = 'pick'; }
+  forward(): void {
+    if (this.step !== 'pick' || !this.heard) return;
+    this.failure = null;
+    this.step = 'result';
   }
 
   /** Back to the start; the recording stays. */

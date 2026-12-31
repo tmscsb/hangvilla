@@ -16,8 +16,8 @@ A new version: in the package's folder `bun pm pack --destination <hangvilla>/ve
 ## Downloads
 
 Nothing is downloaded before the user has seen the names, sizes and sources and tapped Download:
-15 MB on a phone, about 210 MB on a computer, and 40 to 210 MB more when a recording has an
-accompaniment to take away. The files come from GitHub, Hugging Face and jsDelivr, and the engine from
+about 205 MB, or 235 MB in a browser with WebGPU, and 15 MB on a phone without it (the lighter way).
+Taking an accompaniment away needs about 180 MB more, or 40 MB the lighter way. The files come from GitHub, Hugging Face and jsDelivr, and the engine from
 Hangvilla's own `/assets/`.
 
 - They are kept in the browser cache `melody-from-audio`, not by the service worker: `pwa/sw.js`
@@ -33,7 +33,8 @@ It has an audio context of its own (`mic-sound.ts`): Tone.js wraps the app's, an
 
 ## Limits
 
-- On a phone the beats are not heard but guessed from the notes: an upbeat has to be chosen in the dialog.
+- The lighter way, on a phone without WebGPU, does not hear the beats but guesses them from the notes:
+  an upbeat has to be chosen in the dialog.
 - The time is 4/4, 3/4 or 2/4. A tune in 6/8 comes in as one of these; change it in the score settings.
 - Triplets are written as eighths or sixteenths.
 

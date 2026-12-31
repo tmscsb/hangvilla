@@ -1,10 +1,10 @@
 <script lang="ts">
   /**
    * "New score from a hum or a recording": hum, whistle or sing it now, or choose a file; the
-   * melody is found on this device (src/lib/melody) and opens as a score. Loaded when it is
-   * first opened: most visits never need it.
+   * melody is found on this device (src/lib/melody) and opens as a score. Not part of the first
+   * load: most visits never need it.
    */
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { deleteFiles, downloadName, keptFiles, sizeText, totalBytes, type Download, type Failure, type HumFailure, type Progress } from 'melody-from-audio';
   import noticesUrl from 'melody-from-audio/THIRD-PARTY-NOTICES.txt?url';
   import { app } from '$lib/state.svelte';
@@ -12,8 +12,8 @@
   import { TEMPO_MAX, TEMPO_MIN } from '$lib/score';
   import { playPreview, stopPlayback } from '$lib/playback';
   import { LONGEST_HUM, MelodySession } from '$lib/melody/session.svelte';
-  import { closeMicContext } from '$lib/melody/mic-sound';
-  import { MELODY_TIMES, heardTime, scoreFromMelody } from '$lib/melody/score-from-melody';
+  import { restMicContext } from '$lib/melody/mic-sound';
+  import { MELODY_TIMES, heardTime, scoreFromMelody, upbeatAt, upbeats } from '$lib/melody/score-from-melody';
   import OsmdStaffRenderer from '$lib/components/OsmdStaffRenderer.svelte';
   import X from '@lucide/svelte/icons/x';
   import Mic from '@lucide/svelte/icons/mic';
@@ -62,34 +62,51 @@
   const downloadLabel = (download: Download) => downloadName(download) ?? 'Files of an earlier version';
   const keyLabel = (value: number) => KEY_SIGNATURES.find(key => key.value === value)?.label ?? String(value);
   const minutes = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
-  /** Leaving by Escape or a tap beside the dialog must not throw away a hum or a long wait. */
-  const idle = $derived(session.step === 'pick' || session.step === 'result');
-
   const made = $derived(session.heard && scoreFromMelody(session.heard, {
-    title: title.trim() || 'Untitled',
+    title: '',
     ...(keyChoice === 'auto' ? {} : { keySignature: keyChoice }),
     ...(timeChoice === 'auto' ? {} : { timeSignature: timeSignatureFromKey(timeChoice)! }),
     ...(tempo === null ? {} : { tempo }),
     ...(pickupChoice === 'auto' ? {} : { pickup: pickupChoice }),
   }));
   const found = $derived(session.heard && scoreFromMelody(session.heard, { title: '', ...(tempo === null ? {} : { tempo }), ...(timeChoice === 'auto' ? {} : { timeSignature: timeSignatureFromKey(timeChoice)! }) }).sheet);
-  /** An upbeat is shorter than a bar. */
-  const pickups = $derived(Array.from({ length: (found?.timeSignature?.[0] ?? 1) - 1 }, (_, index) => index + 1));
-  const pickupLabel = (beats: number) => beats ? `${beats} ${beats === 1 ? 'beat' : 'beats'}` : 'none';
+  const PARTS: Record<string, string> = { '0.25': '¼', '0.5': '½', '0.75': '¾' };
+  const pickupLabel = (beats: number) => beats ? `${Math.floor(beats) || ''}${PARTS[beats % 1] ?? ''} ${beats <= 1 ? 'beat' : 'beats'}` : 'none';
+  const time = $derived<[number, number]>(found?.timeSignature ?? [4, 4]);
+  const backwards = $derived(to !== null && to <= Math.max(0, from ?? 0));
   const tempoNow = $derived(tempo ?? session.heard?.tempo ?? 0);
 
   onMount(() => {
     stopPlayback();
-    dialog?.focus();
     void listKept();
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && idle) app.closeMelody(); };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation(); // the editor behind the dialog has a use for it too
+      leave();
+    };
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
       session.end();
       stopPlayback();
-      closeMicContext();
+      restMicContext();
     };
+  });
+
+  // Each step replaces the last one's buttons: the focus would fall to the page behind.
+  $effect(() => {
+    session.step;
+    dialog?.focus();
+  });
+
+  // Another recording, another tune: what was typed or chosen for the last one goes.
+  $effect(() => {
+    const recording = session.recording;
+    untrack(() => {
+      title = recording && !recording.hummed ? recording.file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() : '';
+      from = to = null;
+      resetChoices();
+    });
   });
 
   // A phone that dims its screen also pauses the listening: keep it awake meanwhile.
@@ -112,40 +129,46 @@
   }
 
   async function deleteKept(): Promise<void> {
-    const result = await deleteFiles(kept).catch(() => null);
-    if (result) kept = result.left;
-    keptNote = !result ? 'Not deleted: a recording is being listened to in another tab.'
-      : result.failed ? 'Some files could not be deleted.' : `${size(result.deleted)} freed.`;
+    try {
+      const result = await deleteFiles(kept);
+      if (result) kept = result.left;
+      keptNote = !result ? 'Not deleted: a recording is being listened to in another tab.'
+        : result.failed ? 'Some files could not be deleted.' : `${size(result.deleted)} freed.`;
+    } catch {
+      keptNote = 'The files could not be deleted. Try again.';
+      void listKept();
+    }
   }
 
-  function startOver(): void {
-    title = '';
-    from = to = null;
+  function resetChoices(): void {
     keyChoice = timeChoice = pickupChoice = 'auto';
     tempo = null;
+  }
+
+  /** Escape or a tap beside the dialog: only when nothing is lost by it. */
+  function leave(): void {
+    if (!session.precious) app.closeMelody();
   }
 
   function hum(): void {
-    void session.hum().finally(() => {
-      // Only once there is a hum: a refused microphone leaves a chosen file as it was.
-      if (session.recording?.hummed) startOver();
-      void listKept();
-    });
+    keptNote = '';
+    void session.hum().finally(listKept);
   }
 
   function pick(file: File | undefined): void {
-    if (!file) return;
-    startOver();
-    title = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
-    session.pickFile(file);
+    if (file) session.pickFile(file);
   }
 
   function hear(): void {
-    keyChoice = timeChoice = pickupChoice = 'auto';
-    tempo = null;
-    const start = Math.max(0, from ?? 0);
-    const part = session.recording?.hummed ? undefined : { from: start, to: to !== null && to > start ? to : null };
+    keptNote = '';
+    resetChoices();
+    const part = session.recording?.hummed ? undefined : { from: Math.max(0, from ?? 0), to };
     void session.hear(part).finally(listKept);
+  }
+
+  function countAt(factor: number): void {
+    if (pickupChoice !== 'auto') pickupChoice = upbeatAt(pickupChoice, factor, time) ?? 'auto';
+    tempo = tempoNow * factor;
   }
 
   function play(): void {
@@ -155,7 +178,7 @@
 
   function create(): void {
     if (!made) return;
-    app.addImportedSheet(made.sheet);
+    app.addImportedSheet({ ...made.sheet, title: title.trim() || 'Untitled' });
     app.setMode('edit');
     app.notify(`${made.bars} ${made.bars === 1 ? 'bar' : 'bars'} written down. Listen and correct what was misheard.`);
     app.closeMelody();
@@ -180,11 +203,11 @@
   });
 </script>
 
-<div class="ml-scrim" role="presentation" onclick={() => { if (idle) app.closeMelody(); }}></div>
-<div class="ml-dialog" role="dialog" aria-modal="true" aria-labelledby="ml-title" tabindex="-1" bind:this={dialog}>
+<div class="ml-scrim" role="presentation" onclick={leave}></div>
+<div class="ml-dialog" role="dialog" aria-modal="true" aria-labelledby="ml-title" aria-describedby="ml-step" tabindex="-1" bind:this={dialog}>
   <header class="ml-head">
     {#if session.step === 'result'}
-      <button class="ml-icon" onclick={() => session.cancel()} aria-label="Back"><ArrowLeft size={18} /></button>
+      <button class="ml-icon" onclick={() => session.back()} aria-label="Back"><ArrowLeft size={18} /></button>
     {/if}
     <h2 id="ml-title">{session.step === 'result' ? 'Here is what was heard' : 'New score from a hum or a recording'}</h2>
     <button class="ml-icon" onclick={() => app.closeMelody()} aria-label="Close"><X size={18} /></button>
@@ -224,7 +247,7 @@
             <label class="ml-field"><span>From (seconds)</span><input type="number" min="0" inputmode="numeric" placeholder="the beginning" bind:value={from} /></label>
             <label class="ml-field"><span>To (seconds)</span><input type="number" min="0" inputmode="numeric" placeholder="the end" bind:value={to} /></label>
           </div>
-          <p class="ml-note">One verse is enough, and quicker than the whole recording.</p>
+          <p class="ml-note" role="status">{backwards ? '“To” has to be later than “From”.' : 'One verse is enough, and quicker than the whole recording.'}</p>
         {/if}
       {/if}
 
@@ -246,12 +269,13 @@
     </div>
     <footer class="ml-foot">
       <p class="ml-note">Everything happens on this device: your voice and your recordings are not sent anywhere. The tune is found with <a href={noticesUrl} target="_blank" rel="noreferrer">open models</a>.</p>
-      {#if session.recording}<button class="ml-primary" onclick={hear}>Find the tune</button>{/if}
+      {#if session.heard}<button class="ml-secondary" onclick={() => session.forward()}>Back to the tune</button>{/if}
+      {#if session.recording}<button class="ml-primary" onclick={hear} disabled={!session.recording.hummed && backwards}>Find the tune</button>{/if}
     </footer>
 
   {:else if session.step === 'hum'}
     <div class="ml-body ml-center">
-      <p class="ml-big">Listening…</p>
+      <p class="ml-big" id="ml-step">Listening…</p>
       <div class="ml-levels" aria-hidden="true">
         {#each session.levels as level, index (index)}<i style={`height:${8 + level * 92}%`}></i>{/each}
       </div>
@@ -268,7 +292,7 @@
       {#if session.failure}
         <p class="ml-warn" role="alert"><TriangleAlert size={16} /> {FAILURES[session.failure]}</p>
       {/if}
-      <p class="ml-big">{session.further ? 'There is an accompaniment' : 'One download first'}</p>
+      <p class="ml-big" id="ml-step">{session.further ? 'There is an accompaniment' : 'One download first'}</p>
       <p class="ml-text">
         {#if session.further}
           To take it away and find the tune under it, Hangvilla needs {size(totalBytes(session.plan.downloads))} more.
@@ -292,8 +316,8 @@
     </footer>
 
   {:else if session.step === 'working'}
-    <div class="ml-body ml-center" aria-live="polite">
-      <p class="ml-big">{progressText(session.progress)}</p>
+    <div class="ml-body ml-center">
+      <p class="ml-big" id="ml-step" aria-live="polite">{progressText(session.progress)}</p>
       <div class="ml-bar" role="progressbar" aria-label={progressText(session.progress)} aria-valuemin="0" aria-valuemax="100" aria-valuenow={done === null ? undefined : Math.round(done * 100)}>
         <i class={{ waiting: done === null }} style={done === null ? '' : `width:${done * 100}%`}></i>
       </div>
@@ -330,7 +354,7 @@
           <span>Time</span>
           <select bind:value={timeChoice} onchange={() => { pickupChoice = 'auto'; }}>
             <option value="auto">Auto ({heardTime(session.heard!).join('/')})</option>
-            {#each MELODY_TIMES as time (timeSignatureKey(time))}<option value={timeSignatureKey(time)}>{timeSignatureLabel(time)}</option>{/each}
+            {#each MELODY_TIMES as option (timeSignatureKey(option))}<option value={timeSignatureKey(option)}>{timeSignatureLabel(option)}</option>{/each}
           </select>
         </label>
         <label class="ml-field">
@@ -338,14 +362,14 @@
           <select bind:value={pickupChoice}>
             <option value="auto">Auto ({pickupLabel(found?.pickup ?? 0)})</option>
             <option value={0}>None: starts on the first beat</option>
-            {#each pickups as beats (beats)}<option value={beats}>{pickupLabel(beats)}</option>{/each}
+            {#each upbeats(time) as beats (beats)}<option value={beats}>{pickupLabel(beats)}</option>{/each}
           </select>
         </label>
         <div class="ml-field">
           <span id="ml-beat">Beat ({Math.round(tempoNow)} a minute)</span>
           <div class="ml-halves" role="group" aria-labelledby="ml-beat">
-            <button onclick={() => { tempo = tempoNow / 2; }} disabled={tempoNow / 2 < TEMPO_MIN} title="Count half as many beats: shorter notes, fewer bars">Half</button>
-            <button onclick={() => { tempo = tempoNow * 2; }} disabled={tempoNow * 2 > TEMPO_MAX} title="Count twice as many beats: longer notes, more bars">Double</button>
+            <button onclick={() => countAt(0.5)} disabled={tempoNow / 2 < TEMPO_MIN} title="Count half as many beats: shorter notes, fewer bars">Half</button>
+            <button onclick={() => countAt(2)} disabled={tempoNow * 2 > TEMPO_MAX} title="Count twice as many beats: longer notes, more bars">Double</button>
           </div>
         </div>
       </div>
@@ -651,6 +675,8 @@
     background: var(--accent);
     color: white;
   }
+
+  .ml-primary:disabled { opacity: 0.45; }
 
   .ml-secondary {
     border: 1px solid var(--line);

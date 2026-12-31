@@ -119,7 +119,8 @@ hears notes in seconds, a tempo, a time and the beats; `score-from-melody.ts` wr
 soprano staff, on eighths or sixteenths, in the octave where sopranos sing. What the user corrects
 (key, time, upbeat, beat) is written again from the same notes without listening again.
 - *Session* (`session.svelte.ts`): one visit to the dialog: the hum or file, the question before a
-  download, the waiting, what was heard. A hum is kept until another replaces it or the dialog closes.
+  download, the waiting, what was heard. A hum is kept until another hum or a file
+  replaces it, or the dialog closes.
 
 **Reading check** (`reading-check.svelte.ts`): for a score read from photos, where each
 bar is on the photos and what the reader was unsure about there. The **Compare** strip

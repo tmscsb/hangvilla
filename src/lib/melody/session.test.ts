@@ -205,4 +205,41 @@ describe('a hum taken now', () => {
     expect(mic.cancelled).toBe(2);
     expect(session.recording).toBeNull();
   });
+
+  test('what cannot be had again is not thrown away by accident', async () => {
+    const { session, runs } = setUp();
+    expect(session.precious).toBe(false);
+    session.pickFile(FILE);
+    expect(session.precious).toBe(false); // the file is still on the device
+    void session.hear();
+    expect(session.precious).toBe(true);
+    runs[0].answer(HEARD);
+    await settled();
+    expect(session.precious).toBe(true);
+    session.pickFile(FILE);
+    expect(session.precious).toBe(false);
+    void session.hum();
+    await settled();
+    expect(session.precious).toBe(true);
+    session.stopHumming();
+    await settled();
+    session.cancel();
+    expect(session).toMatchObject({ step: 'pick', precious: true });
+  });
+
+  test('going back from the tune keeps it, until something else is heard', async () => {
+    const { session, runs } = setUp();
+    session.pickFile(FILE);
+    void session.hear();
+    runs[0].answer(HEARD);
+    await settled();
+    session.back();
+    expect(session).toMatchObject({ step: 'pick', heard: HEARD });
+    session.forward();
+    expect(session.step).toBe('result');
+    session.back();
+    session.pickFile(new File(['other'], 'Morning.mp3'));
+    session.forward();
+    expect(session).toMatchObject({ step: 'pick', heard: null });
+  });
 });

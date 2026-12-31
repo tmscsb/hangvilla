@@ -37,6 +37,16 @@ interface Placed {
   held: number;
 }
 
+/** The upbeats a user can choose, in beats: shorter than the bar. */
+export const upbeats = ([beats, unit]: [number, number]): number[] =>
+  Array.from({ length: (beats / unit) * 8 - 1 }, (_, index) => (index + 1) / 2);
+
+/** The same upbeat when the beats are counted `factor` times as fast; null when none like it can be chosen. */
+export function upbeatAt(pickup: number, factor: number, time: [number, number]): number | null {
+  const beats = pickup * factor;
+  return beats === 0 || upbeats(time).includes(beats) ? beats : null;
+}
+
 export function heardTime(heard: Heard): [number, number] {
   return heard.meter ? (heard.meter.split('/').map(Number) as [number, number]) : [4, 4];
 }
@@ -82,7 +92,7 @@ const EIGHTH = 0.5;
 const SIXTEENTH = 0.25;
 /** Sung shorter than this (in beats), a note is a slide into its neighbour or an ornament. */
 const SHORTEST = 0.2;
-/** This many notes may fall together on the eighths before sixteenths are written: slips, not the tune. */
+/** This many notes may fall together on the eighths before the whole tune is written on sixteenths. */
 const FEW = 1;
 /** A silence of at least this many beats is a rest; a shorter one is a breath. */
 const REST = 1;
@@ -93,11 +103,19 @@ function place({ notes, beats }: Heard, tempo: number, bar: number): Placed[] {
   const on = (grid: number) => sung.map(note => ({ ...note, at: Math.round(note.at / grid) * grid }));
 
   const eighths = on(EIGHTH);
-  const together = eighths.filter((note, index) => index > 0 && note.at <= eighths[index - 1].at && Math.min(note.held, eighths[index - 1].held) >= SHORTEST);
+  const meets = (index: number) => index > 0 && index < sung.length && eighths[index].at <= eighths[index - 1].at && Math.min(sung[index].held, sung[index - 1].held) >= SHORTEST;
+  const together = eighths.filter((_, index) => meets(index));
   const grid = together.length > FEW ? SIXTEENTH : EIGHTH;
 
+  const sixteenths = on(SIXTEENTH);
+  // The few that fall together step apart by a sixteenth; the first note stays, as the bars are counted from it.
+  const apart = eighths.map((note, index) => {
+    if (meets(1) && index < 2) return { ...note, at: note.at + index * SIXTEENTH };
+    return meets(index) || meets(index + 1) ? sixteenths[index] : note;
+  });
+
   const placed: Placed[] = [];
-  for (const note of grid === EIGHTH ? eighths : on(grid)) {
+  for (const note of grid === EIGHTH ? apart : sixteenths) {
     const last = placed[placed.length - 1];
     // People let go a little early: a length is rounded up rather than down.
     const next = { ...note, beats: Math.max(grid, Math.round(note.held / grid + 0.35) * grid) };

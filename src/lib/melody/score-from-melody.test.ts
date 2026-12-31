@@ -4,7 +4,7 @@ import { SONGS } from '../fixtures/songs';
 import { measureCapacity, noteDurationBeats, notePitchLabel, noteToMidiInKey, type Sheet } from '../music';
 import { normalizeSheet } from '../score';
 import { decodeSheet } from '../sheet-url';
-import { findKey, scoreFromMelody } from './score-from-melody';
+import { findKey, scoreFromMelody, upbeatAt, upbeats } from './score-from-melody';
 
 /** Notes as [pitch, start, length] in beats, sung at 120 a minute over beats that were heard. */
 function heard(notes: Array<[pitch: number, at: number, beats: number]>, extra: Partial<Heard> = {}): Heard {
@@ -66,6 +66,32 @@ describe('scoreFromMelody', () => {
     const none = scoreFromMelody(heard([[67, 3, 1], [72, 4, 4]]), { title: '', pickup: 0 }).sheet;
     expect(none.pickup).toBeUndefined();
     expect(written(none)).toEqual(['G4:q C5:h.~', 'C5:q r:h.']);
+  });
+
+  test('an upbeat can be an eighth', () => {
+    const tune = heard([[67, 0, 0.5], [72, 0.5, 1], [74, 1.5, 1], [76, 2.5, 2], [72, 4.5, 4]], { beats: null, meter: null });
+    const { sheet } = scoreFromMelody(tune, { title: '', pickup: 0.5 });
+    expect(written(sheet)).toEqual(['G4:e', 'C5:q D5:q E5:h', 'C5:w']);
+  });
+
+  test('a single sixteenth is written too: no note that was sung is lost', () => {
+    const one = heard([[72, 0, 0.75], [74, 0.75, 0.25], [76, 1, 1], [77, 2, 2]]);
+    expect(written(scoreFromMelody(one, { title: '' }).sheet)).toEqual(['C5:e. D5:s E5:q F5:h']);
+    const first = heard([[72, 0, 0.24], [74, 0.24, 0.76], [76, 1, 1], [77, 2, 2]]);
+    expect(written(scoreFromMelody(first, { title: '' }).sheet)).toEqual(['C5:s D5:e. E5:q F5:h']);
+  });
+
+  test('the choices offered for an upbeat are shorter than the bar, in half beats', () => {
+    expect(upbeats([2, 4])).toEqual([0.5, 1, 1.5]);
+    expect(upbeats([4, 4]).at(-1)).toBe(3.5);
+  });
+
+  test('another count of the beats keeps the upbeat where it can', () => {
+    expect(upbeatAt(1, 2, [4, 4])).toBe(2);
+    expect(upbeatAt(1, 0.5, [4, 4])).toBe(0.5);
+    expect(upbeatAt(0, 2, [4, 4])).toBe(0);
+    expect(upbeatAt(3, 2, [4, 4])).toBeNull();
+    expect(upbeatAt(0.5, 0.5, [4, 4])).toBeNull();
   });
 
   test('a bar of silence stays an empty bar', () => {

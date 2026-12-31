@@ -17,7 +17,10 @@ export function micSession(type: 'playback' | 'play-and-record'): void {
   try { if (session) session.type = type; } catch { /* the browser keeps its own choice */ }
 }
 
-export function closeMicContext(): void {
-  void context?.close().catch(() => {});
-  context = null;
+/**
+ * Rests rather than closes: the browser may still be asking for the microphone, and a hum that is
+ * then called off lets it go only once its worklet has loaded, which a closed context may never say.
+ */
+export function restMicContext(): void {
+  void context?.suspend().catch(() => {});
 }
