@@ -40,5 +40,5 @@ It has an audio context of its own (`mic-sound.ts`): Tone.js wraps the app's, an
 
 ## Whose it is
 
-The package is the owner's own code. What it contains, runs and loads is others': the dialog links to
-their notices. Hangvilla as a whole is under the AGPL-3.0 because of the note reader (`omr-models/README.md`).
+The package is the owner's own code, under the AGPL-3.0-or-later like Hangvilla (its `LICENSE` is in the
+packed file). What it contains, runs and loads is others': the dialog links to their notices.

@@ -10,7 +10,7 @@
         "@vexflow-fonts/bravura": "1.0.2",
         "fflate": "0.8.4",
         "jspdf": "4.2.1",
-        "melody-from-audio": "./vendor/melody-from-audio-0.1.0.tgz",
+        "melody-from-audio": "./vendor/melody-from-audio-0.1.1.tgz",
         "opensheetmusicdisplay": "3.0.0",
         "pdfjs-dist": "6.5.438",
         "tone": "15.1.22",
@@ -507,7 +507,7 @@
 
     "matcher": ["matcher@4.0.0", "", { "dependencies": { "escape-string-regexp": "^4.0.0" } }, "sha512-S6x5wmcDmsDRRU/c2dkccDwQPXoFczc5+HpQ2lON8pnvHlnvHAHj5WlLVvw6n6vNyHuVugYrFohYxbS+pvFpKQ=="],
 
-    "melody-from-audio": ["melody-from-audio@./vendor/melody-from-audio-0.1.0.tgz", { "dependencies": { "demucs-web": "1.0.2", "onnxruntime-web": "1.31.1" }, "peerDependencies": { "vite": "^8.0.0" } }, "sha512-4ayXjBYgaAMZCj9NVNXPBdumBDakTxWnYqdqgjmBrh28XOhfhRh/4RmBJtIJGAjZwwkEEYtXQVlMoSc8ewfDtQ=="],
+    "melody-from-audio": ["melody-from-audio@./vendor/melody-from-audio-0.1.1.tgz", { "dependencies": { "demucs-web": "1.0.2", "onnxruntime-web": "1.31.1" }, "peerDependencies": { "vite": "^8.0.0" } }, "sha512-wj3XRykmUeSSSCuEKrkQ91HO23kUOQgJ5oYrHr41qKgIVjh4viU4JKBL5mpBNH4vjKwfpbExpEyg5+b9vphDuQ=="],
 
     "miniflare": ["miniflare@5.20261217.1", "", { "dependencies": { "@cloudflare/workers-types": "5.20261217.1", "@cspotcode/source-map-support": "0.8.1", "@types/ws": "8.5.10", "sharp": "0.35.5", "undici": "8.13.1", "workerd": "1.20261217.1", "ws": "8.23.1", "youch": "4.1.0-beta.10", "zod": "4.6.6" }, "peerDependencies": { "kerberos": "^2.0.0" }, "optionalPeers": ["kerberos"] }, "sha512-xNIKST4w1j9IE/NVn+WCTErvaoPL7MhU+SWT/yEg04roRe7DhbwrS7dktBoX7RAMH5Sl4kdO/uX1edZnnQNAQQ=="],
 
