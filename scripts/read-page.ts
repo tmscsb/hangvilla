@@ -14,7 +14,7 @@
  *     A picture of any bar (bar-N.png), e.g. one that sounds wrong but was not listed.
  *
  *   bun scripts/read-page.ts apply DIR/page.txt
- *     After correcting page.txt (and adding "lyrics S: …" lines): re-checks every bar and
+ *     After correcting page.txt (notes and "lyrics S: …" lines): re-checks every bar and
  *     rewrites score.json and link.txt next to it.
  *
  * Needs ImageMagick (`magick`) to open the picture. See docs/reading-a-page.md.
@@ -24,6 +24,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { DETECT_LAYOUTS, detectPage } from '../src/lib/page-detect';
 import { compareReadings, readDetection, type BarBox } from '../src/lib/page-read';
 import { buildPageReading, readPageSymbols, type PageSymbols } from '../src/lib/omr/reader';
+import type { TextReader } from '../src/lib/omr/text';
 import type { StaffReader } from '../src/lib/omr/tromr';
 import { checkPage, formatPageText, pageTextToSheet, parsePageText, type BarProblem } from '../src/lib/score-text';
 import { linkCodeOf } from '../src/lib/sheet-url';
@@ -89,8 +90,8 @@ async function read(args: string[]): Promise<void> {
         console.log('Reusing the earlier reading (--fresh to read again).');
         symbols = await Bun.file(symbolsPath).json();
       } else {
-        console.log('Reading the notes (some seconds per staff)…');
-        symbols = await readPageSymbols(await staffReader(), gray, width, height);
+        console.log('Reading the notes and words (some seconds per staff)…');
+        symbols = await readPageSymbols(await staffReader(), gray, width, height, undefined, await textReader());
         await Bun.write(symbolsPath, JSON.stringify(symbols));
       }
       const result = buildPageReading(symbols, {
@@ -99,6 +100,7 @@ async function read(args: string[]): Promise<void> {
         timeSignature: args.includes('--time') ? time : undefined,
       });
       reading = { page: result.page, problems: [...result.problems, ...result.slurs], boxes: result.boxes };
+      if (result.words?.title && !arg(args, 'title')) reading.page.title = result.words.title;
       reader = 'the note reader (homr\'s model), checked by Auto-detect';
     } catch (error) {
       console.log(`The note reader is not available, using Auto-detect alone: ${error instanceof Error ? error.message : error}`);
@@ -120,7 +122,7 @@ async function read(args: string[]): Promise<void> {
   console.log(`Read with ${reader}: ${reading.page.systems.length} systems, ${notes} notes → ${out}`);
   console.log(bars.length
     ? `Check ${bars.length} bar(s): ${bars.join(', ')} — pictures bar-N.png; fix them in page.txt, then: bun scripts/read-page.ts apply ${join(out, 'page.txt')}`
-    : 'Every bar adds up. Listen to it, then add lyrics lines and run apply.');
+    : 'Every bar adds up. Listen to it, and compare the lyrics lines with the page.');
 }
 
 function cropPng(flat: Uint8Array, width: number, box: { left: number; right: number; top: number; bottom: number }, heads: Array<{ x: number; y: number }>): Uint8Array {
@@ -159,6 +161,16 @@ async function staffReader(): Promise<StaffReader> {
   const encoder = await ort.InferenceSession.create(join(models, 'encoder-q8.onnx'));
   const decoder = await ort.InferenceSession.create(join(models, 'decoder-loop.onnx'));
   return { ort: ort as never, encoder: encoder as never, decoder: decoder as never };
+}
+
+/** The two models that read the words. */
+async function textReader(): Promise<TextReader> {
+  const models = join(import.meta.dir, '..', 'omr-models');
+  const ort = await import('onnxruntime-node');
+  const options = { logSeverityLevel: 3 } as const;
+  const finder = await ort.InferenceSession.create(join(models, 'text-finder.onnx'), options);
+  const letters = await ort.InferenceSession.create(join(models, 'text-letters.onnx'), options);
+  return { ort: ort as never, finder: finder as never, letters: letters as never };
 }
 
 async function apply(args: string[]): Promise<void> {

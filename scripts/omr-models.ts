@@ -6,6 +6,8 @@
  *   bun scripts/omr-models.ts          does nothing when public/omr is already complete
  *   bun scripts/omr-models.ts --force  rebuilds it
  *
+ * The two small models that read the words (text-finder, text-letters) go with them.
+ *
  * The decoder (47 MB) is not in the repository: it is taken from an installed homr when
  * there is one (docs/reading-a-page.md), else downloaded from homr's release.
  */
@@ -86,6 +88,7 @@ const manifest = join(OUT, 'models.json');
 if (existsSync(manifest) && !process.argv.includes('--force')) {
   const listed = await Bun.file(manifest).json() as { engine?: string; models: Record<string, { pieces: string[] }> };
   if (listed.engine === engine
+    && listed.models.finder && listed.models.letters
     && ENGINE_FILES.every(file => existsSync(join(OUT, engine, file)))
     && Object.values(listed.models).every(model => model.pieces.every(piece => existsSync(join(OUT, piece))))) process.exit(0);
 }
@@ -96,8 +99,14 @@ try {
   const encoder = new Uint8Array(await Bun.file(join(CACHE, 'encoder-q8.onnx')).arrayBuffer());
   const decoderBytes = await decoder();
   if (createHash('sha256').update(decoderBytes).digest('hex') !== DECODER_SHA256) throw new Error('decoder.onnx is not the one decoder-loop.onnx was made for: run omr-models/loop.py and update DECODER_SHA256');
-  const models = { encoder: await publish('encoder', encoder), decoder: await publish('decoder', decoderBytes) };
-  await Bun.write(manifest, JSON.stringify({ reader: 'homr 1.0.0 (AGPL-3.0), https://github.com/liebharc/homr', engine, models }, null, 1));
+  const own = async (file: string) => new Uint8Array(await Bun.file(join(CACHE, file)).arrayBuffer());
+  const models = {
+    encoder: await publish('encoder', encoder),
+    decoder: await publish('decoder', decoderBytes),
+    finder: await publish('finder', await own('text-finder.onnx')),
+    letters: await publish('letters', await own('text-letters.onnx')),
+  };
+  await Bun.write(manifest, JSON.stringify({ reader: 'homr 1.0.0 (AGPL-3.0), https://github.com/liebharc/homr', text: 'PaddleOCR PP-OCRv6 and PP-OCRv5 (Apache-2.0), https://github.com/PaddlePaddle/PaddleOCR', engine, models }, null, 1));
   console.log(`Note reader models ready in ${OUT}: ${Object.entries(models).map(([name, model]) => `${name} ${(model.bytes / 1e6).toFixed(0)} MB`).join(', ')}`);
 } catch (error) {
   // The app works without the reader ("From a photo" then says it is unavailable): never fail the build for it.

@@ -229,6 +229,16 @@ export function nextSyllableNote(sheet: Sheet, noteId: string, direction: 1 | -1
 /** Longest run of notes drawn under one slur; a longer run is lyrics that stop, not a held syllable. */
 const MAX_MELISMA_NOTES = 8;
 
+const sameKey = (a: Note, b: Note) => a.noteName === b.noteName && a.octave === b.octave && a.accidental === b.accidental;
+
+/** Notes without words that strike a pitch again are sung on their own ("bam, (la la la)"), not held: a held syllable moves on. */
+function strikesAgain(start: Note, held: Note[]): boolean {
+  return held.length >= 3 && held.some((note, index) => {
+    const before = index ? held[index - 1] : start;
+    return !before.tie && sameKey(before, note);
+  });
+}
+
 /**
  * Held syllables (melismas) of a part: a sung syllable followed by notes without one, up
  * to the next syllable or rest. A run that is only a tie is not one (the tie shows it).
@@ -239,7 +249,7 @@ export function melismas(notes: Note[]): Array<{ start: Note; held: Note[] }> {
   let held: Note[] = [];
   let onlyTies = true;
   const close = () => {
-    if (start && held.length && !onlyTies && held.length < MAX_MELISMA_NOTES) runs.push({ start, held });
+    if (start && held.length && !onlyTies && held.length < MAX_MELISMA_NOTES && !strikesAgain(start, held)) runs.push({ start, held });
     start = undefined;
     held = [];
     onlyTies = true;

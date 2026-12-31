@@ -41,6 +41,22 @@ describe('joinPages', () => {
     expect(score.pages).toEqual([{ staffs: 4, bars: 2 }, { staffs: 4, bars: 3 }]);
   });
 
+  test('words run on over the pages, a tie between them takes no syllable; a tempo mark further on is a change', () => {
+    const one = read(page([[['C5:h', 'D5:h E5:h~'], ['C3:h', 'D3:w']]], { pickup: 2, tempo: 60 }), {
+      runOn: ['soprano'],
+      words: { verses: { soprano: [['Hull', 'a', 'hó']], bass: [['Hull', 'a'], ['Zúg', 'a']] }, doubts: [], tempos: [{ measure: 0, tempo: 60 }], title: 'Téli dal' },
+    });
+    const two = read(page([[['E5:h F5:h', 'G5:w'], ['E3:w', 'F3:w']]]), {
+      words: { verses: { soprano: [['', 'nagy', 'hó']], bass: [['nagy', 'hó']] }, doubts: [], tempos: [{ measure: 1, tempo: 90 }], title: 'Not this' },
+    });
+    const score = joinPages([one, two], 'x');
+    expect(score.title).toBe('Téli dal');
+    expect(score.page.tempo).toBe(60);
+    expect(score.page.changes).toEqual([{ measure: 3, tempoChange: 90 }]);
+    expect(score.page.lyrics).toEqual({ soprano: 'Hull a hó nagy hó', bass: 'Hull a nagy hó' });
+    expect(score.page.verses).toEqual({ bass: ['Zúg a'] });
+  });
+
   test('a bar split over a line break becomes one bar again', () => {
     const text = page([
       [['C5:q', 'D5:w', 'E5:h.'], ['C3:q', 'D3:w', 'E3:h.']],

@@ -39,6 +39,16 @@ describe('lyrics', () => {
     expect(partWords(sheet.staves[0])).toEqual(['Csen- des Úr s éj']);
   });
 
+  test('notes without words that strike a pitch again are not a held syllable', () => {
+    const slurred = (bars: string, words: string) => {
+      const notes = partNotes(sheetOf([`S: ${bars}`]).staves[0], 1);
+      layWords(notes, words, 1);
+      return melismas(notes).length;
+    };
+    expect(slurred('C5:q D5:q D5:q D5:q | E5:w', 'bam, _ _ _ bam')).toBe(0);
+    expect(slurred('C5:q D5:q E5:q D5:q | E5:w', 'A- _ _ _ men')).toBe(1);
+  });
+
   test('the same words in every part', () => {
     const same = sheetOf(['S: C5:h D5:h', 'A: A4:h B4:h', 'lyrics S: A- men', 'lyrics A: A- men']);
     expect(everyPartSingsTheSameWords(same.staves)).toBe(true);

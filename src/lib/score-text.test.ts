@@ -6,6 +6,7 @@ import { buildScoreMusicXml } from './musicxml';
 import { melismaSlurs } from './lyrics';
 
 const TEXT = `title: Test
+composer: Somebody
 key: -1
 time: 4/4
 pickup: 1

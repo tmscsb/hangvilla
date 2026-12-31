@@ -6,7 +6,8 @@
 import { BEAT_EPS, getMeasureCapacity, type ChoirVoice, type TimeSignature } from '../music';
 import type { DetectLayout } from '../page-detect';
 import { barBeats, type PageText } from '../score-text';
-import { buildPageReading, type PageReadingResult, type PageSymbols } from './reader';
+import { buildPageReading, putWords, type PageReadingResult, type PageSymbols } from './reader';
+import type { PageWords } from './words';
 
 export interface ScoreReadingOptions {
   title: string;
@@ -41,6 +42,8 @@ export interface ScoreReading {
   bars: number;
   /** Per page picture: how many staffs and bars were found on it. */
   pages: Array<{ staffs: number; bars: number }>;
+  /** The title printed on the first page, when it was read. */
+  title?: string;
   /** What the first page itself says, to show next to what was chosen. */
   found: { keySignature: number; timeSignature: [number, number]; layout: DetectLayout };
   layout: DetectLayout;
@@ -90,6 +93,7 @@ function joinSplitBars(page: PageText, checks: BarCheck[], places: BarPlace[]): 
         if (places[at].measure === last + 1) places.splice(at, 1); // the photo shows the half at the end of the line
         else if (places[at].measure > last) places[at].measure--;
       }
+      page.changes = page.changes?.map(change => (change.measure > last ? { ...change, measure: change.measure - 1 } : change));
       joined++;
     }
     first += count;
@@ -104,7 +108,23 @@ export interface ReadPageResult {
   height: number;
   staffs: number;
   /** Left out when no staffs were found on the picture. */
-  result?: Pick<PageReadingResult, 'page' | 'problems' | 'boxes' | 'found' | 'layout'> & Partial<Pick<PageReadingResult, 'runOn'>>;
+  result?: Pick<PageReadingResult, 'page' | 'problems' | 'boxes' | 'found' | 'layout'> & Partial<Pick<PageReadingResult, 'runOn' | 'words'>>;
+}
+
+/** How many notes (tied ones too, no rests) a voice has in these systems: one syllable place each. */
+const notesOf = (systems: PageText['systems'], voice: ChoirVoice) => systems
+  .flatMap(system => system.find(line => line.voice === voice)?.bars ?? [])
+  .flatMap(bar => bar.split(/\s+/)).filter(note => note && !/^r(:|$)/.test(note)).length;
+
+/** The words of the pages one after the other, still a place for every note. */
+function joinWords(before: PageText['systems'], words: PageWords['verses'], page: PageText['systems'], more: PageWords['verses']): PageWords['verses'] {
+  const out: PageWords['verses'] = {};
+  for (const voice of new Set([...Object.keys(words), ...Object.keys(more)] as ChoirVoice[])) {
+    const [had, has] = [words[voice] ?? [], more[voice] ?? []];
+    const none = (systems: PageText['systems']) => Array<string>(notesOf(systems, voice)).fill('');
+    out[voice] = Array.from({ length: Math.max(had.length, has.length) }, (_, verse) => [...(had[verse] ?? none(before)), ...(has[verse] ?? none(page))]);
+  }
+  return out;
 }
 
 /** Notes at the end of a page with a tie running on (`voices`), tied to the same note at the start of the next. */
@@ -152,6 +172,8 @@ export function joinPages(pages: ReadPageResult[], title: string): ScoreReading 
   const summary: ScoreReading['pages'] = [];
   let bars = 0;
   let runOn: readonly ChoirVoice[] = [];
+  let verses: PageWords['verses'] = {};
+  let printedTitle: string | undefined;
 
   pages.forEach(({ width, height, staffs, result }, pageIndex) => {
     if (!result) {
@@ -188,12 +210,21 @@ export function joinPages(pages: ReadPageResult[], title: string): ScoreReading 
     bars += count;
 
     // A short first bar on a later page is the other half of a bar split by the page turn, not a pickup.
+    verses = joinWords(combined?.systems ?? [], verses, result.page.systems, result.words?.verses ?? {});
+    if (pageIndex === 0) printedTitle = result.words?.title;
+    // A tempo mark further on is a change from its bar.
+    const changes = (result.words?.tempos ?? []).map(({ measure, tempo }) => ({ measure: measure + bars - count, tempoChange: tempo }))
+      .filter(({ measure }) => measure > 0);
     if (combined) tieOverPages(combined.systems, result.page.systems, runOn);
     runOn = result.runOn ?? [];
-    combined = combined ? { ...combined, systems: [...combined.systems, ...result.page.systems] } : { ...result.page, title };
+    if (changes.length) result.page.changes = [...(result.page.changes ?? []), ...changes];
+    combined = combined ? { ...combined, ...(result.page.changes ? { changes: [...(combined.changes ?? []), ...result.page.changes] } : {}), systems: [...combined.systems, ...result.page.systems] } : { ...result.page, title };
   });
 
-  if (combined) bars -= joinSplitBars(combined, checks, places);
+  if (combined) {
+    bars -= joinSplitBars(combined, checks, places);
+    putWords(combined, verses);
+  }
   const page: PageText = combined ?? { title, keySignature: 0, timeSignature: [4, 4], clefs: {}, systems: [], lyrics: {} };
   checks.sort((a, b) => a.measure - b.measure);
   return {
@@ -202,6 +233,7 @@ export function joinPages(pages: ReadPageResult[], title: string): ScoreReading 
     places,
     bars,
     pages: summary,
+    ...(printedTitle ? { title: printedTitle } : {}),
     found: found ?? { keySignature: 0, timeSignature: [4, 4], layout: 'satb-2' },
     layout,
   };

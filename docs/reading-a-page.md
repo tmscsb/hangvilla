@@ -4,13 +4,18 @@
 
 ☰ → **From a photo** (or share a photo or PDF to Hangvilla from another app). Take or choose
 one picture per page, press **Read**. The notes are read on the device itself; the first
-time, the note reader is downloaded (about 65 MB, once), after that it works offline.
+time, the note reader is downloaded (about 70 MB, once), after that it works offline.
 
 The score opens with the photo of the bar you are in above it. Bars the reader was unsure
-about are listed (**Compare**): look, fix with the usual keys, press **Compared**. Words are
-typed afterwards (Lyrics).
+about are listed (**Compare**): look, fix with the usual keys, press **Compared**.
 
-How it works: `src/lib/omr/reader.ts`. The models: `omr-models/README.md`.
+The printed words come in too, each syllable on its note, verse by verse, and so do a
+metronome mark (♩ = 56), the title and the composer. A word that was hard to read, or that
+found no note, is listed with the bars to compare. What is not read: dynamics and other
+marks, and a word like "Andante" without a number.
+
+How it works: `src/lib/omr/reader.ts` (notes), `text.ts` (print) and `words.ts` (which print is
+whose words) in the same folder. The models: `omr-models/README.md`.
 
 ## With a chat assistant (ChatGPT, Claude, Gemini… in the browser)
 
@@ -80,9 +85,10 @@ It holds until the next such line. From bar 9 on, `F4` is now F♯ and a bar nee
 header (`key:`, `time:`, and `tempo:`, which may be left out). The note reader does not see
 such changes: add the line yourself, and correct the notes it read with the old key.
 
-## 3. Lyrics (optional)
+## 3. Lyrics
 
-Add one line per voice with the syllables in note order; a syllable followed by more of
+The reader fills these lines in; correct them, or write them where they are missing. One
+line per voice with the syllables in note order; a syllable followed by more of
 its word ends with `-`, and `_` stands for a note that holds the syllable before (a slur):
 
 ```

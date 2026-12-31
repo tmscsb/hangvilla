@@ -7,7 +7,9 @@
  *    transformer (tromr.ts): notes, rests, accidentals, ties, clef, key, time.
  * 3. The staffs are put together as systems (S+A over T+B, S+A over T over B, one voice per
  *    staff…: page-detect.ts DetectLayout) and split into the voices (omr-musicxml.ts).
- * 4. Bars that do not add up, and pitches Auto-detect's own note heads do not confirm,
+ * 4. The print (text.ts) is read in the same go, and its words are put under the notes, the
+ *    tempo mark and the title in their places (words.ts).
+ * 5. Bars that do not add up, and pitches Auto-detect's own note heads do not confirm,
  *    are listed for checking (page-read.ts).
  *
  * Step 2 is the slow part (under a second per staff on a laptop, more on a phone), so it
@@ -21,7 +23,9 @@ import { checkPage, type BarProblem, type PageText } from '../score-text';
 import { flattenLighting } from '../page-enhance';
 import { STAFF_VIEWS, cutStaffPicture, extendStaffs, staffRooms, type StaffView } from './staff-picture';
 import { DIVISIONS, readStaffSymbols, shiftStaff, slursToTies, type StaffReading } from './symbols';
+import { readPageText, type TextLine, type TextReader } from './text';
 import { readStaffPicture, staffPictureToInput, type StaffReader, type StaffSymbol } from './tromr';
+import { lyricsLine, readWords, type PageWords, type WordsInput } from './words';
 
 /** What the slow part found: enough to build the score in any layout without reading again. */
 export interface PageSymbols {
@@ -30,6 +34,8 @@ export interface PageSymbols {
   detection: PageDetection;
   /** Per staff, top to bottom: its symbols, with positions already in page pixels. */
   staffs: StaffSymbol[][];
+  /** The print on the page; left out when it was not read. */
+  text?: TextLine[];
 }
 
 export interface PageReadingOptions {
@@ -49,6 +55,8 @@ export interface PageReadingResult {
   boxes: BarBox[];
   /** Voices whose last note has a tie or slur running on past the end of the page. */
   runOn: ChoirVoice[];
+  /** The print on the page, put where it belongs (its syllables are in `page.lyrics` too). */
+  words?: PageWords;
   layout: DetectLayout;
   /** What the page itself says, for showing next to what was chosen. */
   found: { keySignature: number; timeSignature: [number, number]; layout: DetectLayout };
@@ -62,6 +70,8 @@ export interface ReadProgress {
   part: number;
   /** A second look at a staff whose bars did not add up. */
   again: boolean;
+  /** The notes are done, the words are being read. */
+  words?: boolean;
 }
 
 /**
@@ -88,9 +98,11 @@ export async function readPageSymbols(
   width: number,
   height: number,
   onProgress?: (progress: ReadProgress) => boolean | void,
+  textReader?: TextReader,
 ): Promise<PageSymbols> {
   const detection = detectPage(gray, width, height, {});
-  const whole = extendStaffs(flattenLighting(gray, width, height), width, height, detection.staffs);
+  const flat = flattenLighting(gray, width, height);
+  const whole = extendStaffs(flat, width, height, detection.staffs);
   const rooms = staffRooms(whole);
   const pictures = whole.map((staff, index) => cutStaffPicture(gray, width, height, staff, rooms[index].above, rooms[index].below));
   let stopped = false;
@@ -126,11 +138,18 @@ export async function readPageSymbols(
       }
     }
   }
+  const text = textReader && !stopped
+    ? await readPageText(textReader, flat, width, height, whole, (line, of) => {
+      if (onProgress?.({ staff: line, staffs: of, part: 0, again: false, words: true }) === false) stopped = true;
+      return !stopped;
+    })
+    : undefined;
   onProgress?.({ staff: staffs.length, staffs: whole.length, part: 0, again: false });
   return {
     width,
     height,
     detection,
+    ...(text ? { text } : {}),
     staffs: staffs.map((symbols, index) => symbols.map(symbol => ({ ...symbol, ...pictures[index].toPage(symbol.x, symbol.y) }))),
   };
 }
@@ -229,12 +248,14 @@ export function buildPageReading(read: PageSymbols, options: PageReadingOptions 
   const uneven: Array<{ system: number; counts: number[] }> = [];
   const rough: Array<{ system: number; position: number }> = [];
   let systemCount = 0;
+  const systems: WordsInput['systems'] = [];
   for (let from = 0; from < staffs.length; from += perSystem) {
     const system = staffs.slice(from, from + perSystem);
     if (system.length < parts.length) break; // a cut-off system at the bottom of the photo
     const count = Math.max(...system.map(staff => staff.measures.length));
     if (!count) continue;
     systemCount++;
+    systems.push({ staff: from, from: parts[0].length, to: parts[0].length + count, uneven: system.some(staff => staff.measures.length !== count) });
     if (system.some(staff => staff.measures.length !== count)) uneven.push({ system: systemCount, counts: system.map(staff => staff.measures.length) });
     system.forEach((staff, part) => {
       for (let index = 0; index < count; index++) {
@@ -267,6 +288,14 @@ export function buildPageReading(read: PageSymbols, options: PageReadingOptions 
   // A pickup only counts when the bar really is short (the time signature may have been chosen).
   if (reading.page.pickup !== undefined && reading.page.pickup >= getMeasureCapacity(timeSignature)) delete reading.page.pickup;
 
+  const words = read.text && readWords({ lines: read.text, staffs: read.detection.staffs, heads: read.detection.heads, voices, parts, systems });
+  if (words) {
+    putWords(reading.page, words.verses);
+    if (words.composer) reading.page.composer = words.composer;
+    const tempo = words.tempos.find(({ measure }) => measure === 0)?.tempo;
+    if (tempo) reading.page.tempo = tempo;
+  }
+
   const firstBarOf = (system: number) => reading.boxes.find(box => box.system === system)?.bar ?? 1;
   const barAt = (system: number, position: number) => firstBarOf(system) + position - 1;
   const second = readDetection(read.detection, { keySignature, timeSignature, layout, single, clefs: reading.page.clefs });
@@ -278,6 +307,11 @@ export function buildPageReading(read: PageSymbols, options: PageReadingOptions 
     ...checkPage(reading.page),
     ...compareReadings(reading.page, second.page, 'Auto-detect', voices),
     ...rough.map(({ system, position }) => ({ bar: barAt(system, position), system, position, message: 'a triplet or a very short note was read here: written as the nearest plain note' })),
+    ...(words?.doubts ?? []).map(({ measure, voice, message }) => {
+      const system = systems.findIndex(({ to }) => measure < to);
+      const position = measure - systems[system].from + 1;
+      return { bar: barAt(system + 1, position), system: system + 1, position, voice, message };
+    }),
   ];
   const runOn = parts.flatMap((measures, part) => {
     const last = measures[measures.length - 1]?.events ?? [];
@@ -289,12 +323,25 @@ export function buildPageReading(read: PageSymbols, options: PageReadingOptions 
     page: reading.page,
     problems,
     runOn,
+    ...(words ? { words } : {}),
     slurs: reading.slurs,
     // Auto-detect's bar positions are exact where it saw the same bars; the reader's are rough.
     boxes: second.boxes.length === reading.boxes.length ? second.boxes : reading.boxes,
     layout,
     found: { keySignature: foundKey, timeSignature: foundTime, layout: foundLayout },
   };
+}
+
+/** Writes syllables (one per sounding note) as the lyrics lines of a page. */
+export function putWords(page: PageText, verses: PageWords['verses']): void {
+  page.lyrics = {};
+  delete page.verses;
+  for (const [voice, syllables] of Object.entries(verses) as Array<[ChoirVoice, string[][]]>) {
+    const bars = page.systems.flatMap(system => system.find(line => line.voice === voice)?.bars ?? []);
+    const [first, ...further] = syllables.map(verse => lyricsLine(verse, bars));
+    if (first) page.lyrics[voice] = first;
+    if (further.some(Boolean)) (page.verses ??= {})[voice] = further;
+  }
 }
 
 export { keyAlter };

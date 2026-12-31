@@ -147,29 +147,34 @@ function tieMark(pitches: Array<{ tie?: boolean }>): string {
   return pitches.some(pitch => pitch.tie) ? '~' : '';
 }
 
+export type StaffVoice = 'upper' | 'lower' | 'only';
+
 /**
- * One voice of a staff that holds two (upper or lower): voice 1 gives the upper voice's
- * notes (top of a chord); the lower voice takes voice 2 where there is one and the
- * bottom of voice 1's chords elsewhere.
+ * The notes and rests one voice sings in a bar, in order. On a staff that holds two voices,
+ * voice 1 gives the upper voice; the lower voice takes voice 2 where there is one and sings
+ * along with voice 1 elsewhere.
  */
-function voiceBar(measure: PartMeasure | undefined, which: 'upper' | 'lower' | 'only', keySignature: number): string {
-  if (!measure) return '';
+export function voiceEvents(measure: PartMeasure | undefined, which: StaffVoice): OmrEvent[] {
+  if (!measure) return [];
   const one = measure.events.filter(event => event.voice === 1);
   const two = measure.events.filter(event => event.voice !== 1);
-  const take = (event: OmrEvent, top: boolean) => {
-    if (event.rest || !event.pitches.length) return `r${length(event)}`;
-    const pitch = top ? event.pitches[event.pitches.length - 1] : event.pitches[0];
-    return `${pitchText(pitch, keySignature)}${length(event)}${tieMark([pitch])}`;
-  };
-  if (which === 'only') return one.map(event => event.rest ? `r${length(event)}` : `${event.pitches.map(p => pitchText(p, keySignature)).join('+')}${length(event)}${tieMark(event.pitches)}`).join(' ');
-  if (which === 'upper' || !two.length) return one.map(event => take(event, which === 'upper')).join(' ');
+  if (which !== 'lower' || !two.length) return one;
   // Lower voice: voice 2 where it sounds, voice 1's bottom notes in the gaps.
   const merged: OmrEvent[] = [...two];
   for (const event of one) {
     const covered = two.some(other => other.at < event.at + event.length && other.at + other.length > event.at);
     if (!covered) merged.push(event);
   }
-  return merged.sort((a, b) => a.at - b.at).map(event => take(event, false)).join(' ');
+  return merged.sort((a, b) => a.at - b.at);
+}
+
+/** One voice's bar as note text: of a chord, the upper voice sings the top note and the lower one the bottom note. */
+function voiceBar(measure: PartMeasure | undefined, which: StaffVoice, keySignature: number): string {
+  return voiceEvents(measure, which).map(event => {
+    if (event.rest || !event.pitches.length) return `r${length(event)}`;
+    const pitches = which === 'only' ? event.pitches : [which === 'upper' ? event.pitches[event.pitches.length - 1] : event.pitches[0]];
+    return `${pitches.map(pitch => pitchText(pitch, keySignature)).join('+')}${length(event)}${tieMark(pitches)}`;
+  }).join(' ');
 }
 
 export interface OmrReading {
@@ -195,7 +200,7 @@ export function partsToReading(
 ): OmrReading {
   const { parts, keySignature, timeSignature, title } = read;
   const layout = options.layout ?? (parts.length === 2 ? 'satb-2' : 'one-per-staff');
-  const voices: Array<{ voice: ChoirVoice; part: number; which: 'upper' | 'lower' | 'only' }> = layoutVoices(layout, options.single).slice(0, parts.length)
+  const voices: Array<{ voice: ChoirVoice; part: number; which: StaffVoice }> = layoutVoices(layout, options.single).slice(0, parts.length)
     .flatMap((names, part) => names.map((voice, index) => ({ voice, part, which: names.length === 1 ? 'only' as const : index === 0 ? 'upper' as const : 'lower' as const })));
 
   const first = parts[0] ?? [];
