@@ -16,9 +16,8 @@
   import ChevronsDown from '@lucide/svelte/icons/chevrons-down';
   import Piano from '@lucide/svelte/icons/piano';
   import CaseUpper from '@lucide/svelte/icons/case-upper';
-  import ChevronDown from '@lucide/svelte/icons/chevron-down';
 
-  type Mode = 'letters' | 'piano' | 'hidden';
+  type Mode = 'letters' | 'piano';
 
   interface Props {
     phone: boolean;
@@ -26,7 +25,7 @@
 
   let { phone }: Props = $props();
 
-  const stored = readChoice('entry', ['letters', 'piano', 'hidden', ''] as const, '');
+  const stored = readChoice('entry', ['letters', 'piano', ''] as const, '');
   let mode = $state<Mode | null>(stored || null);
 
   const effectiveMode = $derived<Mode>(mode ?? (phone ? 'letters' : 'piano'));
@@ -84,13 +83,13 @@
           {#if hint}<StaffHint {hint} width={24} height={34} />{/if}
         </button>
       {/each}
-      <button class="letter side" onclick={() => app.run({ kind: 'rest' })} aria-label="Enter rest"><NoteIcon kind="rest" size={22} /></button>
+      {#if !phone}<button class="letter side" onclick={() => app.run({ kind: 'rest' })} aria-label="Enter rest"><NoteIcon kind="rest" size={22} /></button>{/if}
       <div class="octave">
         <button onclick={() => app.run({ kind: 'transpose', semitones: 12 })} aria-label="Octave up"><ChevronsUp size={18} /></button>
         <button onclick={() => app.run({ kind: 'transpose', semitones: -12 })} aria-label="Octave down"><ChevronsDown size={18} /></button>
       </div>
     </div>
-  {:else if effectiveMode === 'piano'}
+  {:else}
     <PianoKeyboard onKeyPress={pianoKey} {marked} compact={phone} {hintClef} keySignature={entryKey(app.entryState)} />
   {/if}
 
@@ -101,15 +100,12 @@
       {:else}
         <button onclick={() => setMode('letters')} title="Letter pad" aria-label="Show letter pad"><CaseUpper size={16} /></button>
       {/if}
-      <!-- No hide button here: the Hide keys tab above does that on a phone. -->
+      <!-- No hide button here: Keys among the tools above does that on a phone. -->
     {:else}
       <button class={{ on: effectiveMode === 'letters' }} onclick={() => setMode('letters')} title="Letter pad" aria-label="Letter pad"><CaseUpper size={16} /></button>
       <button class={{ on: effectiveMode === 'piano' }} onclick={() => setMode('piano')} title="Piano" aria-label="Piano"><Piano size={16} /></button>
-      <button class={{ on: effectiveMode === 'hidden' }} onclick={() => setMode('hidden')} title="Hide input" aria-label="Hide input"><ChevronDown size={16} /></button>
     {/if}
-    {#if effectiveMode !== 'hidden'}
       <button class={{ on: app.keyHints }} onclick={() => app.setKeyHints(!app.keyHints)} title="Show where each key is written on the staff" aria-label="Staff hints on keys" aria-pressed={app.keyHints}><Music size={15} /></button>
-    {/if}
     {#if midiInput.supported && !phone}
       <button
         class={['midi', { on: midiInput.enabled, live: midiInput.connected }]}
@@ -197,14 +193,6 @@
     gap: 3px;
   }
 
-  .entry:has(.switcher:first-child) {
-    justify-content: flex-end;
-  }
-
-  .entry:has(.switcher:first-child) .switcher {
-    flex-direction: row;
-  }
-
   .switcher button {
     display: grid;
     width: 30px;
@@ -232,6 +220,13 @@
     color: #15803d;
   }
 
+  @media (pointer: coarse) {
+    .switcher button {
+      width: 40px;
+      height: 32px;
+    }
+  }
+
   /* Two buttons as big as the octave ones beside the keys (MIDI is in the ⋮ menu on a phone). */
   .phone .switcher {
     align-self: stretch;
@@ -246,10 +241,6 @@
     min-height: 31px;
   }
 
-  .phone:has(.switcher:first-child) .switcher {
-    grid-auto-flow: column;
-  }
-
   .phone .letter {
     height: 48px;
     font-size: 19px;
@@ -260,7 +251,31 @@
   }
 
   .phone .letters {
-    grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(0, 1fr) 40px;
+    grid-template-columns: repeat(7, minmax(0, 1fr)) 40px;
     gap: 4px;
+  }
+
+  /* On its side: the letters alone, the score needs the height. */
+  @media (max-height: 499px) {
+    .phone .letter,
+    .phone .letter.hinted {
+      height: 46px;
+    }
+
+    .phone .letter :global(svg) {
+      display: none;
+    }
+
+    .phone .letters {
+      grid-template-columns: repeat(7, minmax(0, 1fr)) 88px;
+    }
+
+    .phone .octave {
+      grid-template: 1fr / 1fr 1fr;
+    }
+
+    .phone .switcher {
+      grid-auto-flow: column;
+    }
   }
 </style>

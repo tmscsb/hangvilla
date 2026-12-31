@@ -1,7 +1,7 @@
 import { app } from '$lib/state.svelte';
 import { audioNow, openPlaybackMixer } from '$lib/audio';
 import { partGain } from '$lib/parts';
-import { type Sheet } from '$lib/music';
+import { barsLabel, type Sheet } from '$lib/music';
 import type { PlaybackMixer } from '$lib/playback-mixer';
 import { buildPlaybackTimeline, createRoundScheduler, type PlaybackTimeline } from '$lib/playback-timeline';
 
@@ -51,7 +51,7 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
   const sheet = app.currentSheet;
   const timeline = buildPlaybackTimeline(sheet, { startMeasure: fromMeasure });
   if (!timeline.notes.length) {
-    app.notify(fromMeasure > 0 ? `Nothing to play from bar ${fromMeasure + 1}` : 'Add some notes to play', 'warn');
+    app.notify(fromMeasure > 0 ? `Nothing to play from ${barsLabel(sheet, fromMeasure)}` : 'Add some notes to play', 'warn');
     return;
   }
   await run(timeline, {
@@ -64,6 +64,22 @@ export async function startPlayback(fromMeasure = app.cursorMeasureIndex): Promi
     onFrame: (noteIds, measureIndex) => app.showPlayback({ playing: true, noteIds, measureIndex }),
     onStop: () => app.showPlayback({ playing: false }),
   });
+}
+
+/** Reading: choose the bar to listen from. While playing, the music goes on from there at once. */
+export function listenFrom(measureIndex: number): void {
+  const last = Math.max(0, (app.currentSheet.staves[0]?.measures.length ?? 1) - 1);
+  const staffId = app.activeStaffId ?? app.currentSheet.staves[0]?.id;
+  if (!staffId) return;
+  const target = Math.max(0, Math.min(last, measureIndex));
+  app.run({ kind: 'placeCursor', staffId, measureIndex: target }, { silent: true });
+  if (app.isPlaying) void startPlayback(target);
+}
+
+/** From the first bar. Reading, that is then also where Play starts; in Edit the cursor stays where the work is. */
+export function playFromBeginning(): void {
+  if (app.mode === 'view') listenFrom(0);
+  if (!app.isPlaying || app.mode === 'edit') void startPlayback(0);
 }
 
 /**

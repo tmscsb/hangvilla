@@ -6,7 +6,7 @@
   import { app } from '$lib/state.svelte';
   import { hasMark, hasSpan, selectedDynamic, selectedText } from '$lib/expression';
   import { changesAt } from '$lib/bar-changes';
-  import { KEY_SIGNATURES, TIME_SIGNATURES, keyAt, sameTime, tempoAt, timeAt, timeSignatureFromKey, timeSignatureKey, timeSignatureLabel, type Dynamic, type Mark } from '$lib/music';
+  import { barsLabel, KEY_SIGNATURES, TIME_SIGNATURES, keyAt, sameTime, tempoAt, timeAt, timeSignatureFromKey, timeSignatureKey, timeSignatureLabel, type Dynamic, type Mark } from '$lib/music';
   import { clampTempo } from '$lib/score';
   import NoteIcon from './NoteIcon.svelte';
   import X from '@lucide/svelte/icons/x';
@@ -34,7 +34,7 @@
   const words = $derived(selectedText(parts));
   const bars = $derived(app.barsInHand);
   const barList = $derived(app.currentSheet.staves[0]?.measures.slice(bars.from, bars.to + 1) ?? []);
-  const barLabel = $derived(bars.from === bars.to ? `Bar ${bars.from + 1}` : `Bars ${bars.from + 1}–${bars.to + 1}`);
+  const barLabel = $derived(barsLabel(app.currentSheet, bars.from, bars.to));
   const endingOn = (ending: number) => barList.length > 0 && barList.every(bar => bar.ending === ending);
 
   // Key, time signature and tempo from the first bar in hand on. In bar 1 they are the score's own.
@@ -106,7 +106,7 @@
   </div>
 
   <div class="marks-set changes" role="group" aria-label="Key, time signature and tempo">
-    <span class="marks-title">{only ? barLabel : `From bar ${first + 1}`}</span>
+    <span class="marks-title">{only ? barLabel : `from ${barsLabel(sheet, first)}`}</span>
     <label class={['change', { on: changed.key }]} title="Key signature">
       <span>Key</span><b>{keyName(keyHere)}</b>
       <select aria-label="Key signature" value={chosen('key', String(keyHere))} onchange={event => setKey(event.currentTarget.value)}>
@@ -187,7 +187,12 @@
     gap: 4px;
   }
 
+  .marks-title::first-letter {
+    text-transform: uppercase;
+  }
+
   .marks-title {
+    display: block;
     min-width: 58px;
     color: var(--ink-3);
     font: 600 11px Inter, sans-serif;

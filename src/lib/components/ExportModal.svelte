@@ -192,7 +192,7 @@
     <div class="flex flex-none items-center justify-between gap-3 px-4 pt-3 pb-2">
       <h2 id="export-title" class="font-serif text-[18px] font-semibold text-[var(--ink)]">Export sheet</h2>
       <button
-        class="grid h-8 w-8 place-items-center rounded-md text-[var(--ink-3)] hover:bg-[var(--surface-2)] hover:text-[var(--ink-2)] focus-visible:outline-2 focus-visible:outline-[color:color-mix(in_oklch,_var(--accent)_60%,_transparent)]"
+        class="grid h-10 w-10 place-items-center rounded-md text-[var(--ink-3)] hover:bg-[var(--surface-2)] hover:text-[var(--ink-2)] focus-visible:outline-2 focus-visible:outline-[color:color-mix(in_oklch,_var(--accent)_60%,_transparent)]"
         onclick={onClose}
         aria-label="Close"
       >
@@ -275,7 +275,7 @@
             {#each mixes as mix (mix.key)}
               {const on = $derived(chosenMixes.includes(mix.key))}
               <button
-                class="h-8 rounded-full border px-3 text-[12px] font-semibold transition-colors {on ? 'border-[var(--accent)] bg-[color:color-mix(in_oklch,_var(--accent)_12%,_var(--surface))] text-[var(--ink)]' : 'border-[var(--line)] text-[var(--ink-3)]'}"
+                class="h-10 rounded-full border px-3 text-[12px] font-semibold transition-colors {on ? 'border-[var(--accent)] bg-[color:color-mix(in_oklch,_var(--accent)_12%,_var(--surface))] text-[var(--ink)]' : 'border-[var(--line)] text-[var(--ink-3)]'}"
                 onclick={() => toggleMix(mix.key)}
                 aria-pressed={on}
               >{mix.label}</button>

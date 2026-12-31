@@ -6,6 +6,7 @@ import {
   buildLayout,
   caretFor,
   ledgerYs,
+  barNear,
   measureAt,
   noteAt,
   pitchAt,
@@ -90,6 +91,20 @@ describe('layout from drawn events', () => {
     expect(measureAt(layout, 50, 165)?.staffIndex).toBe(0);
     expect(measureAt(layout, 50, 175)?.staffIndex).toBe(1);
     expect(measureAt(layout, 400, 120)).toBeNull();
+  });
+
+  test('a finger in a line always means one of its bars', () => {
+    const sheet = equalizeMeasureCounts(createNewSheet('T'));
+    const { groups } = buildScoreMusicXml(sheet);
+    const second = { ...drawnMeasure(0, [], 100), measureIndex: 1, left: 1000 };
+    const layout = buildLayout([drawnMeasure(0, [], 100), second, drawnMeasure(1, [], 300)], groups, sheet.staves.map(s => s.id));
+    const { left, width, spacing } = layout.measures[0];
+    const at = (x: number, y: number) => { const geo = barNear(layout, x, y, 12); return geo && [geo.staffIndex, geo.measureIndex]; };
+    expect(at(left + width / 2, 100 + spacing * 9)).toEqual([0, 0]); // on the words under the staff
+    expect(at(left - 30, 110)).toEqual([0, 0]); // on the voice name
+    expect(at(5000, 110)).toEqual([0, 1]); // past the last bar
+    expect(at(left + width / 2, 290)).toEqual([1, 0]);
+    expect(at(left, 100 - spacing * 13)).toBeNull(); // the title
   });
 });
 

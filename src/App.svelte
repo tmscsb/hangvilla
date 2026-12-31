@@ -10,12 +10,11 @@
   import ScoreView from '$lib/components/ScoreView.svelte';
   import EditorPalette from '$lib/components/EditorPalette.svelte';
   import MarksPanel from '$lib/components/MarksPanel.svelte';
-  import BoxSelect from '@lucide/svelte/icons/box-select';
-  import NoteIcon from '$lib/components/NoteIcon.svelte';
+  import PhonePalette from '$lib/components/PhonePalette.svelte';
   import EntryPanel from '$lib/components/EntryPanel.svelte';
   import PlaybackBar from '$lib/components/PlaybackBar.svelte';
   import PhonePlayBar from '$lib/components/PhonePlayBar.svelte';
-    import LyricsBar from '$lib/components/LyricsBar.svelte';
+  import LyricsBar from '$lib/components/LyricsBar.svelte';
   import ScoreSettings from '$lib/components/ScoreSettings.svelte';
   import HarmonizeModal from '$lib/components/HarmonizeModal.svelte';
   import WandSparkles from '@lucide/svelte/icons/wand-sparkles';
@@ -36,13 +35,15 @@
   import EllipsisVertical from '@lucide/svelte/icons/ellipsis-vertical';
   import Plus from '@lucide/svelte/icons/plus';
   import Music from '@lucide/svelte/icons/music';
+  import Play from '@lucide/svelte/icons/play';
+  import Square from '@lucide/svelte/icons/square';
   import X from '@lucide/svelte/icons/x';
   import ZoomIn from '@lucide/svelte/icons/zoom-in';
   import ZoomOut from '@lucide/svelte/icons/zoom-out';
   import Eye from '@lucide/svelte/icons/eye';
   import Pencil from '@lucide/svelte/icons/pencil';
   import ScanLine from '@lucide/svelte/icons/scan-line';
-  import { stopPlayback } from '$lib/playback';
+  import { startPlayback, stopPlayback } from '$lib/playback';
   import { untrack } from 'svelte';
   import { importScore } from '$lib/interchange';
   import { readBackup } from '$lib/backup';
@@ -69,6 +70,12 @@
   const low = $derived(viewportH < 500);
   const phone = $derived(viewportW < 700 || low);
   const editing = $derived(app.mode === 'edit');
+  /** A tablet held upright, or a small window: signs without their names, so that all of them fit. */
+  const narrow = $derived(viewportW < 1000);
+  /** The note keys, which the marks panel covers while it is open. */
+  const keysShown = $derived(app.pianoVisible && !app.marksOpen);
+  /** On its side with note tools open there is no room for the play bar: Play is at the top then. */
+  const barTucked = $derived(low && editing && (app.marksOpen || keysShown || app.lyricEditing));
   /**
    * A phone held upright: the play bar sits at the bottom, under the thumb, in Read and Edit alike,
    * so it never moves when the mode changes; Edit puts its note tools above it.
@@ -82,7 +89,7 @@
   let scrollEl = $state<HTMLElement>();
 
   const keyLabel = $derived(KEY_SIGNATURES.find(key => key.value === sheet.keySignature)?.label.split(' — ')[0] ?? 'C');
-  const metaLine = $derived(`${timeSignatureLabel(sheet.timeSignature)} · ${keyLabel} major · ${sheet.tempo} bpm · ${measureCount(sheet)} bars`);
+  const metaLine = $derived(`${timeSignatureLabel(sheet.timeSignature)} · ${keyLabel} major · ${sheet.tempo} bpm · ${measureCount(sheet)} ${measureCount(sheet) === 1 ? 'bar' : 'bars'}`);
 
   // Switching to another sheet stops the playback of the one before.
   let playedSheetId = app.currentSheetId;
@@ -126,9 +133,6 @@
     }
     if (handleEditorKey(event, { openHelp: () => { helpOpen = true; }, closeOverlays })) event.preventDefault();
   }
-
-  /** The note keys, which the marks panel covers while it is open. */
-  const keysShown = $derived(app.pianoVisible && !app.marksOpen);
 
   function toggleKeys(): void {
     const show = !keysShown;
@@ -230,7 +234,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<div class={['app', { phone, reading: !editing }]}>
+<div class={['app', { phone, narrow, reading: !editing }]}>
   <header class="topbar">
     <button class="hbtn" onclick={() => { app.sidebarOpen = true; }} aria-label="Your scores" title="Your scores"><Menu size={18} /></button>
     {#if !phone}
@@ -254,6 +258,11 @@
       <button class="hbtn" onclick={() => app.redo()} disabled={!app.canRedo} aria-label="Redo" title="Redo (Ctrl+Y)"><Redo2 size={18} /></button>
     {/if}
 
+    {#if barTucked}
+      <button class="hbtn top-play" onclick={() => { if (app.isPlaying) stopPlayback(); else void startPlayback(); }} aria-label={app.isPlaying ? 'Stop' : 'Play from the cursor'}>
+        {#if app.isPlaying}<Square size={15} fill="currentColor" />{:else}<Play size={17} fill="currentColor" />{/if}
+      </button>
+    {/if}
     <div class="mode-switch" role="group" aria-label="Read or edit">
       <button class={{ on: !editing }} aria-pressed={!editing} onclick={() => app.setMode('view')} title="Read and listen: nothing can be changed by accident"><Eye size={16} /><span>Read</span></button>
       <button class={{ on: editing }} aria-pressed={editing} onclick={() => app.setMode('edit')} title="Edit the score (E)"><Pencil size={15} /><span>Edit</span></button>
@@ -286,6 +295,10 @@
             <button role="menuitem" onclick={() => { moreOpen = false; app.openReader(); }}><ScanLine size={16} /> New score from a photo</button>
             <button role="menuitem" onclick={() => { moreOpen = false; app.pageSettingsOpen = true; }}><FileSliders size={16} /> Page layout</button>
             <button role="menuitem" onclick={() => { moreOpen = false; exportOpen = true; }}><Download size={16} /> Export / print</button>
+            <div class="more-menu-view" role="group" aria-label="How the score is shown">
+              <button class={{ on: app.scoreView === 'flow' }} aria-pressed={app.scoreView === 'flow'} onclick={() => app.setScoreView('flow')}>Fill screen</button>
+              <button class={{ on: app.scoreView === 'page' }} aria-pressed={app.scoreView === 'page'} onclick={() => app.setScoreView('page')}>Paper</button>
+            </div>
             <div class="more-menu-zoom">
               <span>Zoom</span>
               <button onclick={() => app.setScoreZoom(app.scoreZoom - 0.1)} aria-label="Smaller"><ZoomOut size={16} /></button>
@@ -300,11 +313,11 @@
       {#if editing}
         {#if readingCheck.current}
           <button class={['hbtn wide', { on: readingCheck.open }]} onclick={() => { readingCheck.open = !readingCheck.open; }} aria-pressed={readingCheck.open} title="Show the photo of the bar you are in">
-            <ScanSearch size={17} /> Compare{readingCheck.remaining ? ` (${readingCheck.remaining})` : ''}
+            <ScanSearch size={17} /> <span>Compare</span>{readingCheck.remaining ? ` (${readingCheck.remaining})` : ''}
           </button>
         {/if}
-        <button class="hbtn wide" onclick={openTrace} title="Type in notes over a photo or PDF"><Camera size={17} /> From picture</button>
-        <button class="hbtn wide" onclick={() => { app.harmonizeOpen = true; }} title="Write alto, tenor and bass under the soprano"><WandSparkles size={17} /> Harmonise</button>
+        <button class="hbtn wide" onclick={openTrace} aria-label="From picture" title="Type in notes over a photo or PDF"><Camera size={17} /> <span>From picture</span></button>
+        <button class="hbtn wide" onclick={() => { app.harmonizeOpen = true; }} aria-label="Harmonise" title="Write alto, tenor and bass under the soprano"><WandSparkles size={17} /> <span>Harmonise</span></button>
         <button class="hbtn" onclick={() => { app.scoreSettingsOpen = true; }} aria-label="Score settings" title="Score settings & staves"><SlidersHorizontal size={17} /></button>
       {/if}
       <button class={['hbtn', { on: app.pageSettingsOpen }]} onclick={() => { app.pageSettingsOpen = !app.pageSettingsOpen; }} aria-pressed={app.pageSettingsOpen} aria-label="Page layout" title="Page layout: margins, sizes, gaps"><FileSliders size={17} /></button>
@@ -315,7 +328,16 @@
 
   <div class={['practice', { empty: bottomBar && !(editing && readingCheck.current && readingCheck.open) }]}>
     {#if !bottomBar}
-      <div class={{ tucked: low && editing && (app.marksOpen || keysShown || app.lyricEditing) }}><PlaybackBar compact={phone} /></div>
+      <div class={['play-row', { tucked: barTucked }]}>
+        <PlaybackBar compact={narrow} />
+        {#if !phone}
+          <div class="zoom" role="group" aria-label="Zoom">
+            <button class="hbtn" onclick={() => app.setScoreZoom(app.scoreZoom - 0.1)} aria-label="Zoom out" title="Smaller (Ctrl + wheel)"><ZoomOut size={16} /></button>
+            <button class="zoom-now" onclick={() => app.setScoreZoom(1)} title="Back to 100%">{Math.round(app.scoreZoom * 100)}%</button>
+            <button class="hbtn" onclick={() => app.setScoreZoom(app.scoreZoom + 0.1)} aria-label="Zoom in" title="Larger (Ctrl + wheel)"><ZoomIn size={16} /></button>
+          </div>
+        {/if}
+      </div>
     {/if}
     {#if editing && readingCheck.current && readingCheck.open}
       <CheckStrip />
@@ -326,42 +348,32 @@
     <div class={['paper', { sheets: app.scoreView === 'page' }]}>
       <div class="paper-head">
         {#if app.scoreView !== 'page'}<h1>{sheet.title}</h1>{/if}
+        {#if !editing}<p class="read-hint">Tap a bar to listen from there</p>{/if}
         <p>{metaLine}{app.pageCount ? ` · ${app.pageCount} ${app.pageCount === 1 ? 'page' : 'pages'}` : ''}</p>
       </div>
       <ScoreView />
-      <div class="paper-foot">
-        {#if editing}
-          <button class="btn btn-small btn-ghost" onclick={() => app.appendMeasure()}><Plus size={14} /> Measure</button>
-        {:else}
-          <span class="read-hint">Tap a bar to listen from there</span>
-        {/if}
-        {#if !phone}
-          <div class="zoom">
-            <button class="btn btn-small btn-ghost btn-icon" onclick={() => app.setScoreZoom(app.scoreZoom - 0.1)} aria-label="Zoom out"><ZoomOut size={15} /></button>
-            <span>{Math.round(app.scoreZoom * 100)}%</span>
-            <button class="btn btn-small btn-ghost btn-icon" onclick={() => app.setScoreZoom(app.scoreZoom + 0.1)} aria-label="Zoom in"><ZoomIn size={15} /></button>
-          </div>
-        {/if}
-      </div>
+      {#if editing}
+        <div class="paper-foot">
+          <button class="btn btn-ghost add-bar" onclick={() => app.appendMeasure()}><Plus size={16} /> Bar at the end</button>
+        </div>
+      {/if}
     </div>
   </main>
 
   {#if editing}
   <footer class={['editor-dock', { 'over-bar': bottomBar }]}>
-    {#if !app.lyricEditing}
+    {#if !app.lyricEditing && !phone}
       <div class="dock-tabs">
-        {#if phone}
-          <button class={['dock-tab', { on: app.selecting }]} onclick={() => app.setSelecting(!app.selecting)} aria-pressed={app.selecting}><BoxSelect size={14} /> Select more</button>
-          <button class={['dock-tab', { on: app.marksOpen }]} onclick={() => app.setMarksOpen(!app.marksOpen)} aria-pressed={app.marksOpen}><NoteIcon kind="mf" size={16} /> Marks</button>
-        {/if}
         <button class="dock-tab" onclick={toggleKeys} aria-pressed={keysShown} title={keysShown ? 'Hide the note keys' : 'Show the note keys'}>
           {#if keysShown}<ChevronDown size={14} /> Hide keys{:else}<ChevronUp size={14} /> Keys{/if}
         </button>
       </div>
     {/if}
     <!-- Typing words on a phone: the note tools are no use, and the keyboard takes half the screen. -->
-    {#if !(phone && app.lyricEditing)}
-      <EditorPalette compact={phone} {low} />
+    {#if !phone}
+      <EditorPalette />
+    {:else if !app.lyricEditing}
+      <PhonePalette {low} {keysShown} onToggleKeys={toggleKeys} />
     {/if}
     {#if app.lyricEditing}
       <LyricsBar {phone} />
@@ -374,7 +386,7 @@
   {/if}
 
   {#if bottomBar}
-    <PhonePlayBar />
+    <PhonePlayBar short={editing && viewportH < 720} />
   {/if}
 </div>
 
@@ -470,7 +482,8 @@
   }
 
   .title {
-    min-width: 0;
+    flex: 0 1 auto;
+    min-width: 60px;
     padding: 6px 6px;
     overflow: hidden;
     border: 0;
@@ -544,10 +557,6 @@
     color: var(--accent);
   }
 
-  .tucked {
-    display: none;
-  }
-
   .phone .mode-switch button {
     justify-content: center;
     min-width: 40px;
@@ -569,9 +578,8 @@
     margin: 0 2px;
   }
 
-  .read-hint {
-    color: var(--ink-3);
-    font: 500 12px Inter, sans-serif;
+  .paper-head .read-hint {
+    font: 500 12.5px Inter, sans-serif;
   }
 
   .spacer {
@@ -642,6 +650,9 @@
     z-index: 31;
     display: grid;
     min-width: 250px;
+    max-height: calc(100dvh - 60px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 6px;
     border: 1px solid var(--line);
     border-radius: 12px;
@@ -671,12 +682,35 @@
     color: var(--accent);
   }
 
+  .more-menu-view {
+    display: flex;
+    margin: 6px 4px 0;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--surface-2);
+  }
+
+  .more-menu-view button {
+    flex: 1;
+    height: 38px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-3);
+    font: 600 13px Inter, sans-serif;
+  }
+
+  .more-menu-view button.on {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+  }
+
   .more-menu-zoom {
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 6px 10px;
-    border-top: 1px solid var(--line);
     color: var(--ink-2);
     font: 500 13px Inter, sans-serif;
   }
@@ -687,8 +721,8 @@
 
   .more-menu-zoom button {
     display: grid;
-    width: 38px;
-    height: 38px;
+    width: 44px;
+    height: 40px;
     place-items: center;
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -720,28 +754,6 @@
 
   .dock-tab:hover {
     color: var(--ink);
-  }
-
-  .dock-tab.on {
-    border-color: var(--accent);
-    background: var(--accent);
-    color: white;
-  }
-
-  .phone .dock-tabs {
-    right: 6px;
-  }
-
-  .phone .dock-tab {
-    height: 36px;
-    padding: 0 12px;
-    color: var(--ink-2);
-    font-size: 13px;
-    touch-action: manipulation;
-  }
-
-  .phone .dock-tab.on {
-    color: white;
   }
 
   .practice {
@@ -803,12 +815,77 @@
     margin-top: 6px;
   }
 
-  .zoom {
+  .add-bar {
+    height: 40px;
+  }
+
+  .play-row {
     display: flex;
     align-items: center;
-    gap: 2px;
-    color: var(--ink-3);
-    font: 500 11px 'JetBrains Mono', monospace;
+  }
+
+  .play-row.tucked {
+    display: none;
+  }
+
+  .play-row > :global(.bar) {
+    flex: 1;
+  }
+
+  .zoom {
+    display: flex;
+    flex: none;
+    align-items: center;
+    padding-right: 8px;
+  }
+
+  .zoom-now {
+    min-width: 46px;
+    height: 34px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-2);
+    font: 600 12px 'JetBrains Mono', monospace;
+    cursor: pointer;
+  }
+
+  .zoom-now:hover {
+    background: var(--surface-2);
+  }
+
+  .top-play {
+    color: var(--accent);
+  }
+
+  /* Fingers, on a tablet too. */
+  @media (pointer: coarse) {
+    .title {
+      min-height: 44px;
+    }
+
+    .hbtn {
+      min-width: 42px;
+      height: 42px;
+    }
+
+    .mode-switch button {
+      height: 38px;
+    }
+
+    .zoom-now {
+      height: 42px;
+    }
+
+    .dock-tab {
+      height: 36px;
+      padding: 0 14px;
+      font-size: 13px;
+    }
+  }
+
+  .narrow .hbtn.wide span {
+    display: none;
   }
 
   .editor-dock {
@@ -825,7 +902,7 @@
   }
 
   .phone .score-scroll {
-    padding: 8px 4px 48px; /* the last line clears the tabs of the dock */
+    padding: 8px 4px 32px;
   }
 
   .phone .paper:not(.sheets) {
@@ -857,12 +934,15 @@
     z-index: 50;
     display: flex;
     max-width: 100vw;
+    visibility: hidden; /* closed, its shadow would lie over the edge of the score */
     transform: translateX(-105%);
-    transition: transform 220ms cubic-bezier(0.4, 0, 0.2, 1);
+    transition: transform 220ms cubic-bezier(0.4, 0, 0.2, 1), visibility 0s 220ms;
   }
 
   .side-drawer.open {
+    visibility: visible;
     transform: none;
+    transition: transform 220ms cubic-bezier(0.4, 0, 0.2, 1);
   }
 
   .notice {

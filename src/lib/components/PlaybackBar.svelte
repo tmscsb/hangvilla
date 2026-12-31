@@ -2,9 +2,9 @@
   import { app } from '$lib/state.svelte';
   import { bpmRange, factorForBpm, practiceBpm } from '$lib/practice-speed';
   import type { OthersLevel } from '$lib/parts';
-  import { setPracticeSpeed, startPlayback, stopPlayback } from '$lib/playback';
+  import { playFromBeginning, setPracticeSpeed, startPlayback, stopPlayback } from '$lib/playback';
   import { focusTargets, partKey, sameFocus, scoreParts } from '$lib/parts';
-  import { tempoAt, verseCount } from '$lib/music';
+  import { barsLabel, tempoAt, verseCount } from '$lib/music';
   import Eye from '@lucide/svelte/icons/eye';
   import EyeOff from '@lucide/svelte/icons/eye-off';
   import Play from '@lucide/svelte/icons/play';
@@ -54,12 +54,9 @@
     else void startPlayback(app.cursorMeasureIndex);
   }
 
-  function playFromStart(): void {
-    if (app.isPlaying) stopPlayback();
-    void startPlayback(0);
-  }
 
   /** The written tempo of the bar being played, or the one playback starts from. */
+  const startBar = $derived(barsLabel(app.currentSheet, app.cursorMeasureIndex));
   const written = $derived(tempoAt(app.currentSheet, app.playingMeasureIndex ?? app.cursorMeasureIndex));
   const bpm = $derived(practiceBpm(written, app.tempoFactor));
   const range = $derived(bpmRange(written));
@@ -67,11 +64,12 @@
 </script>
 
 <div class={['bar', { compact }]} role="toolbar" aria-label="Playback and practice">
-  <button class={['play', { playing: app.isPlaying }]} onclick={play} title={app.isPlaying ? 'Stop (Space)' : `Play from measure ${app.cursorMeasureIndex + 1} (Space)`}>
+  <button class={['play', { playing: app.isPlaying }]} onclick={play} title={app.isPlaying ? 'Stop (Space)' : `Play from ${startBar} (Space)`}>
     {#if app.isPlaying}<Square size={15} fill="currentColor" />{:else}<Play size={16} fill="currentColor" />{/if}
-    {#if !compact}<span>{app.isPlaying ? 'Stop' : `Play${app.cursorMeasureIndex > 0 ? ` from m.${app.cursorMeasureIndex + 1}` : ''}`}</span>{/if}
+    {#if compact && !app.isPlaying && app.cursorMeasureIndex > 0}<span>{startBar}</span>{/if}
+    {#if !compact}<span>{app.isPlaying ? 'Stop' : `Play${app.cursorMeasureIndex > 0 ? ` from ${startBar}` : ''}`}</span>{/if}
   </button>
-  <button class="icon" onclick={playFromStart} title="Play from the beginning" aria-label="Play from the beginning"><SkipBack size={16} /></button>
+  <button class="icon" onclick={playFromBeginning} title="Play from the beginning" aria-label="Play from the beginning"><SkipBack size={16} /></button>
 
   <div class="sep"></div>
 
@@ -197,10 +195,10 @@
   }
 
   .compact .play {
-    width: 38px;
+    min-width: 38px;
     height: 38px;
     justify-content: center;
-    padding: 0;
+    padding: 0 11px;
   }
 
   .play.playing {
@@ -314,7 +312,16 @@
 
   @media (pointer: coarse) {
     .chip {
-      height: 34px;
+      min-width: 40px;
+      height: 38px;
+    }
+
+    .play {
+      height: 40px;
+    }
+
+    .tempo input {
+      height: 38px;
     }
 
     .icon {

@@ -251,7 +251,7 @@
 
   .choice button {
     flex: 1;
-    min-height: 34px;
+    min-height: 38px;
     border: 0;
     border-radius: 7px;
     background: transparent;

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
   import { locateNote } from '$lib/editor';
-  import { notePitchLabel, staffLabel, timeAt, type Duration } from '$lib/music';
+  import { barsLabel, notePitchLabel, staffLabel, timeAt, type Duration } from '$lib/music';
   import NoteIcon from './NoteIcon.svelte';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
@@ -19,14 +19,6 @@
   import Eraser from '@lucide/svelte/icons/eraser';
   import BoxSelect from '@lucide/svelte/icons/box-select';
   import X from '@lucide/svelte/icons/x';
-
-  interface Props {
-    compact?: boolean;
-    /** Hardly any height: only the row that goes with what is open. */
-    low?: boolean;
-  }
-
-  let { compact = false, low = false }: Props = $props();
 
   const DURATIONS: Array<{ value: Duration; label: string; key: string }> = [
     { value: '1', label: 'Whole', key: '7' },
@@ -48,7 +40,7 @@
     const bars = app.selectedBars;
     if (bars) {
       const staves = bars.bottomStaff - bars.topStaff + 1;
-      return `${bars.from === bars.to ? `Bar ${bars.from + 1}` : `Bars ${bars.from + 1}–${bars.to + 1}`}${staves > 1 ? ` · ${staves} staves` : ''}`;
+      return `${barsLabel(app.currentSheet, bars.from, bars.to)}${staves > 1 ? ` · ${staves} staves` : ''}`;
     }
     return app.selectedNoteId ? 'Tap the last one' : 'Tap the first one';
   });
@@ -60,16 +52,15 @@
     const part = staff ? staffLabel(staff, staffIndex) : '—';
     if (app.selectedNoteId && focusNote) {
       const what = focusNote.isRest ? 'Rest' : notePitchLabel(focusNote);
-      return `${what} · ${part} · m.${(focus?.measureIndex ?? 0) + 1}`;
+      return `${what} · ${part} · ${barsLabel(sheet, focus?.measureIndex ?? 0)}`;
     }
-    if (app.measureSelected) return `${part} · measure ${app.cursorMeasureIndex + 1} selected`;
-    return `${part} · m.${app.cursorMeasureIndex + 1}${app.selectedVoice === 2 ? ' · voice 2' : ''}`;
+    if (app.measureSelected) return `${part} · ${barsLabel(sheet, app.cursorMeasureIndex)} selected`;
+    return `${part} · ${barsLabel(sheet, app.cursorMeasureIndex)}${app.selectedVoice === 2 ? ' · voice 2' : ''}`;
   });
 
 </script>
 
-{#if !(low && app.marksOpen)}
-<div class={['palette', { compact }]} role="toolbar" aria-label="Note input">
+<div class="palette" role="toolbar" aria-label="Note input">
   <div class="group durations">
     {#each DURATIONS as duration (duration.value)}
       <button
@@ -86,21 +77,29 @@
     <button class={['tool', { on: app.isTriplet }]} onclick={() => app.run({ kind: 'triplet' })} title="Triplet (Ctrl+3)" aria-label="Triplet" aria-pressed={app.isTriplet}>
       <NoteIcon kind="triplet" />
     </button>
-  </div>
-
-  <div class="group">
     <button class="tool" onclick={() => app.run({ kind: 'rest' })} title="Rest (0)" aria-label="Enter rest">
       <NoteIcon kind="rest" />
     </button>
+    {#if !timeAt(app.currentSheet, focus?.measureIndex ?? app.cursorMeasureIndex)}
+      <button class="tool wide" onclick={() => app.run({ kind: 'barline' })} title="End the measure here (|)"><span>Bar line</span></button>
+    {/if}
+  </div>
+
+  {#if app.measureSelected}
+    <!-- Bars in hand: their tools take the place of a note's, so the score does not move. -->
+    <div class="group">
+      <button class="tool" onclick={() => app.run({ kind: 'transpose', semitones: 1 })} title="These bars up a semitone (↑)" aria-label="Pitch up"><ArrowUp size={17} /></button>
+      <button class="tool" onclick={() => app.run({ kind: 'transpose', semitones: -1 })} title="These bars down a semitone (↓)" aria-label="Pitch down"><ArrowDown size={17} /></button>
+      {@render selectionTools()}
+    </div>
+  {:else}
+  <div class="group">
     <button class={['tool', { on: !!focusNote?.tie }]} onclick={() => app.run({ kind: 'tie' })} disabled={!hasFocusPitch} title="Tie (+)" aria-label="Tie">
       <NoteIcon kind="tie" />
     </button>
     <button class={['tool', { on: focusNote?.accidental === '#' }]} onclick={() => { app.run({ kind: 'accidental', accidental: '#' }); }} disabled={!hasFocusPitch} title="Sharp (#)" aria-label="Sharp"><NoteIcon kind="sharp" /></button>
     <button class={['tool', { on: focusNote?.accidental === 'b' }]} onclick={() => { app.run({ kind: 'accidental', accidental: 'b' }); }} disabled={!hasFocusPitch} title="Flat (-)" aria-label="Flat"><NoteIcon kind="flat" /></button>
     <button class={['tool', { on: focusNote?.accidental === 'n' }]} onclick={() => { app.run({ kind: 'accidental', accidental: 'n' }); }} disabled={!hasFocusPitch} title="Natural (=)" aria-label="Natural"><NoteIcon kind="natural" /></button>
-    {#if !timeAt(app.currentSheet, focus?.measureIndex ?? app.cursorMeasureIndex)}
-      <button class="tool wide" onclick={() => app.run({ kind: 'barline' })} title="End the measure here (|)"><span>Bar line</span></button>
-    {/if}
   </div>
 
   <div class="group">
@@ -110,6 +109,7 @@
     <button class="tool" onclick={() => { app.run({ kind: 'move', direction: 1 }); }} title="Next note (→)" aria-label="Next note"><ArrowRight size={17} /></button>
     <button class="tool" onclick={() => app.run({ kind: 'backspace' })} title="Delete (Del / Backspace)" aria-label="Delete note"><Delete size={17} /></button>
   </div>
+  {/if}
 
   <div class="group">
     <button class={['tool wide', { on: app.chordMode }]} onclick={() => { app.run({ kind: 'chordMode' }); }} title="Chord: new notes stack on the last one (or Shift + letter)" aria-pressed={app.chordMode}>
@@ -127,30 +127,20 @@
     </button>
   </div>
 
-  {#if !compact}
-    <div class="group">
-      <button class={['tool wide', { on: app.selecting }]} aria-pressed={app.selecting} onclick={() => app.setSelecting(!app.selecting)} title="Tap another note or bar to select everything up to it (Shift+click, Shift+arrows)">
-        <BoxSelect size={16} /><span>Select more</span>
-      </button>
-      <button class={['tool wide', { on: app.marksOpen }]} aria-pressed={app.marksOpen} onclick={() => app.setMarksOpen(!app.marksOpen)} title="Dynamics, slurs, fermatas, words, repeats, endings, and another key, time or tempo from a bar on (M)">
-        <NoteIcon kind="mf" size={18} /><span>Marks</span>
-      </button>
-    </div>
-    {#if showSelection}
-      <div class="group">{@render selectionTools()}</div>
-    {/if}
+  <div class="group">
+    <button class={['tool wide', { on: app.selecting }]} aria-pressed={app.selecting} onclick={() => app.setSelecting(!app.selecting)} title="Tap another note or bar to select everything up to it (Shift+click, Shift+arrows)">
+      <BoxSelect size={16} /><span>Select more</span>
+    </button>
+    <button class={['tool wide', { on: app.marksOpen }]} aria-pressed={app.marksOpen} onclick={() => app.setMarksOpen(!app.marksOpen)} title="Dynamics, slurs, fermatas, words, repeats, endings, and another key, time or tempo from a bar on (M)">
+      <NoteIcon kind="mf" size={18} /><span>Marks</span>
+    </button>
+  </div>
+  {#if showSelection && !app.measureSelected}
+    <div class="group">{@render selectionTools()}</div>
   {/if}
 
   <div class="pal-status" aria-live="polite">{status}</div>
 </div>
-{/if}
-
-{#if showSelection && compact}
-  <div class="palette compact measure-row" role="toolbar" aria-label="Selection">
-    <span class="row-label">{selectionLabel}</span>
-    {@render selectionTools()}
-  </div>
-{/if}
 
 {#snippet selectionTools()}
   <button class="tool" disabled={!canCopy} onclick={() => void app.copyToClipboard()} title="Copy (Ctrl+C)" aria-label="Copy"><Copy size={16} /></button>
@@ -169,20 +159,8 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 10px;
-    padding: 6px 10px;
-  }
-
-  .palette.compact {
-    flex-wrap: nowrap;
     gap: 6px;
-    overflow-x: auto;
-    padding: 6px 8px;
-    scrollbar-width: none;
-  }
-
-  .palette.compact::-webkit-scrollbar {
-    display: none;
+    padding: 6px 10px;
   }
 
   .group {
@@ -261,7 +239,7 @@
   }
 
   .pal-status {
-    flex: 1 1 140px;
+    flex: 1 1 0; /* takes what is left, so a selection does not add a row and push the score away */
     min-width: 0;
     overflow: hidden;
     color: var(--ink-3);
@@ -269,34 +247,6 @@
     text-align: right;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .compact .pal-status {
-    flex: none;
-    padding-right: 6px;
-    text-align: left;
-  }
-
-  .measure-row {
-    border-top: 1px dashed var(--line);
-  }
-
-  /* All of it fits on a phone: the label takes two lines before a button is pushed off. */
-  .palette.measure-row {
-    gap: 2px;
-  }
-
-  .measure-row .tool {
-    flex: 0 1 46px;
-    min-width: 36px;
-    padding: 0;
-  }
-
-  .row-label {
-    flex: 1 1 0;
-    min-width: 60px;
-    color: var(--ink-3);
-    font: 600 11px/1.25 Inter, sans-serif;
   }
 
   @media (pointer: coarse) {
@@ -314,11 +264,6 @@
       font-size: 13px;
     }
 
-    .measure-row .tool {
-      min-width: 36px;
-    }
-
-    .row-label,
     .pal-status {
       font-size: 12px;
     }

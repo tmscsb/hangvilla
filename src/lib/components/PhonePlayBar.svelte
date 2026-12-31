@@ -6,9 +6,9 @@
    */
   import { app } from '$lib/state.svelte';
   import { bpmChoices, bpmRange, factorForBpm, nudgedBpm, practiceBpm } from '$lib/practice-speed';
-  import { setPracticeSpeed, startPlayback, stopPlayback } from '$lib/playback';
+  import { playFromBeginning, setPracticeSpeed, startPlayback, stopPlayback } from '$lib/playback';
   import { focusTargets, partKey, sameFocus, scoreParts, type OthersLevel } from '$lib/parts';
-  import { tempoAt, verseCount } from '$lib/music';
+  import { barsLabel, tempoAt, verseCount } from '$lib/music';
   import Play from '@lucide/svelte/icons/play';
   import Square from '@lucide/svelte/icons/square';
   import SkipBack from '@lucide/svelte/icons/skip-back';
@@ -20,6 +20,13 @@
   import Plus from '@lucide/svelte/icons/plus';
   import X from '@lucide/svelte/icons/x';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
+
+  interface Props {
+    /** Editing on a short screen: only the playback row, the score needs the height. */
+    short?: boolean;
+  }
+
+  let { short = false }: Props = $props();
 
   const targets = $derived(focusTargets(app.currentSheet));
   const focused = $derived(app.playbackFocus !== 'all');
@@ -56,6 +63,7 @@
   }
 
   /** The written tempo of the bar being played, or the one playback starts from. */
+  const startBar = $derived(barsLabel(app.currentSheet, app.cursorMeasureIndex));
   const written = $derived(tempoAt(app.currentSheet, app.playingMeasureIndex ?? app.cursorMeasureIndex));
   const bpm = $derived(practiceBpm(written, app.tempoFactor));
   const range = $derived(bpmRange(written));
@@ -73,10 +81,6 @@
     else void startPlayback(app.cursorMeasureIndex);
   }
 
-  function playFromStart(): void {
-    if (app.isPlaying) stopPlayback();
-    void startPlayback(0);
-  }
 </script>
 
 <section class="ppb" aria-label="Playback and practice">
@@ -141,6 +145,7 @@
     </div>
   {/if}
 
+  {#if !short}
   <div class="ppb-row ppb-parts-row">
     <div class="ppb-parts" role="group" aria-label="Part to practise">
       <button class={{ on: !focused }} onclick={() => app.setPlaybackFocus('all')} aria-pressed={!focused} title="Everyone at full volume">All</button>
@@ -162,13 +167,14 @@
     {/if}
   </div>
 
+  {/if}
   <div class="ppb-row ppb-transport" role="toolbar" aria-label="Playback">
-    <button class="ppb-tile" onclick={playFromStart} aria-label="Play from the start">
+    <button class="ppb-tile" onclick={playFromBeginning} aria-label="Play from the start">
       <SkipBack size={18} /><span>Start</span>
     </button>
-    <button class={['ppb-play', { playing: app.isPlaying }]} onclick={play} title={app.isPlaying ? 'Stop' : `Play from bar ${app.cursorMeasureIndex + 1}`}>
+    <button class={['ppb-play', { playing: app.isPlaying }]} onclick={play} title={app.isPlaying ? 'Stop' : `Play from ${startBar}`}>
       {#if app.isPlaying}<Square size={16} fill="currentColor" />{:else}<Play size={18} fill="currentColor" />{/if}
-      <span>{app.isPlaying ? 'Stop' : 'Play'}</span>
+      <span class="ppb-play-name">{app.isPlaying ? 'Stop' : 'Play'}{#if !app.isPlaying && app.cursorMeasureIndex > 0}<small>{startBar}</small>{/if}</span>
     </button>
     <button class={['ppb-tile', { open: panel === 'speed', changed: !asWritten }]} onclick={() => toggle('speed')} aria-expanded={panel === 'speed'} aria-label={`Speed: ${bpm} bpm`}>
       <b class="ppb-tile-value">{bpm}</b><span>bpm <ChevronUp class="ppb-caret" size={12} /></span>
@@ -335,6 +341,18 @@
     font-size: 15px;
     font-weight: 700;
     box-shadow: 0 3px 10px color-mix(in oklch, var(--accent) 28%, transparent);
+  }
+
+  .ppb-play-name {
+    display: grid;
+    line-height: 1.1;
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  .ppb-play-name small {
+    font-size: 11px;
+    font-weight: 600;
   }
 
   .ppb-play.playing {

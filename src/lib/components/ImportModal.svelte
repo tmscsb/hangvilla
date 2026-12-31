@@ -80,7 +80,7 @@
     <div class="flex items-center justify-between gap-3 mb-4">
       <h2 id="import-title" class="font-serif text-[18px] font-semibold text-[var(--ink)]">Import a score</h2>
       <button
-        class="grid h-8 w-8 place-items-center rounded-md text-[var(--ink-3)] hover:bg-[var(--surface-2)] hover:text-[var(--ink-2)]"
+        class="grid h-10 w-10 place-items-center rounded-md text-[var(--ink-3)] hover:bg-[var(--surface-2)] hover:text-[var(--ink-2)]"
         onclick={onClose}
         aria-label="Close"
       >
