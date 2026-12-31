@@ -3,7 +3,7 @@
   import { SupersededDraw, createScoreDisplay, type ScoreDisplay } from '$lib/engraving';
   import type { Sheet, Staff } from '$lib/music';
 
-  /** Read-only preview of a single staff (used by the picture tracer). */
+  /** Read-only preview of a single staff (used by the picture tracer and for a melody just heard). */
   interface Props {
     staff: Staff;
     sheet: Sheet;
@@ -47,7 +47,7 @@
   }
 </script>
 
-<div class="preview" bind:this={hostEl} aria-label="Preview of the traced staff"></div>
+<div class="preview" bind:this={hostEl} aria-label="Preview of the staff"></div>
 {#if error}<p class="preview-error">{error}</p>{/if}
 
 <style>

@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'path';
+import { melodyFromAudio } from 'melody-from-audio/vite';
 import { AI_PAGE_GUIDE } from './src/lib/assistant-guide';
 
 /** Every file under `dir`, as paths relative to it. */
@@ -110,6 +111,7 @@ export default defineConfig({
   plugins: [
     noteReaderModels(),
     assistantGuide(),
+    melodyFromAudio(),
     tailwindcss(),
     svelte(),
     serviceWorker(),

@@ -21,6 +21,7 @@
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import PencilLine from '@lucide/svelte/icons/pencil-line';
   import ScanLine from '@lucide/svelte/icons/scan-line';
+  import Mic from '@lucide/svelte/icons/mic';
   import MonitorDown from '@lucide/svelte/icons/monitor-down';
   import ArrowDownAZ from '@lucide/svelte/icons/arrow-down-a-z';
   import Clock from '@lucide/svelte/icons/clock';
@@ -303,6 +304,7 @@
     <div class="import-actions">
       <button class="btn btn-small btn-ghost" onclick={() => app.openReader()}><ScanLine size={14} strokeWidth={1.8} />From a photo</button>
       <button class="btn btn-small btn-ghost" onclick={() => { app.importOpen = true; }}><Upload size={14} strokeWidth={1.8} />From a file</button>
+      <button class="btn btn-small btn-ghost" onclick={() => app.openMelody()}><Mic size={14} strokeWidth={1.8} />From a hum or a recording</button>
     </div>
 
     {#if folder.supported}
@@ -659,6 +661,7 @@
   .new-sheet,
   .import-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 7px;
   }
 
@@ -710,7 +713,7 @@
   }
 
   .import-actions :global(button) {
-    flex: 1;
+    flex: 1 1 40%;
     height: 36px;
   }
 

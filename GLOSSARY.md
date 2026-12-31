@@ -113,6 +113,14 @@ Edit adds the note keys, undo and everything that changes it.
 itself, with homr's model (`omr-models/README.md`). Its result per page is **page
 symbols**; they become a score in a chosen layout, key and time without reading again.
 
+**Melody listener** (`src/lib/melody`, the package `melody-from-audio`): finds the tune in a hum, a
+whistle, singing or a recording, on the device itself; nobody says which of these it is. The package
+hears notes in seconds, a tempo, a time and the beats; `score-from-melody.ts` writes them as one
+soprano staff, on eighths or sixteenths, in the octave where sopranos sing. What the user corrects
+(key, time, upbeat, beat) is written again from the same notes without listening again.
+- *Session* (`session.svelte.ts`): one visit to the dialog: the hum or file, the question before a
+  download, the waiting, what was heard. A hum is kept until another replaces it or the dialog closes.
+
 **Reading check** (`reading-check.svelte.ts`): for a score read from photos, where each
 bar is on the photos and what the reader was unsure about there. The **Compare** strip
 shows the photo of the bar the cursor is in.

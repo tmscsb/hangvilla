@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, type Component } from 'svelte';
   import { app } from '$lib/state.svelte';
   import { findLinkedSheet, scoreFromPageLink, sheetFromLink } from '$lib/interchange';
   import { playMidi } from '$lib/audio';
@@ -42,6 +42,7 @@
   import Eye from '@lucide/svelte/icons/eye';
   import Pencil from '@lucide/svelte/icons/pencil';
   import ScanLine from '@lucide/svelte/icons/scan-line';
+  import Mic from '@lucide/svelte/icons/mic';
   import { stopPlayback } from '$lib/playback';
   import { untrack } from 'svelte';
   import { importScore } from '$lib/interchange';
@@ -119,7 +120,7 @@
       return;
     }
     if (app.importOpen) return; // the dialog handles its own keys
-    if (app.readerOpen) return;
+    if (app.readerOpen || app.melodyOpen) return;
     if (helpOpen || exportOpen || app.scoreSettingsOpen || app.harmonizeOpen || app.sidebarOpen) {
       if (event.key === 'Escape') { closeOverlays(); event.preventDefault(); }
       return;
@@ -182,8 +183,18 @@
     };
   });
 
+  /** Fetched when it is first opened: most visits never need it. */
+  let MelodyModal = $state.raw<Component | null>(null);
+  $effect(() => {
+    if (!app.melodyOpen || MelodyModal) return;
+    import('$lib/components/MelodyModal.svelte').then(module => { MelodyModal = module.default; }, () => {
+      app.closeMelody();
+      app.notify('This part of Hangvilla could not be loaded. Check the connection and try again.', 'warn');
+    });
+  });
+
   onMount(() => {
-    pwa.busy = () => app.isPlaying || app.traceOpen || app.readerOpen || app.lyricEditing || app.importOpen || app.scoreSettingsOpen || app.harmonizeOpen || exportOpen;
+    pwa.busy = () => app.isPlaying || app.traceOpen || app.readerOpen || app.melodyOpen || app.lyricEditing || app.importOpen || app.scoreSettingsOpen || app.harmonizeOpen || exportOpen;
     pwa.start();
     if (scrollEl) restoreScroll(scrollEl);
     onFilesOpened(files => { void receiveFiles(files); });
@@ -284,6 +295,7 @@
               <button role="menuitem" onclick={() => { moreOpen = false; readingCheck.open = !readingCheck.open; }}><ScanSearch size={16} /> {readingCheck.open ? 'Hide the photo' : `Compare with the photo${readingCheck.remaining ? ` (${readingCheck.remaining})` : ''}`}</button>
             {/if}
             <button role="menuitem" onclick={() => { moreOpen = false; app.openReader(); }}><ScanLine size={16} /> New score from a photo</button>
+            <button role="menuitem" onclick={() => { moreOpen = false; app.openMelody(); }}><Mic size={16} /> New score from a hum</button>
             <button role="menuitem" onclick={() => { moreOpen = false; app.pageSettingsOpen = true; }}><FileSliders size={16} /> Page layout</button>
             <button role="menuitem" onclick={() => { moreOpen = false; exportOpen = true; }}><Download size={16} /> Export / print</button>
             <div class="more-menu-zoom">
@@ -434,6 +446,7 @@
 
 <TraceImageOverlay />
 <ReadPageModal />
+{#if app.melodyOpen && MelodyModal}<MelodyModal />{/if}
 
 <style>
   .app {

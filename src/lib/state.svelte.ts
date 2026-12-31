@@ -1137,6 +1137,18 @@ export class AppState {
     this.readerFiles = [];
   }
 
+  /** The "New score from a hum or a recording" dialog. */
+  melodyOpen = $state(false);
+
+  openMelody(): void {
+    this.melodyOpen = true;
+    this.sidebarOpen = false;
+  }
+
+  closeMelody(): void {
+    this.melodyOpen = false;
+  }
+
   // ───────────────────────────── reference tracing
 
   openTrace(): void {

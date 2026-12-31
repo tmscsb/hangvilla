@@ -10,6 +10,9 @@
  * - Big files only some people need (the note reader's engine) are kept the first time
  *   they are fetched. The reader's models are not cached here: the app keeps them in its
  *   own files (see src/lib/omr/models.ts).
+ * - What "New score from a hum" downloads, its models and its engine, is kept by the package
+ *   melody-from-audio in a cache of its own. This worker neither keeps a second copy nor clears
+ *   that cache: the user sees and deletes those files in the app.
  * - Photos or PDFs shared to Hangvilla from another app are parked for the app to pick up.
  */
 /* global VERSION, PRECACHE_URLS */
@@ -131,6 +134,7 @@ self.addEventListener('fetch', event => {
     return;
   }
   if (url.pathname.startsWith('/omr/')) return; // the app stores the models itself
+  if (/^\/assets\/ort-wasm[^/]*\.wasm$/.test(url.pathname)) return; // melody-from-audio stores its engine itself
 
   // Opening the app (any address without a file name); a file such as /llms.txt is itself.
   if (request.mode === 'navigate' && !/\.[a-z0-9]+$/i.test(url.pathname)) {

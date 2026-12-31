@@ -1,0 +1,193 @@
+/**
+ * From a melody that was heard (melody-from-audio: notes in seconds, a tempo, a time, the beats)
+ * to a score: one soprano staff, on eighths, or on sixteenths when the tune has them. Pure: the same
+ * recording is counted again when the user picks another key, time or tempo.
+ */
+import { clockOf, type Heard } from 'melody-from-audio';
+import { genId, midiToNoteInKey, type Measure, type Note, type Sheet } from '$lib/music';
+import { splitRest } from '$lib/notation';
+import { clampTempo } from '$lib/score';
+
+/** The times a melody can be counted in; the beat that is heard is their quarter. */
+export const MELODY_TIMES: Array<[number, number]> = [[4, 4], [3, 4], [2, 4]];
+
+export interface MelodyChoices {
+  title: string;
+  /** What the user picked instead of what was heard. */
+  keySignature?: number;
+  timeSignature?: [number, number];
+  /** The heard tempo, or half or twice that. */
+  tempo?: number;
+  /** Beats before the first bar line, 0 for none; without beats that were heard nobody else can know. */
+  pickup?: number;
+}
+
+export interface MelodyScore {
+  sheet: Sheet;
+  bars: number;
+  /** How many octaves higher than it was sung the melody is written (lower: below 0). */
+  octaves: number;
+}
+
+/** A note on the grid, in quarter beats; `held` is its length as it was sung. */
+interface Placed {
+  midi: number;
+  at: number;
+  beats: number;
+  held: number;
+}
+
+export function heardTime(heard: Heard): [number, number] {
+  return heard.meter ? (heard.meter.split('/').map(Number) as [number, number]) : [4, 4];
+}
+
+export function scoreFromMelody(heard: Heard, choices: MelodyChoices): MelodyScore {
+  const timeSignature = choices.timeSignature ?? heardTime(heard);
+  const tempo = choices.tempo ?? heard.tempo;
+  const bar = (timeSignature[0] / timeSignature[1]) * 4;
+  const octaves = octavesToSoprano(heard.notes.map(note => note.pitch));
+  const placed = place(heard, tempo, bar);
+  const keySignature = choices.keySignature ?? findKey(placed);
+
+  // Whole bars of silence before the tune are not part of it.
+  const lead = choices.pickup === undefined ? placed[0].at - Math.floor(placed[0].at / bar) * bar : (bar - choices.pickup) % bar;
+  // Beginning late in a bar is a pickup; beginning a little after its line is a rest.
+  const pickup = choices.pickup ?? (lead >= bar / 2 ? bar - lead : 0);
+  const shift = placed[0].at - (pickup ? 0 : lead);
+  const writer = barWriter(bar, pickup);
+  for (const note of placed) {
+    writer.rest(note.at - shift);
+    const { name, accidental, octave } = midiToNoteInKey(note.midi + octaves * 12, keySignature);
+    writer.note({ noteName: name, accidental, octave }, note.beats);
+  }
+  const measures = writer.end();
+  return {
+    sheet: {
+      id: genId(),
+      title: choices.title,
+      timeSignature,
+      keySignature,
+      tempo: clampTempo(Math.round(tempo)),
+      ...(pickup ? { pickup } : {}),
+      staves: [{ id: genId(), clef: 'treble', choirVoice: 'soprano', measures }],
+    },
+    bars: measures.length,
+    octaves,
+  };
+}
+
+// ─────────────────────────────────────────────────────────── time
+
+const EIGHTH = 0.5;
+const SIXTEENTH = 0.25;
+/** Sung shorter than this (in beats), a note is a slide into its neighbour or an ornament. */
+const SHORTEST = 0.2;
+/** This many notes may fall together on the eighths before sixteenths are written: slips, not the tune. */
+const FEW = 1;
+/** A silence of at least this many beats is a rest; a shorter one is a breath. */
+const REST = 1;
+
+function place({ notes, beats }: Heard, tempo: number, bar: number): Placed[] {
+  const clock = clockOf(notes, { tempo, beats, bar });
+  const sung = notes.map(note => ({ midi: note.pitch, at: clock(note.start), held: clock(note.end) - clock(note.start) }));
+  const on = (grid: number) => sung.map(note => ({ ...note, at: Math.round(note.at / grid) * grid }));
+
+  const eighths = on(EIGHTH);
+  const together = eighths.filter((note, index) => index > 0 && note.at <= eighths[index - 1].at && Math.min(note.held, eighths[index - 1].held) >= SHORTEST);
+  const grid = together.length > FEW ? SIXTEENTH : EIGHTH;
+
+  const placed: Placed[] = [];
+  for (const note of grid === EIGHTH ? eighths : on(grid)) {
+    const last = placed[placed.length - 1];
+    // People let go a little early: a length is rounded up rather than down.
+    const next = { ...note, beats: Math.max(grid, Math.round(note.held / grid + 0.35) * grid) };
+    if (!last || next.at > last.at) placed.push(next);
+    else if (next.held > last.held) placed[placed.length - 1] = { ...next, at: last.at };
+  }
+  // A note lasts until the next one, unless there is a real silence between them.
+  for (let index = 0; index + 1 < placed.length; index++) {
+    const room = placed[index + 1].at - placed[index].at;
+    if (room - placed[index].beats < REST) placed[index].beats = room;
+  }
+  return placed;
+}
+
+/** Writes one voice bar by bar: a note over a bar line becomes tied ones, an all-silent bar stays empty. */
+function barWriter(bar: number, pickup: number) {
+  const measures: Measure[] = [];
+  let at = 0;
+  let current: Note[] = [];
+  let room = pickup || bar;
+
+  const add = (beats: number, note: (last: boolean) => Partial<Note>) => {
+    for (let left = beats; left > 1e-6;) {
+      const taken = Math.min(left, room);
+      left -= taken;
+      const parts = splitRest(taken);
+      parts.forEach((part, index) => current.push({
+        id: genId(), noteName: 'B', accidental: '', octave: 4, isRest: true, ...part, ...note(left < 1e-6 && index === parts.length - 1),
+      }));
+      at += taken;
+      room -= taken;
+      if (room < 1e-6) {
+        measures.push({ id: genId(), notes: current.every(entry => entry.isRest) ? [] : current });
+        current = [];
+        room = bar;
+      }
+    }
+  };
+  return {
+    /** Silence up to this beat. */
+    rest: (until: number) => add(until - at, () => ({})),
+    note: (pitch: Pick<Note, 'noteName' | 'accidental' | 'octave'>, beats: number) => add(beats, last => ({ ...pitch, isRest: false, ...(last ? {} : { tie: true }) })),
+    end: () => {
+      if (current.length) add(room, () => ({}));
+      return measures;
+    },
+  };
+}
+
+// ─────────────────────────────────────────────────────────── pitch
+
+/** Where the middle of a soprano's tune lies, and how far from it a tune may lie as it is. */
+const SOPRANO_MIDDLE = 71;
+const SOPRANO_REACH = 9;
+
+function octavesToSoprano(pitches: number[]): number {
+  const sorted = [...pitches].sort((a, b) => a - b);
+  const off = SOPRANO_MIDDLE - sorted[Math.floor(sorted.length / 2)];
+  return Math.abs(off) <= SOPRANO_REACH ? 0 : Math.round(off / 12) || 0;
+}
+
+const MAJOR = [0, 2, 4, 5, 7, 9, 11];
+/** What a strange note costs, by how long it is; the raised sixth and seventh of a minor tune cost less. */
+const RAISED_COST = 0.6;
+/**
+ * What it is worth that the tune ends on the first note of the key, as a share of all its beats:
+ * enough to choose between keys that fit alike, too little to outweigh a note that does not.
+ */
+const HOME_MAJOR = 0.04;
+const HOME_MINOR = 0.025;
+
+/** The key signature that fits the notes best; of several that do, the one the tune comes to rest in. */
+export function findKey(notes: Array<{ midi: number; beats: number }>): number {
+  const total = notes.reduce((sum, note) => sum + note.beats, 0) || 1;
+  const last = notes[notes.length - 1];
+  let best = 0;
+  let bestScore = -Infinity;
+  // The simplest signature first: a later one has to fit better.
+  for (const fifths of [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6]) {
+    const tonic = (((fifths * 7) % 12) + 12) % 12;
+    const degree = (midi: number) => (((midi - tonic) % 12) + 12) % 12;
+    for (const mode of ['major', 'minor'] as const) {
+      const cost = notes.reduce((sum, note) => {
+        const step = degree(note.midi);
+        if (MAJOR.includes(step)) return sum;
+        return sum + note.beats * (mode === 'minor' && (step === 6 || step === 8) ? RAISED_COST : 1);
+      }, 0) / total;
+      const home = last && degree(last.midi) === (mode === 'major' ? 0 : 9) ? (mode === 'major' ? HOME_MAJOR : HOME_MINOR) : 0;
+      if (home - cost > bestScore + 1e-9) [best, bestScore] = [fifths, home - cost];
+    }
+  }
+  return best;
+}
