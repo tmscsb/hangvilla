@@ -4,7 +4,7 @@ import { SONGS } from '../fixtures/songs';
 import { measureCapacity, noteDurationBeats, notePitchLabel, noteToMidiInKey, type Sheet } from '../music';
 import { normalizeSheet } from '../score';
 import { decodeSheet } from '../sheet-url';
-import { findKey, scoreFromMelody, upbeatAt, upbeats } from './score-from-melody';
+import { findKey, scoreFromMelody, upbeatAt } from './score-from-melody';
 
 /** Notes as [pitch, start, length] in beats, sung at 120 a minute over beats that were heard. */
 function heard(notes: Array<[pitch: number, at: number, beats: number]>, extra: Partial<Heard> = {}): Heard {
@@ -46,6 +46,8 @@ describe('scoreFromMelody', () => {
   test('a note over the bar line becomes two tied ones', () => {
     const { sheet } = scoreFromMelody(heard([[72, 0, 3], [74, 3, 3], [72, 6, 2]]), { title: '' });
     expect(written(sheet)).toEqual(['C5:h. D5:q~', 'D5:h C5:h']);
+    // … but not the last one, held a little too long.
+    expect(written(scoreFromMelody(heard([[72, 0, 2], [74, 2, 2.5]]), { title: '' }).sheet)).toEqual(['C5:h D5:h']);
   });
 
   test('a tune that begins before the bar line gets a pickup bar, one that begins just after it a rest', () => {
@@ -79,11 +81,6 @@ describe('scoreFromMelody', () => {
     expect(written(scoreFromMelody(one, { title: '' }).sheet)).toEqual(['C5:e. D5:s E5:q F5:h']);
     const first = heard([[72, 0, 0.24], [74, 0.24, 0.76], [76, 1, 1], [77, 2, 2]]);
     expect(written(scoreFromMelody(first, { title: '' }).sheet)).toEqual(['C5:s D5:e. E5:q F5:h']);
-  });
-
-  test('the choices offered for an upbeat are shorter than the bar, in half beats', () => {
-    expect(upbeats([2, 4])).toEqual([0.5, 1, 1.5]);
-    expect(upbeats([4, 4]).at(-1)).toBe(3.5);
   });
 
   test('another count of the beats keeps the upbeat where it can', () => {
@@ -130,6 +127,19 @@ describe('scoreFromMelody', () => {
     const slow = scoreFromMelody(tune, { title: '', tempo: 60 });
     expect(slow.sheet.tempo).toBe(60);
     expect(written(slow.sheet)).toEqual(['C5:e D5:e E5:e F5:e G5:q r:q']);
+  });
+
+  test('a beat heard twice as fast as it was sung is counted once', () => {
+    const quarters: Array<[number, number, number]> = [[72, 0, 2], [72, 2, 2], [74, 4, 2], [76, 6, 2], [76, 8, 3], [74, 11, 1], [72, 12, 4]];
+    const fast = { tempo: 184, meter: null, beats: { beats: Array.from({ length: 40 }, (_, i) => (i * 60) / 184), downbeats: [0] } };
+    const sung = (notes: typeof quarters) => heard([], { ...fast, notes: notes.map(([pitch, at, beats]) => ({ pitch, start: (at * 60) / 184, end: ((at + beats) * 60) / 184 })) });
+    const { sheet } = scoreFromMelody(sung(quarters), { title: '' });
+    expect(sheet.tempo).toBe(92);
+    expect(written(sheet)).toEqual(['C5:q C5:q D5:q E5:q', 'E5:q. D5:e C5:h']);
+    // A tune that is really that fast has notes shorter than its beat, or is a waltz.
+    const quick = quarters.map(([pitch, at, beats]): [number, number, number] => [pitch, at / 4, beats / 4]);
+    expect(scoreFromMelody(sung(quick), { title: '' }).sheet.tempo).toBe(184);
+    expect(scoreFromMelody({ ...sung(quarters), meter: '3/4' }, { title: '' }).sheet.tempo).toBe(184);
   });
 
   test('without beats the tempo leads, from the first note on', () => {

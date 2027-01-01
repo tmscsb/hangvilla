@@ -13,7 +13,7 @@
   import { playPreview, stopPlayback } from '$lib/playback';
   import { LONGEST_HUM, MelodySession } from '$lib/melody/session.svelte';
   import { restMicContext } from '$lib/melody/mic-sound';
-  import { MELODY_TIMES, heardTime, scoreFromMelody, upbeatAt, upbeats } from '$lib/melody/score-from-melody';
+  import { MELODY_TIMES, heardCount, scoreFromMelody, upbeatAt, upbeats } from '$lib/melody/score-from-melody';
   import OsmdStaffRenderer from '$lib/components/OsmdStaffRenderer.svelte';
   import X from '@lucide/svelte/icons/x';
   import Mic from '@lucide/svelte/icons/mic';
@@ -74,7 +74,7 @@
   const pickupLabel = (beats: number) => beats ? `${Math.floor(beats) || ''}${PARTS[beats % 1] ?? ''} ${beats <= 1 ? 'beat' : 'beats'}` : 'none';
   const time = $derived<[number, number]>(found?.timeSignature ?? [4, 4]);
   const backwards = $derived(to !== null && to <= Math.max(0, from ?? 0));
-  const tempoNow = $derived(tempo ?? session.heard?.tempo ?? 0);
+  const tempoNow = $derived(tempo ?? (session.heard ? heardCount(session.heard).tempo : 0));
 
   onMount(() => {
     stopPlayback();
@@ -353,7 +353,7 @@
         <label class="ml-field">
           <span>Time</span>
           <select bind:value={timeChoice} onchange={() => { pickupChoice = 'auto'; }}>
-            <option value="auto">Auto ({heardTime(session.heard!).join('/')})</option>
+            <option value="auto">Auto ({heardCount(session.heard!).time.join('/')})</option>
             {#each MELODY_TIMES as option (timeSignatureKey(option))}<option value={timeSignatureKey(option)}>{timeSignatureLabel(option)}</option>{/each}
           </select>
         </label>
@@ -686,7 +686,8 @@
 
   @keyframes ml-wait { to { translate: 233% 0; } }
 
-  @media (max-width: 640px) {
+  /* A phone, upright or on its side: the whole screen, and the buttons always in sight. */
+  @media (max-width: 640px), (max-height: 500px) {
     .ml-dialog {
       inset: 0;
       translate: none;
@@ -694,10 +695,18 @@
       max-height: none;
       height: 100dvh;
       border-radius: 0;
-      padding-top: env(safe-area-inset-top);
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
     }
 
-    .ml-body { flex: 1; }
+    .ml-body { flex: 1; min-height: 0; }
+  }
+
+  @media (max-height: 500px) {
+    .ml-head { padding-block: 4px; }
+    .ml-foot { padding-block: 8px calc(8px + env(safe-area-inset-bottom)); }
+  }
+
+  @media (max-width: 640px) {
     .ml-foot { flex-direction: column; align-items: stretch; }
     .ml-foot .ml-note { flex: none; }
     .ml-foot .ml-primary, .ml-foot .ml-secondary { width: 100%; }

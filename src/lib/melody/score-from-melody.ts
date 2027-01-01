@@ -47,13 +47,25 @@ export function upbeatAt(pickup: number, factor: number, time: [number, number])
   return beats === 0 || upbeats(time).includes(beats) ? beats : null;
 }
 
-export function heardTime(heard: Heard): [number, number] {
-  return heard.meter ? (heard.meter.split('/').map(Number) as [number, number]) : [4, 4];
+/** Faster than this the beat is doubted, and this share of the notes may still be shorter than it. */
+const DOUBTED_TEMPO = 150;
+const FEW_SHORT = 0.1;
+
+/**
+ * The tempo and the time to count a tune in. Of an even hum the beats are often heard twice as fast
+ * as they are sung: a fast beat that hardly a note is shorter than is taken for half of one.
+ */
+export function heardCount({ notes, tempo, meter, beats }: Heard): { tempo: number; time: [number, number] } {
+  const time = meter ? (meter.split('/').map(Number) as [number, number]) : null;
+  const short = notes.filter(note => ((note.end - note.start) * tempo) / 60 < 0.75).length;
+  if (!beats || tempo <= DOUBTED_TEMPO || time?.[0] === 3 || short > notes.length * FEW_SHORT) return { tempo, time: time ?? [4, 4] };
+  return { tempo: tempo / 2, time: meter === '4/4' ? [2, 4] : [4, 4] };
 }
 
 export function scoreFromMelody(heard: Heard, choices: MelodyChoices): MelodyScore {
-  const timeSignature = choices.timeSignature ?? heardTime(heard);
-  const tempo = choices.tempo ?? heard.tempo;
+  const count = heardCount(heard);
+  const timeSignature = choices.timeSignature ?? count.time;
+  const tempo = choices.tempo ?? count.tempo;
   const bar = (timeSignature[0] / timeSignature[1]) * 4;
   const octaves = octavesToSoprano(heard.notes.map(note => note.pitch));
   const placed = place(heard, tempo, bar);
@@ -64,6 +76,10 @@ export function scoreFromMelody(heard: Heard, choices: MelodyChoices): MelodySco
   // Beginning late in a bar is a pickup; beginning a little after its line is a rest.
   const pickup = choices.pickup ?? (lead >= bar / 2 ? bar - lead : 0);
   const shift = placed[0].at - (pickup ? 0 : lead);
+  // A last note held a little over the bar line is no reason for another bar.
+  const last = placed[placed.length - 1];
+  const over = (last.at + last.beats - shift - pickup) % bar;
+  if (over > 0 && over <= LAST_OVER && last.beats - over >= 1) last.beats -= over;
   const writer = barWriter(bar, pickup);
   for (const note of placed) {
     writer.rest(note.at - shift);
@@ -96,6 +112,8 @@ const SHORTEST = 0.2;
 const FEW = 1;
 /** A silence of at least this many beats is a rest; a shorter one is a breath. */
 const REST = 1;
+/** The last note may be held this much over its bar line, in beats, before it is written so. */
+const LAST_OVER = 0.5;
 
 function place({ notes, beats }: Heard, tempo: number, bar: number): Placed[] {
   const clock = clockOf(notes, { tempo, beats, bar });
