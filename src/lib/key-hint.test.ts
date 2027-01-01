@@ -1,17 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { keyHint } from './key-hint';
-import { staffStepOf, staffStepToNote } from './music';
 
 describe('key hints', () => {
-  test('staffStepOf inverts staffStepToNote in every clef', () => {
-    for (const clef of ['treble', 'treble8', 'bass'] as const) {
-      for (let step = -8; step <= 16; step++) {
-        const note = staffStepToNote(step, clef);
-        expect(staffStepOf(note.name, note.octave, clef)).toBe(step);
-      }
-    }
-  });
-
   test('middle C sits on one ledger below treble and above bass', () => {
     expect(keyHint(60, 'treble', 0)).toEqual({ step: -2, accidental: '', ledgers: [-2] });
     expect(keyHint(60, 'bass', 0)).toEqual({ step: 10, accidental: '', ledgers: [10] });

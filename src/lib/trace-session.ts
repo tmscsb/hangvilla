@@ -79,7 +79,6 @@ export interface TraceSessionOptions {
   parts?: TraceParts;
   schedule?: TraceScheduler;
   saveDelayMs?: number;
-  historyLimit?: number;
   now?: () => number;
   /** A save of the latest revision failed. */
   onSaveError?: (message: string) => void;
@@ -264,7 +263,7 @@ export function createTraceSession(options: TraceSessionOptions): TraceSession {
   const parts = options.parts ?? defaultParts;
   const schedule = options.schedule ?? defaultScheduler;
   const saveDelayMs = options.saveDelayMs ?? 320;
-  const historyLimit = options.historyLimit ?? 100;
+  const historyLimit = 100;
   const now = options.now ?? Date.now;
 
   let state: TraceSessionState = {

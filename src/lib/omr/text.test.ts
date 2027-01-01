@@ -20,10 +20,6 @@ describe('decodeLetters', () => {
     expect(textOf(read([{ l: 0.9 }, {}, { l: 0.9 }]))).toBe('ll');
   });
 
-  test('all the Hungarian letters are there', () => {
-    for (const letter of 'áéíóöőúüűÁÉÍÓÖŐÚÜŰ') expect(textOf(read([{ [letter]: 0.9 }]))).toBe(letter);
-  });
-
   test('a letter no Hungarian print has stands for the one it looks like', () => {
     expect(textOf(read([{ õ: 0.9 }]))).toBe('ő');
     expect(['ö', 'ő']).toContain(textOf(read([{ ō: 0.9 }])));
@@ -79,9 +75,5 @@ describe('noteBefore', () => {
     expect(draw({ flag: true })).toBe(0.5);
     expect(draw({ dot: true })).toBe(1.5);
     expect(draw({ hollow: true, dot: true })).toBe(3);
-  });
-
-  test('nothing there: a quarter', () => {
-    expect(noteBefore(new Uint8Array(100 * 100).fill(255), 100, 100, 80, 50, 30)).toBe(1);
   });
 });

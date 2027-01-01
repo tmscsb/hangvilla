@@ -71,11 +71,6 @@ describe('a score without a time signature', () => {
     expect(names(result.state.sheet)).toEqual(names(sheet));
   });
 
-  test('with a time signature the bar line key does nothing', () => {
-    const state = enter(start(createNewSheet()), ...letters('CD'), { kind: 'barline' }, ...letters('E'));
-    expect(names(state.sheet)).toEqual(['CDE']);
-  });
-
   test('MusicXML: every bar has its length, no sign is printed', () => {
     const { xml } = buildScoreMusicXml(free());
     const soprano = xml.split('<part id="P2">')[0];

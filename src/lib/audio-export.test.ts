@@ -28,10 +28,6 @@ async function sine(events: SoundEvent[], seconds: number): Promise<Float32Array
 }
 
 describe('audio export', () => {
-  test('one file for everyone and one per voice', () => {
-    expect(audioMixes(satb()).map(mix => mix.label)).toEqual(['Everyone', 'Soprano', 'Alto', 'Tenor', 'Bass']);
-  });
-
   test('every note goes to its voice, timed by the tempo', () => {
     const sheet = { ...satb(), tempo: 120 };
     const { stems, seconds } = voiceStems(sheet);

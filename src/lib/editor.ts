@@ -39,7 +39,6 @@ import {
   type ChoirVoice,
   type Clef,
   type Staff,
-  withVerseLyric,
 } from '$lib/music';
 import { homeClef, noteVoice, staffHasVoice2, type Voice } from '$lib/parts';
 import { everyPartSingsTheSameWords } from '$lib/lyrics';
@@ -590,24 +589,6 @@ export function respellPitch(pitch: Pitch, keySignature: number): Pitch {
     && noteToMidiInKey(other.name, other.accidental, other.octave, keySignature) === midi) ?? pitch;
 }
 
-export function transposeSheet(sheet: Sheet, semitones: number): Sheet {
-  if (!semitones) return sheet;
-  return {
-    ...sheet,
-    staves: sheet.staves.map(staff => ({
-      ...staff,
-      measures: staff.measures.map((measure, index) => ({
-        ...measure,
-        notes: measure.notes.map(note => {
-          if (note.isRest) return note;
-          const pitch = transposePitch({ name: note.noteName, accidental: note.accidental, octave: note.octave }, semitones, keyAt(sheet, index));
-          return { ...note, noteName: pitch.name, accidental: pitch.accidental, octave: pitch.octave };
-        }),
-      })),
-    })),
-  };
-}
-
 /** Ordered chord-group roots of a staff voice, across measures. */
 export function voiceTimeline(staff: Staff, voice: Voice): Array<{ measureIndex: number; group: Note[] }> {
   const timeline: Array<{ measureIndex: number; group: Note[] }> = [];
@@ -656,15 +637,6 @@ export function tieLandsOn(note: Note, nextGroup: Note[], key: number, nextKey =
   if (note.isRest || !note.tie) return [];
   const midi = midiOf(note, key);
   return nextGroup.filter(candidate => !candidate.isRest && midiOf(candidate, nextKey) === midi);
-}
-
-/** Apply a lyric of `verse` (1-based) to a chord group root (empty string clears it). */
-export function setLyric(sheet: Sheet, noteId: string, lyric: string, verse = 1): Sheet {
-  const location = locateNote(sheet, noteId);
-  if (!location) return sheet;
-  const root = groupOf(location.measure, noteId)[0];
-  if (!root || root.isRest) return sheet;
-  return patchNotes(sheet, [root.id], note => withVerseLyric(note, verse, lyric.trim()));
 }
 
 export function setTie(sheet: Sheet, noteId: string, tie: boolean): Sheet {

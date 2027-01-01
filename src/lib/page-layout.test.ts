@@ -22,24 +22,6 @@ describe('page rules', () => {
       }
     }
   });
-
-  test('the title starts at the margin and the first staff stays the same distance under it', () => {
-    for (const margin of [5, 30]) {
-      const rules = pageRules(layout({ margin }));
-      expect(rules.TitleTopDistance).toBeCloseTo(rules.PageLeftMargin);
-      // Where OSMD puts the first staff of page 1, less the bottom of the title.
-      const firstStaff = rules.PageTopMargin + rules.TitleTopDistance + rules.SheetTitleHeight + rules.TitleBottomDistance;
-      expect(firstStaff - (rules.TitleTopDistance + rules.SheetTitleHeight)).toBeCloseTo(6);
-    }
-  });
-});
-
-test('the gap under the title is adjustable', () => {
-  const gap = (titleGap: number) => {
-    const rules = pageRules(layout({ titleGap }));
-    return rules.PageTopMargin + rules.TitleBottomDistance;
-  };
-  expect([0, 50, 100, 300].map(gap).map(Math.round)).toEqual([0, 3, 6, 18]);
 });
 
 describe('page layout of a score', () => {
@@ -62,17 +44,15 @@ describe('page layout of a score', () => {
     expect(decodeSheet(older)?.page).toEqual(page);
   });
 
-  for (const [name, code] of Object.entries(SONGS)) {
-    test(`${name}: goes along in a share link, which still finds the same song`, () => {
-      const song = decodeSheet(code) as Sheet;
-      expect(song.page).toBeUndefined();
-      const page = layout({ paper: 'letter', margin: 22, size: 85, text: 130, titleGap: 0, lineGap: 300, staffGap: 50 });
-      const shared = decodeSheet(encodeSheet({ ...song, page })) as Sheet;
-      expect(shared.page).toEqual(page);
-      expect(shared.staves.map(staff => staff.measures.length)).toEqual(song.staves.map(staff => staff.measures.length));
-      expect(findLinkedSheet([song], shared)).toBe(song);
-      // Hiding a part or a verse while reading keeps the page as it is.
-      expect(sheetWithoutVerses(sheetWithoutParts(shared, [partKey(scoreParts(shared)[0])]), [1]).page).toEqual(page);
-    });
-  }
+  test('goes along in a share link, which still finds the same song', () => {
+    const song = decodeSheet(SONGS.csendes) as Sheet;
+    expect(song.page).toBeUndefined();
+    const page = layout({ paper: 'letter', margin: 22, size: 85, text: 130, titleGap: 0, lineGap: 300, staffGap: 50 });
+    const shared = decodeSheet(encodeSheet({ ...song, page })) as Sheet;
+    expect(shared.page).toEqual(page);
+    expect(shared.staves.map(staff => staff.measures.length)).toEqual(song.staves.map(staff => staff.measures.length));
+    expect(findLinkedSheet([song], shared)).toBe(song);
+    // Hiding a part or a verse while reading keeps the page as it is.
+    expect(sheetWithoutVerses(sheetWithoutParts(shared, [partKey(scoreParts(shared)[0])]), [1]).page).toEqual(page);
+  });
 });

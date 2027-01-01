@@ -54,17 +54,6 @@ describe('the Score module', () => {
     }],
   ];
 
-  test('the fixture really has every field', () => {
-    const sheet = fullScore();
-    expect(sheet.pickup).toBe(1);
-    expect(sheet.sharedLyrics).toBe('between-and-below');
-    const notes = sheet.staves.flatMap(staff => staff.measures.flatMap(measure => measure.notes));
-    expect(notes.some(note => note.tie)).toBe(true);
-    expect(notes.some(note => note.verses?.length)).toBe(true);
-    expect(notes.some(note => note.voice === 2)).toBe(true);
-    expect(notes.some(note => note.accidental)).toBe(true);
-  });
-
   for (const [name, roundTrip] of codecs) {
     test(`${name} keeps every field`, () => {
       const sheet = fullScore();

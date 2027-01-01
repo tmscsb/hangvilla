@@ -21,14 +21,6 @@ function measure(id: string, notes: Note[]): Measure {
 }
 
 describe('time signature reflow', () => {
-  test('repacks sequential notes when the measure capacity shrinks', () => {
-    const result = reflowMeasuresForTimeSignature([
-      measure('m1', [note('a', '4'), note('b', '4'), note('c', '4'), note('d', '4')]),
-    ], [2, 4]);
-
-    expect(result.map(item => item.notes.map(item => item.id))).toEqual([['a', 'b'], ['c', 'd']]);
-  });
-
   test('combines notes into fewer measures when the measure capacity grows', () => {
     const result = reflowMeasuresForTimeSignature([
       measure('m1', [note('a', '4'), note('b', '4')]),

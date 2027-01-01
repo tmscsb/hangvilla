@@ -172,8 +172,8 @@ describe('the real songs, set in every layout and read back', () => {
     .map(measure => measure.notes.map(note => (note.isRest ? 'r' : `${note.noteName}${note.accidental}${note.octave}`) + `:${note.duration}${note.dotted ? '.' : ''}${note.tie ? '~' : ''}`).join(' '));
 
   for (const [name, song] of songs) {
-    for (const layout of DETECT_LAYOUTS.filter(choice => choice !== 'melody') as DetectLayout[]) {
-      test(`${name}, ${layout}`, () => {
+    test(name, () => {
+      for (const layout of DETECT_LAYOUTS.filter(choice => choice !== 'melody') as DetectLayout[]) {
         const staffs = layoutVoices(layout);
         const count = song.staves[0].measures.length;
         const systems: StaffSpec[][] = [];
@@ -191,7 +191,7 @@ describe('the real songs, set in every layout and read back', () => {
         // On the staffs of the page again, nothing lost.
         const shared = voicesOnSharedStaves(sheet, staffs);
         expect(shared.staves.map(entry => [entry.choirVoice, entry.voice2ChoirVoice].filter(Boolean))).toEqual(staffs.map(voices => [...voices]));
-      });
-    }
+      }
+    });
   }
 });

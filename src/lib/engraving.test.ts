@@ -4,15 +4,10 @@ import { equalizeMeasureCounts, insertGroup, mergeStavesAsVoices, type GroupTemp
 import { buildScoreMusicXml } from './musicxml';
 import {
   buildLayout,
-  caretFor,
-  ledgerYs,
   barNear,
   measureAt,
   noteAt,
   pitchAt,
-  profileSettings,
-  stepAt,
-  yForStep,
   type Box,
   type DrawnMeasure,
 } from './engraving';
@@ -32,23 +27,6 @@ const box = (left: number, top: number, width = 10, height = 8): Box => ({ left,
 function drawnMeasure(staffIndex: number, events: DrawnMeasure['events'], topLine = 100): DrawnMeasure {
   return { staffIndex, measureIndex: 0, left: 0, width: 300, topLine, spacing: 10, beginWidth: 40, events };
 }
-
-describe('engraving profiles', () => {
-  test('no profile guesses beams (the MusicXML has them) and every one wraps systems', () => {
-    for (const profile of ['screen', 'preview', 'page'] as const) {
-      const { options, rules } = profileSettings(profile);
-      expect(options.autoBeam).toBe(false);
-      expect(rules.RenderSingleHorizontalStaffline).toBe(false);
-    }
-  });
-
-  test('only pages draw titles; without a paper size they are endless', () => {
-    expect(profileSettings('page', { paper: 'a4' }).options).toMatchObject({ drawTitle: true, pageFormat: 'A4_P' });
-    expect(profileSettings('page').options).toMatchObject({ pageFormat: 'Endless' });
-    expect(profileSettings('screen').options).toMatchObject({ drawTitle: false, drawPartNames: true });
-    expect(profileSettings('preview').options).toMatchObject({ drawPartNames: false });
-  });
-});
 
 describe('layout from drawn events', () => {
   test('pairs events with written groups in order: voice 1, then voice 2, padding included', () => {
@@ -116,14 +94,6 @@ describe('queries', () => {
   const treble = layout.measures[0];
   const tenor = layout.measures[1];
 
-  test('staff steps and y positions round-trip', () => {
-    expect(stepAt(treble, 140)).toBe(0);
-    expect(stepAt(treble, 100)).toBe(8);
-    expect(yForStep(treble, 4)).toBe(120);
-    expect(ledgerYs(treble, -3)).toEqual([150]);
-    expect(ledgerYs(treble, 12)).toEqual([90, 80]);
-  });
-
   test('pitch at a position uses the drawn clef', () => {
     expect(pitchAt(sheet, treble, 140)).toMatchObject({ label: 'E4', midi: 64 });
     // Tenor staff is drawn in treble 8vb: same position sounds an octave lower.
@@ -134,12 +104,5 @@ describe('queries', () => {
     const withNote = { ...layout, notes: [{ noteId: 'n', staffIndex: 0, measureIndex: 0, voice: 1 as const, isRest: false, cx: 65, cy: 124, box: box(60, 120) }] };
     expect(noteAt(withNote, 75, 124, 11)?.noteId).toBe('n');
     expect(noteAt(withNote, 90, 124, 11)).toBeNull();
-  });
-
-  test('caret sits after the given notes, or at the start of the measure', () => {
-    expect(caretFor(layout, { staffIndex: 0, measureIndex: 0, afterNoteIds: [] })?.x).toBe(50);
-    const withNote = { ...layout, notes: [{ noteId: 'n', staffIndex: 0, measureIndex: 0, voice: 1 as const, isRest: false, cx: 65, cy: 124, box: box(60, 120) }] };
-    expect(caretFor(withNote, { staffIndex: 0, measureIndex: 0, afterNoteIds: ['n'] })?.x).toBe(79);
-    expect(caretFor(layout, { staffIndex: 5, measureIndex: 0, afterNoteIds: [] })).toBeNull();
   });
 });

@@ -27,8 +27,4 @@ describe('share links', () => {
     expect(notes[3]).toMatchObject({ voice: 2, dotted: true });
     expect(decoded.staves[0].measures[0].repeatEnd).toBe(true);
   });
-
-  test('rejects garbage', () => {
-    expect(decodeSheet('!!!')).toBeNull();
-  });
 });

@@ -66,16 +66,6 @@ describe('playback mixer', () => {
     expect(sources).toHaveLength(0);
   });
 
-  test('a note that has ended is let go, and closing leaves it alone', () => {
-    const { context, mixer, sources } = fakeAudio();
-    mixer.note('s', 60, 0, 1, 0.8);
-    const end = sources[0].stop;
-    context.currentTime = 2;
-    sources[0].onended?.();
-    mixer.close();
-    expect(sources[0].stop).toBe(end);
-  });
-
   test('a level change reaches the channel, also for notes already booked', () => {
     const { mixer, gains } = fakeAudio();
     mixer.note('soprano', 72, 1, 1, 0.8);

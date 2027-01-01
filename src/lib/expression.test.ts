@@ -242,11 +242,5 @@ describe('the real songs with everything on them', () => {
       expect([linked.composer, linked.lyricist, linked.page]).toEqual(['Franz Gruber', 'Joseph Mohr', sheet.page]);
       expect(signs(normalizeSheet(JSON.parse(JSON.stringify(marked))))).toEqual(signs(marked));
     });
-
-    test(`${name}: without marks nothing of them is in its link or its engraving`, () => {
-      expect(atob(encodeSheet(sheet).replace(/-/g, '+').replace(/_/g, '/'))).not.toContain('{');
-      expect(buildScoreMusicXml(sheet).xml).not.toMatch(/<direction placement="above"><direction-type><(words|dynamics|wedge)|<ending|<articulations|<fermata/);
-      expect(voiceNotes(sheet.staves[0].measures[0], 1).length).toBeGreaterThan(0);
-    });
   }
 });

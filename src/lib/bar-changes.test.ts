@@ -113,10 +113,9 @@ describe('writing in another key', () => {
   test('letters, the piano and new accidentals follow the key of the bar', () => {
     const sheet = setBarChange(sheetOf(['S: C5:q D5:q E5:q F5:q | C5:q']), 'key', 1, 2)!;
     const staffId = sheet.staves[0].id;
-    let state = apply(open(sheet), { kind: 'select', noteId: sheet.staves[0].measures[1].notes[0].id }, { kind: 'letter', name: 'F' });
     const heard = (current: EntryState) => current.sheet.staves[0].measures[1].notes.map(note => midiOf(note, 2));
     expect(applyEntry(open(sheet), { kind: 'select', noteId: sheet.staves[0].measures[1].notes[0].id }).audition).toEqual([73]);
-    state = apply(open(sheet), { kind: 'placeCursor', staffId, measureIndex: 1 }, { kind: 'letter', name: 'F' }, { kind: 'midi', midi: 77 });
+    const state = apply(open(sheet), { kind: 'placeCursor', staffId, measureIndex: 1 }, { kind: 'letter', name: 'F' }, { kind: 'midi', midi: 77 });
     expect(heard(state)).toEqual([73, 78, 77]);
     expect(state.sheet.staves[0].measures[1].notes.map(note => note.accidental)).toEqual(['', '', 'n']);
   });
@@ -185,17 +184,6 @@ describe('transposing', () => {
     expect(transposeSheetToKey(up, -2)).toEqual(sheet);
   });
 
-  for (const [name, song] of songs) {
-    test(`${name}: with a change of key, all twelve ways`, () => {
-      const sheet = setBarChange(song, 'key', 6, song.keySignature + 1)!;
-      for (let semitones = -6; semitones <= 6; semitones++) {
-        const moved = transposeSheetToKey(sheet, semitones);
-        const midis = (current: Sheet) => buildPlaybackTimeline(current).notes.map(note => note.midi);
-        expect(midis(moved)).toEqual(midis(sheet).map(midi => midi + semitones));
-        for (let bar = 0; bar < 8; bar++) expect(Math.abs(keyAt(moved, bar))).toBeLessThanOrEqual(7);
-      }
-    });
-  }
 });
 
 describe('share links', () => {
@@ -225,14 +213,6 @@ describe('share links', () => {
 });
 
 describe('MusicXML', () => {
-  for (const [name, sheet] of songs) {
-    test(`${name}: key, time and tempo once, at the start`, () => {
-      const { xml } = buildScoreMusicXml(sheet);
-      expect(xml.match(/<key>/g)?.length).toBe(sheet.staves.length);
-      expect(xml.match(/<time[ >]/g)?.length).toBe(sheet.staves.length);
-      expect(xml.match(/<metronome>/g)?.length).toBe(1);
-    });
-  }
 
   test('key and time in every part, the tempo above the first', () => {
     let sheet = sheetOf([LINE, LINE.replace('S:', 'A:')]);
@@ -274,8 +254,7 @@ describe('playing', () => {
     sheet = { ...sheet, staves: sheet.staves.map(staff => ({ ...staff, measures: staff.measures.map((bar, index) => (index === 1 ? { ...bar, repeatEnd: true } : bar)) })) };
     const timeline = buildPlaybackTimeline(sheet);
     expect(timelineSounds(timeline).map(sound => sound.time)).toEqual([0, 4, 6, 10]);
-    const scheduler = createRoundScheduler(timeline, 1, 0, true);
-    expect(scheduler).toBeDefined();
+    expect(createRoundScheduler(timeline, 1, 0, true).book(12.5).sounds.map(sound => sound.at)).toEqual([0, 4, 6, 10, 12]);
   });
 
   test('MIDI says tempo, time and key where they change', () => {

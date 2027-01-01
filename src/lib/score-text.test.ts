@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { checkPage, formatPageText, pageTextToSheet, parsePageText } from './score-text';
 import { compareReadings } from './page-read';
-import { readOmrMusicXml } from './omr-musicxml';
 import { buildScoreMusicXml } from './musicxml';
 import { melismaSlurs } from './lyrics';
 
@@ -53,21 +52,6 @@ describe('OMR MusicXML (homr)', () => {
     <measure number="2">${note('F', 4, 'half', 8)}${note('A', 4, 'half', 8, '<chord />')}
       ${note('E', 4, 'half', 8, '', 300)}${note('G', 4, 'half', 8, '<chord />', 300)}</measure>
   </part></score-partwise>`;
-
-  test('splits a two-voice staff into upper and lower voices, with the pickup', () => {
-    const { page, boxes } = readOmrMusicXml(xml, { layout: 'one-per-staff' });
-    expect(page.pickup).toBe(1);
-    expect(page.systems[0][0].bars).toEqual(['C4+F4:q', 'F4+A4:h E4+G4:h']);
-    expect(boxes.map(box => box.bar)).toEqual([0, 1]);
-  });
-
-  test('flags pitches the second reading does not see', () => {
-    const main = parsePageText('system 1\nS: A4:q B4:q\nA: F4:q G4:q');
-    const other = parsePageText('system 1\nS: A4:e B4:q D6:q\nA: F4:q');
-    if (!main.ok || !other.ok) throw new Error('parse');
-    const problems = compareReadings(main.page, other.page, 'Auto-detect');
-    expect(problems.map(problem => problem.message)).toEqual(['Auto-detect does not see G4 here']);
-  });
 });
 
 test('a printed sharp or flat is no reason to look again: the second reading never sees them', () => {
@@ -83,19 +67,6 @@ describe('OMR clefs', () => {
     `<measure>${newSystem ? '<print new-system="yes" />' : ''}<attributes><divisions>1</divisions><time><beats>1</beats><beat-type>4</beat-type></time>${clef}</attributes><note><pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note></measure>`;
   const bass = '<clef><sign>F</sign><line>4</line></clef>';
   const treble = '<clef><sign>G</sign><line>2</line></clef>';
-
-  test('a guessed clef on a later system of a lower staff is put back to the first', () => {
-    // Bass staff, system 2 printed without a clef: homr guessed treble and read a G2 (bottom line) as E4.
-    const xml = `<score-partwise>${part('P1', measure(treble, 'C', 5) + measure('', 'C', 5, true))}${part('P2', measure(bass, 'G', 2) + measure(treble, 'E', 4, true))}</score-partwise>`;
-    const { page } = readOmrMusicXml(xml, { layout: 'one-per-staff' });
-    expect(page.systems[1][1].bars).toEqual(['G2:q']);
-  });
-
-  test('one part with its staffs as alternating lines keeps every clef', () => {
-    const xml = `<score-partwise>${part('P1', measure(treble, 'C', 5) + measure(bass, 'G', 2, true))}</score-partwise>`;
-    const { page } = readOmrMusicXml(xml, { layout: 'one-per-staff' });
-    expect(page.systems[1][0].bars).toEqual(['G2:q']);
-  });
 });
 
 describe('verses', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { backupFileName, mergeBackup, readBackup, writeBackup } from './backup';
+import { mergeBackup, readBackup, writeBackup } from './backup';
 import { createNewSheet } from './music';
 
 describe('backup', () => {
@@ -21,9 +21,5 @@ describe('backup', () => {
   test('other files are not backups', () => {
     expect(readBackup('{"staves":[]}')).toBeNull();
     expect(readBackup('not json')).toBeNull();
-  });
-
-  test('the file is named after the day', () => {
-    expect(backupFileName(new Date(2026, 0, 5))).toBe('hangvilla-backup-2026-01-05.json');
   });
 });

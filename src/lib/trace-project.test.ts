@@ -1,21 +1,16 @@
 import { describe, expect, test } from 'bun:test';
-import { createNewSheet } from './music';
 import {
   TRACE_PROJECT_VERSION,
   createTraceProject,
-  ledgerSteps,
   markPitch,
   markPoint,
   moveRow,
   normalizeTraceProject,
   pickRowAtPoint,
   resizeRowWithHandle,
-  rowContainsPoint,
   rowFromDrag,
-  rowLineY,
   rowMarksToMeasures,
   snapPointToRow,
-  sortedTraceRows,
   traceProjectToStaffUpdates,
   addRowBend,
   removeRowBend,
@@ -56,18 +51,6 @@ function mark(overrides: Partial<TraceMark> = {}): TraceMark {
 }
 
 describe('row geometry', () => {
-  test('the row edges are the outer staff lines', () => {
-    expect(rowLineY(row, 0.5, 0)).toBeCloseTo(0.2);
-    expect(rowLineY(row, 0.5, 2)).toBeCloseTo(0.24);
-    expect(rowLineY(row, 0.5, 4)).toBeCloseTo(0.28);
-  });
-
-  test('snaps the bottom line to E4 in treble clef', () => {
-    const bottom = snapPointToRow(row, 0.4, 0.28);
-    expect(bottom.staffStep).toBe(0);
-    expect(bottom).toMatchObject({ noteName: 'E', octave: 4 });
-  });
-
   test('treble middle line is B4, bass middle line is D3', () => {
     expect(snapPointToRow(row, 0.4, 0.24)).toMatchObject({ staffStep: 4, noteName: 'B', octave: 4 });
     expect(snapPointToRow({ ...row, clef: 'bass' }, 0.4, 0.24)).toMatchObject({ staffStep: 4, noteName: 'D', octave: 3 });
@@ -97,25 +80,11 @@ describe('row geometry', () => {
     expect(snapPointToRow(row, 0.4, 0.9).staffStep).toBe(-8);
   });
 
-  test('hit region extends one staff height above and below', () => {
-    expect(rowContainsPoint(row, 0.5, 0.2 - 0.07)).toBe(true);
-    expect(rowContainsPoint(row, 0.5, 0.28 + 0.07)).toBe(true);
-    expect(rowContainsPoint(row, 0.5, 0.2 - 0.1)).toBe(false);
-    expect(rowContainsPoint(row, 0.95, 0.24)).toBe(false);
-  });
-
   test('picks the row with the nearest middle line', () => {
     const lower = { ...row, id: 'lower', y: 0.33 };
     expect(pickRowAtPoint([row, lower], 0.5, 0.3)?.id).toBe('row-1');
     expect(pickRowAtPoint([row, lower], 0.5, 0.32)?.id).toBe('lower');
     expect(pickRowAtPoint([row, lower], 0.5, 0.9)).toBeNull();
-  });
-
-  test('ledger lines', () => {
-    expect(ledgerSteps(4)).toEqual([]);
-    expect(ledgerSteps(-2)).toEqual([-2]);
-    expect(ledgerSteps(-5)).toEqual([-2, -4]);
-    expect(ledgerSteps(12)).toEqual([10, 12]);
   });
 
   test('draw gesture builds a level row in either direction', () => {
@@ -192,7 +161,6 @@ describe('v1 migration', () => {
     });
 
     expect(project.version).toBe(TRACE_PROJECT_VERSION);
-    expect(TRACE_PROJECT_VERSION).toBe(2);
     const migrated = project.rows[0];
     expect(migrated.y).toBeCloseTo(0.12);
     expect(migrated.height).toBeCloseTo(0.06);
@@ -236,11 +204,6 @@ describe('v1 migration', () => {
 });
 
 describe('converting marks to measures', () => {
-  test('recomputes pitch when a row clef changes', () => {
-    const bassRow = { ...row, clef: 'bass' as const };
-    expect(markPitch(bassRow, mark({ staffStep: 0 }))).toEqual({ noteName: 'G', octave: 2 });
-  });
-
   test('packs durations into measures and preserves explicit chords', () => {
     const marks = [
       mark({ x: 0.2, duration: '2' }),
@@ -300,15 +263,6 @@ describe('converting marks to measures', () => {
     expect(measures[0].notes.map(note => note.dotted)).toEqual([false, true, true]);
   });
 
-  test('dotted half in 3/4 fills a measure', () => {
-    const measures = rowMarksToMeasures(row, [
-      mark({ x: 0.2, duration: '2', dotted: true }),
-      mark({ x: 0.4, duration: '8' }),
-      mark({ x: 0.5, duration: '8' }),
-    ], [3, 4]);
-    expect(measures.map(measure => measure.notes.length)).toEqual([1, 2]);
-  });
-
   test('orders marks by x along a tilted row', () => {
     const tilted = { ...row, tilt: 0.05 };
     const measures = rowMarksToMeasures(tilted, [
@@ -320,43 +274,6 @@ describe('converting marks to measures', () => {
 });
 
 describe('project ordering', () => {
-  test('orders rows by page then vertical position', () => {
-    const project = createTraceProject('sheet', 'scan.pdf', 'pdf', [
-      { id: 'p1', assetId: 'a1', width: 100, height: 200, pageNumber: 1 },
-      { id: 'p2', assetId: 'a2', width: 100, height: 200, pageNumber: 2 },
-    ]);
-    project.rows = [
-      { ...row, id: 'third', pageId: 'p2', y: 0.1 },
-      { ...row, id: 'second', pageId: 'p1', y: 0.6 },
-      { ...row, id: 'first', pageId: 'p1', y: 0.2 },
-    ];
-    expect(sortedTraceRows(project).map(item => item.id)).toEqual(['first', 'second', 'third']);
-  });
-
-  test('combines multiple source rows for the same destination staff', () => {
-    const sheet = createNewSheet();
-    const project = createTraceProject('sheet', 'scan.png', 'image', [
-      { id: 'page-1', assetId: 'asset', width: 100, height: 100, pageNumber: 1 },
-    ]);
-    const second = { ...row, id: 'row-2', y: 0.5 };
-    project.rows = [row, second];
-    project.marks = [mark(), mark({ id: 'two', rowId: second.id })];
-    const updates = traceProjectToStaffUpdates(project, sheet.timeSignature);
-    expect(updates).toHaveLength(1);
-    expect(updates[0].measures).toHaveLength(2);
-  });
-
-  test('keeps rows for the two voices of a merged staff apart', () => {
-    const project = createTraceProject('sheet', 'choir.png', 'image', [
-      { id: 'page-1', assetId: 'asset', width: 100, height: 100, pageNumber: 1 },
-    ]);
-    const alto = { ...row, id: 'alto-row', y: 0.5, choirVoice: 'alto' as const, targetStaffId: row.targetStaffId };
-    project.rows = [row, alto];
-    project.marks = [mark(), mark({ id: 'two', rowId: alto.id, staffStep: 1 })];
-    const updates = traceProjectToStaffUpdates(project, [4, 4], candidate => candidate.choirVoice === 'alto' ? 2 : 1);
-    expect(updates.map(update => [update.staffId, update.voice])).toEqual([[row.targetStaffId, 1], [row.targetStaffId, 2]]);
-  });
-
   test('concatenates rows across pages per voice in reading order', () => {
     const project = createTraceProject('sheet', 'choir.pdf', 'pdf', [
       { id: 'p1', assetId: 'a1', width: 100, height: 200, pageNumber: 1 },

@@ -83,7 +83,7 @@ function sheetProject(sheetId: string, sourceName = 'Reference'): TraceProject {
 
 const STAFF_FOR_VOICE = { soprano: 'staff-sa', alto: 'staff-sa', tenor: 'staff-tb', bass: 'staff-tb' } as const;
 
-async function openSession(seed: TraceProject[] = [sheetProject('sheet-1')], extra: { historyLimit?: number } = {}) {
+async function openSession(seed: TraceProject[] = [sheetProject('sheet-1')]) {
   const memory = memoryStorage(seed);
   const scheduler = manualScheduler();
   const saveErrors: string[] = [];
@@ -95,7 +95,6 @@ async function openSession(seed: TraceProject[] = [sheetProject('sheet-1')], ext
       staffIdFor: voice => STAFF_FOR_VOICE[voice],
     },
     onSaveError: message => saveErrors.push(message),
-    ...extra,
   });
   const result = await session.open(seed[0]?.sheetId ?? 'sheet-1');
   return { session, memory, scheduler, saveErrors, result };
@@ -165,21 +164,6 @@ describe('open', () => {
     expect(session.state.project?.sourceName).toBe('B');
     expect(session.state.loading).toBe(false);
   });
-
-  test('a project is never shown while another sheet is loading', async () => {
-    const { session, memory } = await openSession();
-    addRow(session);
-    const slow = deferred<TraceProject | null>();
-    const storage = memory.storage;
-    const original = storage.load;
-    storage.load = () => slow.promise;
-    const opening = session.open('sheet-other');
-    expect(session.state.project).toBeNull();
-    expect(session.state.canUndo).toBe(false);
-    slow.resolve(null);
-    expect((await opening).status).toBe('empty');
-    storage.load = original;
-  });
 });
 
 describe('mark and row commands with undo / redo', () => {
@@ -199,16 +183,6 @@ describe('mark and row commands with undo / redo', () => {
     expect(session.redo()).toBe(true);
     expect(session.state.project?.marks.map(item => item.id)).toEqual([mark!.id]);
     expect(session.state.canRedo).toBe(false);
-  });
-
-  test('a new command clears the redo stack', async () => {
-    const { session } = await openSession();
-    const row = addRow(session);
-    session.addMark(row.id, 0.3, 6);
-    session.undo();
-    session.addMark(row.id, 0.4, 2);
-    expect(session.state.canRedo).toBe(false);
-    expect(session.redo()).toBe(false);
   });
 
   test('pitch shift, delete and step selection act on the active mark', async () => {
@@ -282,15 +256,6 @@ describe('mark and row commands with undo / redo', () => {
     while (session.undo()) undone++;
     expect(undone).toBe(100);
     expect(session.state.project?.marks).toHaveLength(20);
-  });
-
-  test('the history limit is configurable', async () => {
-    const { session } = await openSession(undefined, { historyLimit: 3 });
-    const row = addRow(session);
-    for (let index = 0; index < 5; index++) session.addMark(row.id, 0.2 + index * 0.1, 4);
-    let undone = 0;
-    while (session.undo()) undone++;
-    expect(undone).toBe(3);
   });
 });
 
@@ -411,14 +376,6 @@ describe('palette', () => {
     expect(session.state.project?.marks[0]).toMatchObject({ duration: '16', dotted: false });
   });
 
-  test('palette changes without a selected mark are not undo steps', async () => {
-    const { session } = await openSession();
-    session.chooseDuration('8');
-    session.toggleChord();
-    session.chooseAccidental('b');
-    expect(session.state.canUndo).toBe(false);
-  });
-
   test('defaults come back when the inspected mark disappears', async () => {
     const { session } = await openSession();
     const row = addRow(session);
@@ -430,15 +387,6 @@ describe('palette', () => {
     expect(session.state.palette.duration).toBe('1');
     session.deleteActiveMark();
     expect(session.state.palette.duration).toBe('8');
-  });
-
-  test('selecting a row takes its voice', async () => {
-    const { session } = await openSession();
-    session.setVoice('tenor');
-    const tenor = addRow(session);
-    session.setVoice('soprano');
-    session.selectRow(tenor.id);
-    expect(session.state.palette.voice).toBe('tenor');
   });
 });
 

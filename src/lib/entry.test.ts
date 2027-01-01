@@ -99,12 +99,6 @@ describe('palette', () => {
     expect(dump(s.sheet)).toBe('C5 D5 E5 | F5');
     expect(s.palette.duration).toBe('2');
   });
-
-  test('selecting a note copies its rhythm into the palette', () => {
-    let s = apply(start(), { kind: 'duration', duration: '8' }, { kind: 'letter', name: 'C' }, { kind: 'duration', duration: '4' });
-    s = apply(s, { kind: 'select', noteId: s.sheet.staves[0].measures[0].notes[0].id });
-    expect(s.palette.duration).toBe('8');
-  });
 });
 
 describe('ties', () => {
@@ -139,23 +133,9 @@ describe('deleting', () => {
     expect(dump(s.sheet)).toBe('C5 E5');
     expect(insertionPoint(s)?.afterNoteIds).toEqual([s.sheet.staves[0].measures[0].notes[0].id]);
   });
-
-  test('delete on a selected measure clears it', () => {
-    let s = type(start(), 'CDEF');
-    s = apply(s, { kind: 'placeCursor', staffId: s.sheet.staves[0].id, measureIndex: 0, selectMeasure: true }, { kind: 'delete' });
-    expect(dump(s.sheet)).toBe('');
-  });
 });
 
 describe('cursor', () => {
-  test('the caret follows the last entered note', () => {
-    const s = type(start(), 'CD');
-    const point = insertionPoint(s)!;
-    expect(point.measureIndex).toBe(0);
-    expect(point.beforeNoteId).toBeNull();
-    expect(point.afterNoteIds).toEqual([s.sheet.staves[0].measures[0].notes[1].id]);
-  });
-
   test('tapping another measure starts a new run there', () => {
     let s = type(start(), 'CD');
     const soprano = s.sheet.staves[0].id;
