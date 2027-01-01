@@ -10,8 +10,8 @@ export type OmrProgress =
   | { phase: 'download'; loaded: number; total: number }
   /** Starting the engine (a few seconds). */
   | { phase: 'start' }
-  /** Reading: staffs done of how many, and how much of the current one (0…1). */
-  | { phase: 'read'; staff: number; staffs: number; part: number; again: boolean };
+  /** Reading: staffs done of how many, and how much of the current one (0…1); then the lines of words. */
+  | { phase: 'read'; staff: number; staffs: number; part: number; again: boolean; words?: boolean };
 
 /** `scale`: the picture was read at this fraction of its size; positions are in that smaller picture. */
 export type ReadPage = PageSymbols & { scale: number };

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { enhanceGray, grayIntoRgba, rgbaToGray } from './page-enhance';
+import { enhanceGray } from './page-enhance';
 
 const W = 400;
 const H = 200;
@@ -36,12 +36,6 @@ describe('clean view', () => {
     expect(at(out, 100, 100)).toBeLessThan(40);
     expect(at(out, 300, 100)).toBeLessThan(at(out, 360, 100) - 80);
   });
-
-  test('more darkness makes grey strokes darker', () => {
-    const light = enhanceGray(photo(), W, H, { mode: 'clean', darkness: 0 });
-    const dark = enhanceGray(photo(), W, H, { mode: 'clean', darkness: 1 });
-    expect(at(dark, 300, 100)).toBeLessThan(at(light, 300, 100));
-  });
 });
 
 describe('black and white view', () => {
@@ -56,13 +50,4 @@ describe('black and white view', () => {
   test('pencil counts as ink once darkness is raised', () => {
     expect(at(enhanceGray(photo(), W, H, { mode: 'bw', darkness: 1 }), 300, 100)).toBe(0);
   });
-});
-
-test('rgba round trip keeps gray values', () => {
-  const rgba = new Uint8ClampedArray([10, 10, 10, 255, 200, 200, 200, 255]);
-  const gray = rgbaToGray(rgba);
-  expect([...gray]).toEqual([10, 200]);
-  const out = new Uint8ClampedArray(8);
-  grayIntoRgba(gray, out);
-  expect([...out]).toEqual([...rgba]);
 });

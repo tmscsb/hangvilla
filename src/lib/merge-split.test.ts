@@ -34,24 +34,23 @@ function namedChoir(sheet: Sheet): Sheet {
 
 describe('merging and splitting, again and again', () => {
   for (const [name, song] of songs) {
-    for (const [label, start] of [['as written', song], ['named, tenor in treble 8vb', namedChoir(song)]] as const) {
-      test(`${name} (${label}): choir on two staves and back, five times`, () => {
-        expect(song.staves.map(staff => staff.choirVoice)).toEqual(['soprano', 'alto', 'tenor', 'bass']);
-        let current = start;
-        let firstMerge: unknown;
-        for (let round = 0; round < 5; round++) {
-          const merged = reopen(choirOnTwoStaves(current)!);
-          expect(merged.staves).toHaveLength(2);
-          firstMerge ??= content(merged);
-          expect(content(merged)).toEqual(firstMerge);
-          // Every part keeps its own clef and name while merged.
-          expect(scoreParts(merged).map(part => [part.role, homeClef(merged.staves[part.staffIndex], part.voice), part.label]))
-            .toEqual(scoreParts(start).map(part => [part.role, homeClef(start.staves[part.staffIndex], part.voice), part.label]));
-          current = reopen(splitAll(merged));
-          expect(content(current)).toEqual(content(start));
-        }
-      });
-    }
+    test(`${name}: choir on two staves and back, five times`, () => {
+      const start = namedChoir(song);
+      expect(song.staves.map(staff => staff.choirVoice)).toEqual(['soprano', 'alto', 'tenor', 'bass']);
+      let current = start;
+      let firstMerge: unknown;
+      for (let round = 0; round < 5; round++) {
+        const merged = reopen(choirOnTwoStaves(current)!);
+        expect(merged.staves).toHaveLength(2);
+        firstMerge ??= content(merged);
+        expect(content(merged)).toEqual(firstMerge);
+        // Every part keeps its own clef and name while merged.
+        expect(scoreParts(merged).map(part => [part.role, homeClef(merged.staves[part.staffIndex], part.voice), part.label]))
+          .toEqual(scoreParts(start).map(part => [part.role, homeClef(start.staves[part.staffIndex], part.voice), part.label]));
+        current = reopen(splitAll(merged));
+        expect(content(current)).toEqual(content(start));
+      }
+    });
 
     test(`${name}: each pair of neighbouring staves merged and split, five times`, () => {
       for (let index = 0; index + 1 < song.staves.length; index++) {

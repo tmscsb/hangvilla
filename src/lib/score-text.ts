@@ -3,6 +3,7 @@
  * AI (even a small one) can read, check and correct it cheaply, then turn it into a score.
  *
  *   title: 87. Magasztaljuk Istenünket
+ *   composer: …        optional
  *   key: -5            sharps (+) or flats (−) in the key signature
  *   time: 4/4          "none" when no time signature is printed (bars of any length)
  *   pickup: 1          optional: length of a short first bar, in quarter beats
@@ -58,6 +59,7 @@ export interface PageTextChange extends BarChanges {
 
 export interface PageText {
   title: string;
+  composer?: string;
   keySignature: number;
   timeSignature: TimeSignature;
   pickup?: number;
@@ -129,6 +131,7 @@ export function formatPageText(page: PageText, problems: BarProblem[] = []): str
   const lines: string[] = [
     `# Hangvilla page text. ${PAGE_TEXT_HELP}${page.changes?.length ? CHANGES_HELP : ''}`,
     `title: ${page.title}`,
+    ...(page.composer ? [`composer: ${page.composer}`] : []),
     `key: ${page.keySignature}`,
     `time: ${timeSignatureKey(page.timeSignature)}`,
   ];
@@ -193,6 +196,7 @@ export function parsePageText(text: string): PageTextResult {
     if (!line || line.startsWith('#')) continue;
     let match: RegExpExecArray | null;
     if ((match = /^title:\s*(.*)$/i.exec(line))) page.title = match[1].trim() || page.title;
+    else if ((match = /^composer:\s*(.*)$/i.exec(line))) page.composer = match[1].trim() || undefined;
     else if ((match = /^key:\s*([+-]?\d+)$/i.exec(line))) page.keySignature = clampKey(Number(match[1]));
     else if ((match = /^time:\s*(\d+)\s*\/\s*(\d+)$/i.exec(line))) page.timeSignature = [Number(match[1]), Number(match[2])];
     else if (/^time:\s*none$/i.test(line)) page.timeSignature = null;
@@ -280,6 +284,7 @@ export function pageTextToSheet(page: PageText): Sheet {
   const sheet: Sheet = {
     id: genId(),
     title: page.title,
+    ...(page.composer ? { composer: page.composer } : {}),
     timeSignature: page.timeSignature,
     keySignature: page.keySignature,
     tempo: page.tempo ?? 90,

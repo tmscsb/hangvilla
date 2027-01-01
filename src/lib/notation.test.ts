@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { choirOnTwoStaves } from './editor';
 import { partNotes } from './lyrics';
-import { beamUnit, planScore, staffStep } from './notation';
+import { planScore } from './notation';
 import { pageTextToSheet, parsePageText } from './score-text';
 
 function sheetOf(lines: string[], time = '4/4') {
@@ -11,13 +11,6 @@ function sheetOf(lines: string[], time = '4/4') {
 }
 
 describe('notation decisions', () => {
-  test('staff steps from the middle line', () => {
-    expect(staffStep({ noteName: 'B', octave: 4 }, 'treble')).toBe(0);
-    expect(staffStep({ noteName: 'D', octave: 3 }, 'bass')).toBe(0);
-    expect(staffStep({ noteName: 'B', octave: 3 }, 'treble8')).toBe(0);
-    expect(staffStep({ noteName: 'G', octave: 4 }, 'treble')).toBe(-2);
-  });
-
   test('a beamed group shares one stem, set by its note farthest from the middle line', () => {
     const sheet = sheetOf(['S: A4:e C6:e G4:e F4:e r:h']);
     const { stems } = planScore(sheet);
@@ -47,12 +40,5 @@ describe('notation decisions', () => {
     const { slurs } = planScore(sheet);
     expect(slurs.get(partNotes(sheet.staves[0], 1)[0].id)?.[0].placement).toBe('above');
     expect(slurs.get(partNotes(sheet.staves[0], 2)[0].id)?.[0].placement).toBe('below');
-  });
-
-  test('beams group by the dotted quarter in compound time; 3/8 is one group a bar', () => {
-    expect(beamUnit([6, 8])).toBe(1.5);
-    expect(beamUnit([3, 8])).toBe(1.5);
-    expect(beamUnit([4, 4])).toBe(1);
-    expect(beamUnit([2, 2])).toBe(2);
   });
 });

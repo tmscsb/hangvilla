@@ -723,4 +723,16 @@
       min-width: min(320px, 88vw);
     }
   }
+
+  /* A phone on its side: the whole drawer scrolls, or its foot would leave no room for the scores. */
+  @media (max-height: 499px) {
+    .sheet-sidebar {
+      overflow-y: auto;
+    }
+
+    .sheet-list {
+      flex: none;
+      overflow: visible;
+    }
+  }
 </style>

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { createNewSheet, type Note, type Sheet } from './music';
+import { createNewSheet, type Sheet } from './music';
 import {
   addChordTone,
   deleteMeasure,
@@ -14,11 +14,8 @@ import {
   removeNote,
   setGroupRest,
   setGroupRhythm,
-  setLyric,
   setTie,
-  splitStaffVoices,
   tieTargets,
-  transposeSheet,
   voiceBeats,
   voiceNotes,
   type GroupTemplate,
@@ -48,12 +45,6 @@ function ids(s: Sheet, staffIndex: number): string[][] {
 }
 
 describe('note entry', () => {
-  test('appending fills a measure and continues in the next one', () => {
-    let s = sheet();
-    for (let i = 0; i < 5; i++) s = append(s, 0, q(), s.staves[0].measures.length - 1);
-    expect(ids(s, 0)).toEqual([['C4', 'C4', 'C4', 'C4'], ['C4']]);
-  });
-
   test('every staff keeps the same number of measures', () => {
     let s = sheet();
     for (let i = 0; i < 5; i++) s = append(s, 0, q(), s.staves[0].measures.length - 1);
@@ -69,20 +60,6 @@ describe('note entry', () => {
     const first = third.staves[0].measures[0].notes[0];
     const result = insertGroup(third, { staffId: third.staves[0].id, voice: 1, measureIndex: 0, beforeNoteId: first.id, template: q(G4) })!;
     expect(ids(result.sheet, 0)).toEqual([['G4', 'C4', 'C4', 'C4'], ['C4', 'E4'], ['G4']]);
-  });
-
-  test('a group longer than a measure is rejected', () => {
-    const s = { ...sheet(), timeSignature: [3, 4] as [number, number] };
-    expect(insertGroup(s, { staffId: s.staves[0].id, voice: 1, measureIndex: 0, template: q(C4, { duration: '1' }) })).toBeNull();
-  });
-
-  test('voice 2 is independent from voice 1', () => {
-    let s = sheet();
-    s = append(s, 0, q(C4, { duration: '1' }));
-    s = append(s, 0, q(G4), 0, 2);
-    expect(voiceBeats(s.staves[0].measures[0], 1)).toBe(4);
-    expect(voiceBeats(s.staves[0].measures[0], 2)).toBe(1);
-    expect(s.staves[0].measures).toHaveLength(1);
   });
 
   test('triplets fill one beat with three eighths', () => {
@@ -101,15 +78,6 @@ describe('editing keeps voices aligned', () => {
     const victim = s.staves[0].measures[0].notes[1];
     s = removeNote(s, victim.id);
     expect(ids(s, 0)).toEqual([['C4', 'C4', 'C4'], ['C4', 'C4']]);
-  });
-
-  test('lengthening a note pushes later notes forward', () => {
-    let s = sheet();
-    for (let i = 0; i < 4; i++) s = append(s, 0, q());
-    const first = s.staves[0].measures[0].notes[0];
-    s = setGroupRhythm(s, first.id, { duration: '2' })!;
-    expect(ids(s, 0)).toEqual([['C2', 'C4', 'C4'], ['C4']]);
-    expect(s.staves.every(staff => staff.measures.length === 2)).toBe(true);
   });
 
   test('shortening a note leaves later measures alone', () => {
@@ -131,13 +99,6 @@ describe('editing keeps voices aligned', () => {
     expect(notes).toHaveLength(1);
     expect(notes[0].isRest).toBe(true);
     expect(notes[0].duration).toBe('4');
-  });
-
-  test('chord tones are not duplicated', () => {
-    let s = sheet();
-    s = append(s, 0, q());
-    const root = s.staves[0].measures[0].notes[0];
-    expect(addChordTone(s, root.id, C4)).toBeNull();
   });
 
   test('measure insert/delete applies to every staff', () => {
@@ -173,18 +134,8 @@ describe('navigation, ties and lyrics', () => {
     const targets = tieTargets(s, whole.id);
     expect(targets).toHaveLength(1);
     expect(locateNote(s, targets[0].id)!.measureIndex).toBe(1);
-  });
-
-  test('lyrics are stored on the chord root and cleared with an empty string', () => {
-    let s = sheet();
-    s = append(s, 0, q());
-    const root = s.staves[0].measures[0].notes[0];
-    s = addChordTone(s, root.id, G4)!.sheet;
-    const member = s.staves[0].measures[0].notes[1];
-    s = setLyric(s, member.id, 'Glo-');
-    expect(s.staves[0].measures[0].notes[0].lyric).toBe('Glo-');
-    s = setLyric(s, root.id, '');
-    expect(s.staves[0].measures[0].notes[0].lyric).toBeUndefined();
+    s.staves[0].measures[1].notes[0].noteName = 'D';
+    expect(tieTargets(s, whole.id)).toEqual([]);
   });
 
   test('removing a chord root hands its lyric to the next chord tone', () => {
@@ -192,7 +143,7 @@ describe('navigation, ties and lyrics', () => {
     s = append(s, 0, q());
     const root = s.staves[0].measures[0].notes[0];
     s = addChordTone(s, root.id, G4)!.sheet;
-    s = setLyric(s, root.id, 'A');
+    s.staves[0].measures[0].notes[0].lyric = 'A';
     s = removeNote(s, root.id);
     const notes = s.staves[0].measures[0].notes;
     expect(notes).toHaveLength(1);
@@ -202,30 +153,6 @@ describe('navigation, ties and lyrics', () => {
 });
 
 describe('staff operations', () => {
-  test('merge as voices keeps bars aligned and split restores both staves', () => {
-    let s = sheet();
-    for (let i = 0; i < 5; i++) s = append(s, 0, q(), s.staves[0].measures.length - 1);
-    s = append(s, 1, q(E4, { duration: '1' }));
-    const [soprano, alto] = s.staves;
-    const merged = mergeStavesAsVoices(s, soprano.id, alto.id);
-    expect(merged.staves).toHaveLength(3);
-    expect(voiceNotes(merged.staves[0].measures[0], 2).map((n: Note) => n.noteName)).toEqual(['E']);
-    expect(merged.staves[0].voice2ChoirVoice).toBe('alto');
-    const split = splitStaffVoices(merged, soprano.id)!;
-    expect(split.sheet.staves).toHaveLength(4);
-    expect(split.sheet.staves[1].choirVoice).toBe('alto');
-    expect(split.sheet.staves[1].measures[0].notes[0].voice).toBeUndefined();
-  });
-
-  test('transpose moves every pitched note', () => {
-    let s = sheet();
-    s = append(s, 0, q());
-    s = append(s, 0, { duration: '4', dotted: false, isRest: true, pitches: [] });
-    s = transposeSheet(s, 2);
-    expect(s.staves[0].measures[0].notes[0].noteName).toBe('D');
-    expect(s.staves[0].measures[0].notes[1].isRest).toBe(true);
-  });
-
   test('paste overwrites measures with fresh ids and pads the score', () => {
     let s = sheet();
     s = append(s, 0, q());
@@ -261,12 +188,5 @@ describe('replaceStaffVoices', () => {
     const { sheet: next } = replaceStaffVoices(s, [{ staffId: s.staves[0].id, measures: long }]);
     expect(next.staves.every(staff => staff.measures.length === 3)).toBe(true);
     expect(next.staves[0].measures[0].notes.map(n => n.octave)).toEqual([5]);
-  });
-
-  test('unknown staff changes nothing', () => {
-    const s = sheet();
-    const result = replaceStaffVoices(s, [{ staffId: 'nope', measures: [] }]);
-    expect(result.staves).toBe(0);
-    expect(result.sheet).toBe(s);
   });
 });

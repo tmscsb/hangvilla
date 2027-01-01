@@ -10,6 +10,7 @@
   import {
     EMPTY_LAYOUT,
     SupersededDraw,
+    barNear,
     buildLayout,
     caretFor,
     createScoreDisplay,
@@ -24,10 +25,12 @@
     readDrawnMeasures,
     stepAt,
     yForStep,
+    type MeasureGeo,
     type NoteGeo,
     type ScoreDisplay,
     type ScoreLayout,
   } from '$lib/engraving';
+  import { listenFrom } from '$lib/playback';
 
   let frameEl = $state<HTMLDivElement | null>(null);
   let wrapperEl = $state<HTMLDivElement | null>(null);
@@ -62,7 +65,7 @@
   const isNarrow = $derived(width > 0 && width < 640);
   /** Paper is engraved once at its own width and only magnified: at 100% it fits the window. */
   const scale = $derived(paged ? app.scoreZoom * Math.min(1, width / paperWidth) : 1);
-  const flowZoom = $derived(app.scoreZoom * (isNarrow ? 0.6 : 0.95) * pageLayout.size / 100);
+  const flowZoom = $derived(app.scoreZoom * (isNarrow ? 0.5 : 0.95) * pageLayout.size / 100);
   const measured = $derived(width > 0);
   const reading = $derived(app.mode === 'view');
   /** Exactly what is engraved. Empty bars at the end are there to be written in; read on paper, they are not printed. */
@@ -176,7 +179,14 @@
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   }
 
-  const hitRadius = $derived(coarse ? 20 : 11);
+  /**
+   * How far from a note a tap still means it. It goes with the size of the music: on small notes a
+   * fixed fingertip would leave no place in the bar that is not a note, and no bar could be chosen.
+   */
+  const spacing = $derived(layout.measures[0]?.spacing ?? 8);
+  const hitRadius = $derived(coarse ? Math.max(7, Math.min(18, spacing * 2.4)) : Math.max(5, Math.min(11, spacing * 1.3)));
+  /** A finger never holds quite still. */
+  const slop = (event: PointerEvent) => (event.pointerType === 'mouse' ? 6 : 12);
 
   // ─────────────────────────────────── pointer interaction
 
@@ -186,6 +196,9 @@
     y: number;
     note: NoteGeo | null;
     dragging: boolean;
+    /** The staff as it was when the note was taken: drawn again, it moves away from the finger. */
+    geo: MeasureGeo | null;
+    clientY: number;
     lastStep: number;
     moved: boolean;
   } | null = null;
@@ -194,11 +207,11 @@
     if (!wrapperEl || event.button > 0 || pinch) return;
     const p = point(event);
     const note = reading ? null : noteAt(layout, p.x, p.y, hitRadius);
-    press = { id: event.pointerId, x: p.x, y: p.y, note, dragging: false, lastStep: 0, moved: false };
+    press = { id: event.pointerId, x: p.x, y: p.y, note, dragging: false, geo: null, clientY: event.clientY, lastStep: 0, moved: false };
     if (note && !note.isRest && (event.pointerType === 'mouse' || app.selectedNoteId === note.noteId)) {
       overlayEl?.setPointerCapture(event.pointerId);
-      const geo = measureGeo(layout, note.staffIndex, note.measureIndex);
-      press.lastStep = geo ? stepAt(geo, note.cy) : 0;
+      press.geo = measureGeo(layout, note.staffIndex, note.measureIndex);
+      press.lastStep = press.geo ? stepAt(press.geo, note.cy) : 0;
     }
   }
 
@@ -252,6 +265,24 @@
     scroller.scrollBy({ left: after.left + atX * after.width - x, top: after.top + atY * after.height - y, behavior: 'instant' });
   }
 
+  /** Ctrl + wheel, and two fingers on a touchpad (which arrives as the same). */
+  let wheeled = 0;
+  async function onWheel(event: WheelEvent): Promise<void> {
+    if (!(event.ctrlKey || event.metaKey) || !wrapperEl) return;
+    event.preventDefault(); // not the whole app
+    wheeled -= (event.deltaMode === 1 ? event.deltaY * 33 : event.deltaY) / 1000 * app.scoreZoom;
+    const step = Math.trunc(wheeled / 0.05) * 0.05;
+    if (!step) return;
+    wheeled -= step;
+    const before = wrapperEl.getBoundingClientRect();
+    const [atX, atY] = [(event.clientX - before.left) / before.width, (event.clientY - before.top) / before.height];
+    app.setScoreZoom(app.scoreZoom + step);
+    if (!paged) return;
+    await tick();
+    const after = wrapperEl?.getBoundingClientRect();
+    if (after) scrollerOf()?.scrollBy({ left: after.left + atX * after.width - event.clientX, top: after.top + atY * after.height - event.clientY, behavior: 'instant' });
+  }
+
   function scrollerOf(): HTMLElement | null {
     return wrapperEl?.closest<HTMLElement>('[data-score-scroll]') ?? null;
   }
@@ -276,11 +307,13 @@
   $effect(() => {
     const el = overlayEl;
     if (!el) return;
-    // Not passive, so a pinch does not also scroll the page.
+    // Not passive (as Svelte's own touch handlers are): a pinch, or a note being dragged, must not also scroll the page.
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
     el.addEventListener('touchmove', onPinchMove, { passive: false });
     el.addEventListener('touchend', onPinchEnd);
     el.addEventListener('touchcancel', onPinchEnd);
     return () => {
+      el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onPinchMove);
       el.removeEventListener('touchend', onPinchEnd);
       el.removeEventListener('touchcancel', onPinchEnd);
@@ -305,17 +338,19 @@
     if (pinch) return;
     const p = point(event);
     if (press && press.id === event.pointerId) {
-      if (Math.hypot(p.x - press.x, p.y - press.y) > 6) press.moved = true;
+      if (Math.hypot(p.x - press.x, p.y - press.y) > slop(event)) press.moved = true;
       const note = press.note;
       const canDrag = note && !note.isRest && overlayEl?.hasPointerCapture(event.pointerId);
-      if (canDrag && (press.dragging || Math.abs(p.y - press.y) > 5)) {
-        const geo = measureGeo(layout, note.staffIndex, note.measureIndex);
+      if (canDrag && (press.dragging || Math.abs(event.clientY - press.clientY) > 5)) {
+        const geo = press.geo;
         if (!geo) return;
         if (!press.dragging) {
           press.dragging = true;
           app.beginGesture();
         }
-        const step = stepAt(geo, note.cy + (p.y - press.y));
+        // Small music: a finger still gets room for each step.
+        const ease = event.pointerType === 'mouse' ? 1 : Math.min(1, geo.spacing / 11);
+        const step = stepAt(geo, note.cy + (event.clientY - press.clientY) * ease);
         if (step !== press.lastStep) {
           press.lastStep = step;
           const pitch = pitchAtStep(sheet, geo, step);
@@ -355,21 +390,16 @@
 
   function handleTap(x: number, y: number, note: NoteGeo | null, more = false): void {
     if (reading) {
-      // Reading: a tap on a note sounds it and changes nothing.
+      // Reading: a tap anywhere in a bar chooses it to listen from, and playing goes on from there.
+      // On a note it also sounds that note (not over the music).
       const tapped = noteAt(layout, x, y, hitRadius);
-      if (tapped && !tapped.isRest) {
-        sound(tapped);
-        return;
-      }
-      // Anywhere else it chooses the bar to listen from (tap it again for the beginning).
-      const bar = measureAt(layout, x, y);
-      if (!bar) return;
-      const again = app.cursorMeasureIndex === bar.measureIndex && bar.measureIndex > 0;
-      app.run({ kind: 'placeCursor', staffId: bar.staffId, measureIndex: again ? 0 : bar.measureIndex }, { silent: true });
+      if (tapped && !app.isPlaying) sound(tapped);
+      const bar = tapped ? measureGeo(layout, tapped.staffIndex, tapped.measureIndex) : barNear(layout, x, y, 14);
+      if (bar) listenFrom(bar.measureIndex);
       return;
     }
     if (more) {
-      const bar = note ? null : measureAt(layout, x, y);
+      const bar = note ? null : barNear(layout, x, y, 9);
       if (note) app.run({ kind: 'extendTo', noteId: note.noteId }, { silent: true });
       else if (bar) app.run({ kind: 'extendTo', staffId: bar.staffId, measureIndex: bar.measureIndex }, { silent: true });
       return;
@@ -380,7 +410,7 @@
       app.run({ kind: 'select', noteId: note.noteId, toggle: !app.inputMode }, { silent: true });
       return;
     }
-    const geo = measureAt(layout, x, y);
+    const geo = app.inputMode ? measureAt(layout, x, y) : barNear(layout, x, y, 9);
     if (!geo) {
       app.run({ kind: 'clearSelection' });
       return;
@@ -427,7 +457,7 @@
 
   /** The selected bars on every selected staff. */
   const selectedBarGeos = $derived.by(() => {
-    const block = reading || app.isPlaying ? null : app.selectedBars;
+    const block = reading ? null : app.selectedBars;
     if (!block) return [];
     return layout.measures.filter(geo => geo.staffIndex >= block.topStaff && geo.staffIndex <= block.bottomStaff && geo.measureIndex >= block.from && geo.measureIndex <= block.to);
   });
@@ -459,14 +489,14 @@
     return { x: caret.x, top: caret.top, height: caret.height, voice: app.selectedVoice };
   });
 
-  /** While reading: the bar playback starts from, marked across all staves (not for bar 1). */
+  /** While reading: the bar playback starts from, marked across all staves. */
   const startBar = $derived.by(() => {
-    if (!reading || app.isPlaying || app.cursorMeasureIndex <= 0) return null;
+    if (!reading || app.isPlaying) return null;
     const rows = layout.measures.filter(m => m.measureIndex === app.cursorMeasureIndex);
     if (!rows.length) return null;
     const top = Math.min(...rows.map(m => m.topLine)) - 10;
     const bottom = Math.max(...rows.map(m => m.topLine + m.spacing * 4)) + 10;
-    return { x: Math.min(...rows.map(m => m.left)), top, height: bottom - top };
+    return { x: Math.min(...rows.map(m => m.left)), width: Math.max(...rows.map(m => m.width)), top, height: bottom - top };
   });
 
   /** The height of the system being played, across all staves. */
@@ -489,17 +519,56 @@
     };
   });
 
+  /**
+   * The page follows the music, until it is scrolled by hand: then it stays where it was put (to look
+   * ahead, or to choose another bar) and follows again once the line being played is back in view.
+   */
+  let following = true;
+  let followedTop: number | null = null;
+  $effect(() => {
+    if (app.isPlaying) return;
+    following = true;
+    followedTop = null;
+  });
+  $effect(() => {
+    const scroller = wrapperEl && scrollerOf();
+    if (!scroller) return;
+    const byHand = (event: Event) => { if (!(event as WheelEvent).ctrlKey) following = false; };
+    const byBar = (event: PointerEvent) => { if (event.target === scroller) following = false; }; // the scroll bar
+    scroller.addEventListener('wheel', onWheel, { passive: false });
+    scroller.addEventListener('wheel', byHand, { passive: true });
+    scroller.addEventListener('touchmove', byHand, { passive: true });
+    scroller.addEventListener('pointerdown', byBar);
+    return () => {
+      scroller.removeEventListener('wheel', onWheel);
+      scroller.removeEventListener('wheel', byHand);
+      scroller.removeEventListener('touchmove', byHand);
+      scroller.removeEventListener('pointerdown', byBar);
+    };
+  });
+
   // Keep the playing system in view.
   $effect(() => {
     const system = playingSystem;
     const scroller = scrollerOf();
     if (!system || !wrapperEl || !scroller) return;
+    const room = scroller.clientHeight;
     const wrapperTop = wrapperEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
     const top = wrapperTop + system.top;
-    const bottom = wrapperTop + system.bottom;
-    const hidden = top < scroller.scrollTop + 20 || bottom > scroller.scrollTop + scroller.clientHeight - 20;
+    const height = system.bottom - system.top;
+    const bottom = top + height;
+    if (!following) {
+      const seen = Math.min(bottom, scroller.scrollTop + room) - Math.max(top, scroller.scrollTop);
+      if (seen < Math.min(height, room) * 0.6) return;
+      following = true;
+      followedTop = system.top; // seen well enough: not moved before the next line
+    }
+    const outside = top < scroller.scrollTop + 8 || bottom > scroller.scrollTop + room - 8;
+    // A line taller than the window is brought to its top once, not at every note.
+    const move = outside && followedTop !== system.top;
+    followedTop = system.top;
     const xs = playing.map(note => note.cx);
-    bringIntoView({ left: Math.min(...xs) - 20, right: Math.max(...xs) + 40 }, hidden ? top - scroller.clientHeight * 0.25 : null);
+    bringIntoView({ left: Math.min(...xs) - 20, right: Math.max(...xs) + 40 }, move ? top - Math.max(8, Math.min(room * 0.25, (room - height) / 2)) : null);
   });
 
   // Keep the selection/cursor visible after keyboard navigation.
@@ -512,7 +581,7 @@
   });
 
   function scrollFocusIntoView(): void {
-    if (!wrapperEl || app.isPlaying) return;
+    if (!wrapperEl || app.isPlaying || press?.dragging) return;
     const scroller = scrollerOf();
     if (!scroller) return;
     let top: number | null = null;
@@ -544,10 +613,25 @@
     const absTop = wrapperTop + top;
     const absBottom = wrapperTop + bottom;
     let to: number | null = null;
-    if (absTop < scroller.scrollTop) to = absTop;
+    if (absTop < scroller.scrollTop) to = absTop < 90 ? 0 : absTop; // near the top: show the heading whole
     else if (absBottom > scroller.scrollTop + scroller.clientHeight) to = absBottom - scroller.clientHeight;
     bringIntoView(sides, to);
   }
+
+  // Reading: a bar chosen with the arrow keys can be out of sight. (Only when it changes: the page stays where it was scrolled to.)
+  let shownBar = app.cursorMeasureIndex;
+  $effect(() => {
+    const index = app.cursorMeasureIndex;
+    const bar = startBar;
+    if (!reading) shownBar = index;
+    if (!bar || index === shownBar) return;
+    shownBar = index;
+    const scroller = scrollerOf();
+    if (!wrapperEl || !scroller) return;
+    const top = wrapperEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top + bar.top;
+    const seen = top + bar.height > 60 && top < scroller.clientHeight - 60;
+    bringIntoView({ left: bar.x - 10, right: bar.x + 60 }, seen ? null : scroller.scrollTop + top - 30);
+  });
 
   function ringStyle(note: NoteGeo): string {
     const pad = note.isRest ? 3 : 5;
@@ -587,10 +671,9 @@
     onpointerup={onPointerUp}
     onpointercancel={onPointerCancel}
     onpointerleave={clearGhost}
-    ontouchstart={onTouchStart}
   >
     {#if startBar}
-      <div class="start-bar" style={`left:${startBar.x}px;top:${startBar.top}px;height:${startBar.height}px;`}><span>▶</span></div>
+      <div class={['start-bar', { first: app.cursorMeasureIndex === 0 }]} style={`left:${startBar.x}px;top:${startBar.top}px;width:${startBar.width}px;height:${startBar.height}px;`}><span>▶</span></div>
     {/if}
     {#each selectedBarGeos as geo (`${geo.staffIndex}:${geo.measureIndex}`)}
       <div
@@ -677,18 +760,30 @@
 
   .start-bar {
     position: absolute;
-    width: 2px;
-    border-radius: 2px;
-    background: color-mix(in oklch, var(--accent) 70%, transparent);
+    border-left: 3px solid var(--accent);
+    border-radius: 3px 6px 6px 3px;
+    background: color-mix(in oklch, var(--accent) 9%, transparent);
     pointer-events: none;
+  }
+
+  /* From the beginning, as usual: only the sign, no colour over the notes. */
+  .start-bar.first {
+    background: none;
   }
 
   .start-bar span {
     position: absolute;
-    top: -15px;
-    left: -4px;
-    color: var(--accent);
-    font-size: 10px;
+    top: -9px;
+    left: -10px;
+    display: grid;
+    width: 18px;
+    height: 18px;
+    place-items: center;
+    padding-left: 2px;
+    border-radius: 99px;
+    background: var(--accent);
+    color: white;
+    font-size: 9px;
     line-height: 1;
   }
 

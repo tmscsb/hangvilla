@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { everyPartSingsTheSameWords, layWords, lyricContinues, lyricText, melismas, nextSyllableNote, partNotes, partWords, setPartVerse, syllableNotes, verseSyllables, verseText, verseTokens } from './lyrics';
+import { layWords, melismas, nextSyllableNote, partNotes, partWords, setPartVerse, syllableNotes, verseSyllables, verseText, verseTokens } from './lyrics';
 import { pageTextToSheet, parsePageText } from './score-text';
 
 function sheetOf(lines: string[]) {
@@ -9,12 +9,6 @@ function sheetOf(lines: string[]) {
 }
 
 describe('lyrics', () => {
-  test('a syllable is text plus an optional hyphen', () => {
-    expect(lyricText('Csen-')).toBe('Csen');
-    expect(lyricContinues('Csen-')).toBe(true);
-    expect(lyricContinues('éj')).toBe(false);
-  });
-
   test('rests, chord members and tied-over notes take no syllable', () => {
     const sheet = sheetOf(['S: C5:q r:q D5:q~ D5:q | E5+G5:q F5:h.']);
     const notes = partNotes(sheet.staves[0], 1);
@@ -39,11 +33,14 @@ describe('lyrics', () => {
     expect(partWords(sheet.staves[0])).toEqual(['Csen- des Úr s éj']);
   });
 
-  test('the same words in every part', () => {
-    const same = sheetOf(['S: C5:h D5:h', 'A: A4:h B4:h', 'lyrics S: A- men', 'lyrics A: A- men']);
-    expect(everyPartSingsTheSameWords(same.staves)).toBe(true);
-    const different = sheetOf(['S: C5:h D5:h', 'A: A4:h B4:h', 'lyrics S: A- men', 'lyrics A: Glo- ria']);
-    expect(everyPartSingsTheSameWords(different.staves)).toBe(false);
+  test('notes without words that strike a pitch again are not a held syllable', () => {
+    const slurred = (bars: string, words: string) => {
+      const notes = partNotes(sheetOf([`S: ${bars}`]).staves[0], 1);
+      layWords(notes, words, 1);
+      return melismas(notes).length;
+    };
+    expect(slurred('C5:q D5:q D5:q D5:q | E5:w', 'bam, _ _ _ bam')).toBe(0);
+    expect(slurred('C5:q D5:q E5:q D5:q | E5:w', 'A- _ _ _ men')).toBe(1);
   });
 });
 

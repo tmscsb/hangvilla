@@ -220,4 +220,15 @@
     color: var(--ink-3);
     font-size: 11px;
   }
+
+  @media (pointer: coarse) {
+    .icon {
+      width: 40px;
+      height: 40px;
+    }
+
+    .choice button {
+      min-height: 38px;
+    }
+  }
 </style>

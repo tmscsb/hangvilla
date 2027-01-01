@@ -12,6 +12,7 @@ import type { PartNameStyle } from '$lib/musicxml';
 import { normalizePageLayout, type PageLayout } from '$lib/page-layout';
 import { nextSyllableNote, setPartVerse } from '$lib/lyrics';
 import {
+  barsLabel,
   type Sheet, type Measure, type Clef, type ChoirVoice, type SharedLyrics,
   createNewSheet, sheetWithoutVerses, verseCount, createEmptyStaff, genId, choirVoiceClef, CHOIR_VOICES,
   keyAt, measureCapacity, noteInKey, type Note, type TimeSignature,
@@ -142,7 +143,9 @@ export class AppState {
   harmonizeOpen = $state(false);
   /** The page layout panel. */
   pageSettingsOpen = $state(false);
-  scoreView = $state<ScoreViewStyle>(readChoice('scoreView', ['page', 'flow'] as const, 'page'));
+  /** On a phone a whole sheet of paper is too small to read or to point at: there the music fills the screen. */
+  scoreView = $state<ScoreViewStyle>(readChoice('scoreView', ['page', 'flow'] as const,
+    typeof window !== 'undefined' && Math.min(window.innerWidth, window.innerHeight) < 500 ? 'flow' : 'page'));
   /** Magnifying the paper (1 = the page fits the window), and the size of the music when it fills the screen. */
   private zooms = $state.raw<Record<ScoreViewStyle, number>>({
     page: readNumber('pageZoom', SCORE_ZOOM_MIN, SCORE_ZOOM_MAX.page, 1),
@@ -859,7 +862,7 @@ export class AppState {
   appendMeasure(): void {
     const count = measureCount(this.currentSheet);
     this.insertMeasureAt(count);
-    this.notify(`Measure ${count + 1} added`);
+    this.notify(`Added ${barsLabel(this.currentSheet, count)}`);
   }
 
   /** Delete the bars in hand from every staff. */
@@ -909,7 +912,7 @@ export class AppState {
       const block = this.selectedBars ?? { from: index, to: index, topStaff: staff, bottomStaff: staff };
       const staves = this.currentSheet.staves.slice(block.topStaff, block.bottomStaff + 1).map(row => copiedBars(row.measures.slice(block.from, block.to + 1)));
       this.clip = { kind: 'bars', staves, keys: staves[0].map((_, at) => keyAt(this.currentSheet, block.from + at)) };
-      this.notify(`Copied ${block.from === block.to ? `measure ${block.from + 1}` : `measures ${block.from + 1}–${block.to + 1}`}${staves.length > 1 ? ` of ${staves.length} staves` : ''}`);
+      this.notify(`Copied ${barsLabel(this.currentSheet, block.from, block.to)}${staves.length > 1 ? ` of ${staves.length} staves` : ''}`);
     }
     // The next tap chooses where to paste.
     this.selecting = false;
@@ -1000,7 +1003,7 @@ export class AppState {
       this.moveCursor({ selectedNoteId: null });
       const left = clip.staves.length - targets.length;
       if (left > 0) this.notify(`${countOf(left, 'copied staff').replace('staffs', 'staves')} did not fit below`, 'warn');
-      else this.notify(`Pasted into measure ${index + 1}`);
+      else this.notify(`Pasted into ${barsLabel(this.currentSheet, index)}`);
     }
     return changed;
   }

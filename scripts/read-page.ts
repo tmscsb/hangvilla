@@ -2,7 +2,7 @@
 /**
  * Read a photographed or scanned page of a choir score into Hangvilla, cheaply.
  *
- *   bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|one-per-staff|melody] [--title "…"] [--out DIR] [--no-reader]
+ *   bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|sa-t-b|s-a-tb|s-a-b|one-per-staff|melody] [--title "…"] [--out DIR] [--no-reader]
  *     Reads the page with the app's note reader (src/lib/omr: homr's model, see
  *     omr-models/README.md), cross-checked by Hangvilla's own Auto-detect, and writes to DIR:
  *       page.txt     every voice as short note text, bar by bar, plus the bars to check
@@ -14,16 +14,17 @@
  *     A picture of any bar (bar-N.png), e.g. one that sounds wrong but was not listed.
  *
  *   bun scripts/read-page.ts apply DIR/page.txt
- *     After correcting page.txt (and adding "lyrics S: …" lines): re-checks every bar and
+ *     After correcting page.txt (notes and "lyrics S: …" lines): re-checks every bar and
  *     rewrites score.json and link.txt next to it.
  *
  * Needs ImageMagick (`magick`) to open the picture. See docs/reading-a-page.md.
  */
 import { mkdirSync, existsSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { detectPage } from '../src/lib/page-detect';
+import { DETECT_LAYOUTS, detectPage } from '../src/lib/page-detect';
 import { compareReadings, readDetection, type BarBox } from '../src/lib/page-read';
 import { buildPageReading, readPageSymbols, type PageSymbols } from '../src/lib/omr/reader';
+import type { TextReader } from '../src/lib/omr/text';
 import type { StaffReader } from '../src/lib/omr/tromr';
 import { checkPage, formatPageText, pageTextToSheet, parsePageText, type BarProblem } from '../src/lib/score-text';
 import { linkCodeOf } from '../src/lib/sheet-url';
@@ -63,11 +64,11 @@ async function writeOutputs(dir: string, text: string): Promise<{ problems: BarP
 
 async function read(args: string[]): Promise<void> {
   const photo = args.find(value => !value.startsWith('--') && !args[args.indexOf(value) - 1]?.startsWith('--'));
-  if (!photo) fail('Usage: bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout satb-2|one-per-staff|melody] [--title "…"] [--out DIR]');
+  if (!photo) fail(`Usage: bun scripts/read-page.ts PHOTO [--key -5] [--time 4/4] [--layout ${DETECT_LAYOUTS.join('|')}] [--title "…"] [--out DIR]`);
   const key = Number(arg(args, 'key') ?? 0);
   const [beats, unit] = (arg(args, 'time') ?? '4/4').split('/').map(Number);
   const time: [number, number] = [beats || 4, unit || 4];
-  const layout = (['one-per-staff', 'melody'] as const).find(choice => choice === arg(args, 'layout')) ?? 'satb-2';
+  const layout = DETECT_LAYOUTS.find(choice => choice === arg(args, 'layout')) ?? 'satb-2';
   const out = resolve(arg(args, 'out') ?? join(dirname(photo), `${basename(photo).replace(/\.[^.]+$/, '')}-read`));
   mkdirSync(out, { recursive: true });
 
@@ -89,8 +90,8 @@ async function read(args: string[]): Promise<void> {
         console.log('Reusing the earlier reading (--fresh to read again).');
         symbols = await Bun.file(symbolsPath).json();
       } else {
-        console.log('Reading the notes (some seconds per staff)…');
-        symbols = await readPageSymbols(await staffReader(), gray, width, height);
+        console.log('Reading the notes and words (some seconds per staff)…');
+        symbols = await readPageSymbols(await staffReader(), gray, width, height, undefined, await textReader());
         await Bun.write(symbolsPath, JSON.stringify(symbols));
       }
       const result = buildPageReading(symbols, {
@@ -99,6 +100,7 @@ async function read(args: string[]): Promise<void> {
         timeSignature: args.includes('--time') ? time : undefined,
       });
       reading = { page: result.page, problems: [...result.problems, ...result.slurs], boxes: result.boxes };
+      if (result.words?.title && !arg(args, 'title')) reading.page.title = result.words.title;
       reader = 'the note reader (homr\'s model), checked by Auto-detect';
     } catch (error) {
       console.log(`The note reader is not available, using Auto-detect alone: ${error instanceof Error ? error.message : error}`);
@@ -120,7 +122,7 @@ async function read(args: string[]): Promise<void> {
   console.log(`Read with ${reader}: ${reading.page.systems.length} systems, ${notes} notes → ${out}`);
   console.log(bars.length
     ? `Check ${bars.length} bar(s): ${bars.join(', ')} — pictures bar-N.png; fix them in page.txt, then: bun scripts/read-page.ts apply ${join(out, 'page.txt')}`
-    : 'Every bar adds up. Listen to it, then add lyrics lines and run apply.');
+    : 'Every bar adds up. Listen to it, and compare the lyrics lines with the page.');
 }
 
 function cropPng(flat: Uint8Array, width: number, box: { left: number; right: number; top: number; bottom: number }, heads: Array<{ x: number; y: number }>): Uint8Array {
@@ -159,6 +161,16 @@ async function staffReader(): Promise<StaffReader> {
   const encoder = await ort.InferenceSession.create(join(models, 'encoder-q8.onnx'));
   const decoder = await ort.InferenceSession.create(join(models, 'decoder-loop.onnx'));
   return { ort: ort as never, encoder: encoder as never, decoder: decoder as never };
+}
+
+/** The two models that read the words. */
+async function textReader(): Promise<TextReader> {
+  const models = join(import.meta.dir, '..', 'omr-models');
+  const ort = await import('onnxruntime-node');
+  const options = { logSeverityLevel: 3 } as const;
+  const finder = await ort.InferenceSession.create(join(models, 'text-finder.onnx'), options);
+  const letters = await ort.InferenceSession.create(join(models, 'text-letters.onnx'), options);
+  return { ort: ort as never, finder: finder as never, letters: letters as never };
 }
 
 async function apply(args: string[]): Promise<void> {

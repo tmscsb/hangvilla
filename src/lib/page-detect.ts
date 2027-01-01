@@ -15,7 +15,7 @@
  * checked and corrected in the tracer.
  */
 import { flattenLighting } from './page-enhance';
-import { CHOIR_VOICES, type ChoirVoice, type Clef, type Duration } from './music';
+import { type ChoirVoice, type Clef, type Duration } from './music';
 
 export interface DetectedStaff {
   /** Left and right ends of the lines (pixels). */
@@ -312,7 +312,49 @@ function findStaffs(ink: Ink): DetectedStaff[] {
     });
     if (!overlaps) kept.push(staff);
   }
-  return kept.sort((a, b) => a.tops[0].y - b.tops[0].y);
+  return joinPieces(ink, kept).sort((a, b) => a.tops[0].y - b.tops[0].y);
+}
+
+/**
+ * On a tilted or worn page one staff is often found in pieces, side by side, with a stretch
+ * between them that was not seen: they are one staff when the lines run on from piece to piece.
+ */
+function joinPieces(ink: Ink, staffs: DetectedStaff[]): DetectedStaff[] {
+  const slope = (staff: DetectedStaff) => (staff.tops[staff.tops.length - 1].y - staff.tops[0].y) / Math.max(1, staff.right - staff.left);
+  const runsOn = (a: DetectedStaff, b: DetectedStaff): boolean => {
+    const sp = (a.spacing + b.spacing) / 2;
+    if (b.left <= a.right || Math.abs(a.spacing - b.spacing) > sp * 0.15) return false;
+    const [from, to] = [a.tops[a.tops.length - 1], b.tops[0]];
+    // The longer piece knows the page's tilt best.
+    const tilt = slope(a.right - a.left > b.right - b.left ? a : b);
+    if (Math.abs(from.y + tilt * (to.x - from.x) - to.y) > sp * 0.6) return false;
+    // Two staffs printed side by side have paper between them.
+    let lined = 0;
+    const gap = Math.max(1, Math.round(b.left - a.right));
+    for (let step = 0; step < gap; step++) {
+      const x = Math.round(a.right) + step;
+      const top = from.y + ((to.y - from.y) * (x - from.x)) / Math.max(1, to.x - from.x);
+      let lines = 0;
+      for (let k = 0; k < 5; k++) if (ink.count(x, top + k * sp - 2, x + 1, top + k * sp + 3)) lines++;
+      if (lines >= 3) lined++;
+    }
+    return lined >= gap * 0.6;
+  };
+
+  const joined: DetectedStaff[] = [];
+  for (const piece of [...staffs].sort((a, b) => a.left - b.left)) {
+    const index = joined.findIndex(staff => runsOn(staff, piece));
+    if (index < 0) { joined.push(piece); continue; }
+    const before = joined[index];
+    const [w1, w2] = [before.right - before.left, piece.right - piece.left];
+    joined[index] = {
+      left: before.left,
+      right: piece.right,
+      spacing: (before.spacing * w1 + piece.spacing * w2) / (w1 + w2),
+      tops: [...before.tops, ...piece.tops],
+    };
+  }
+  return joined;
 }
 
 // ─────────────────────────────────────────────────────────── heads
@@ -488,8 +530,12 @@ function findBarlines(ink: Ink, staff: StaffModel, heads: RawHead[]): number[] {
  */
 function areJoined(ink: Ink, upper: StaffModel, lower: StaffModel): boolean {
   const sp = upper.spacing;
-  const from = upper.line(upper.left, 4) + sp * 0.3;
-  const to = lower.line(lower.left, 0) - sp * 0.3;
+  // Staffs of a system start at the same place: where one was not seen to its end, the other tells.
+  const apart = Math.abs(upper.left - lower.left) > sp * 2;
+  const upperLeft = apart ? Math.min(upper.left, lower.left) : upper.left;
+  const lowerLeft = apart ? upperLeft : lower.left;
+  const from = upper.line(upperLeft, 4) + sp * 0.3;
+  const to = lower.line(lowerLeft, 0) - sp * 0.3;
   if (to - from < sp) return false;
   const reach = Math.ceil(sp * 2);
   const lean = Math.ceil(sp * 0.6);
@@ -500,7 +546,7 @@ function areJoined(ink: Ink, upper: StaffModel, lower: StaffModel): boolean {
       let longest = 0;
       for (let y = Math.ceil(from); y < to; y++) {
         const at = (y - from) / (to - from);
-        const x = upper.left + start + (lower.left + end - upper.left - start) * at;
+        const x = upperLeft + start + (lowerLeft + end - upperLeft - start) * at;
         if (ink.at(x, y) || ink.at(x - 1, y) || ink.at(x + 1, y)) { inked++; gap = 0; } else longest = Math.max(longest, ++gap);
         if (longest > sp) break;
       }
@@ -588,13 +634,29 @@ export function detectPage(gray: Uint8Array, width: number, height: number, opti
 // ─────────────────────────────────────────────────────────── rows for the tracer
 
 /**
- * How the voices sit on the staffs: hymn style (S+A on the upper staff, T+B on the lower), one
- * voice per staff (S, A, T, B, then again), or a single voice whose staffs follow one another.
+ * How the voices sit on the staffs that sound together, top to bottom: hymn style (`satb-2`),
+ * three staffs with one pair sharing (`sa-t-b`, `s-a-tb`) or with one voice each (`s-a-b`), one
+ * voice per staff, or a single voice whose staffs follow one another (`melody`).
  */
-export type DetectLayout = 'satb-2' | 'one-per-staff' | 'melody';
+const LAYOUT_VOICES = {
+  'satb-2': [['soprano', 'alto'], ['tenor', 'bass']],
+  'sa-t-b': [['soprano', 'alto'], ['tenor'], ['bass']],
+  's-a-tb': [['soprano'], ['alto'], ['tenor', 'bass']],
+  's-a-b': [['soprano'], ['alto'], ['bass']],
+  'one-per-staff': [['soprano'], ['alto'], ['tenor'], ['bass']],
+  melody: [['soprano']],
+} as const satisfies Record<string, ReadonlyArray<readonly ChoirVoice[]>>;
+
+export type DetectLayout = keyof typeof LAYOUT_VOICES;
+
+export const DETECT_LAYOUTS = Object.keys(LAYOUT_VOICES) as DetectLayout[];
+
+/** The voices on each staff of a system, upper voice first. `single`: whose melody a one-voice page is. */
+export const layoutVoices = (layout: DetectLayout, single: ChoirVoice = 'soprano'): ReadonlyArray<readonly ChoirVoice[]> =>
+  layout === 'melody' ? [[single]] : LAYOUT_VOICES[layout];
 
 /** How many staffs of the page sound together. */
-export const staffsPerSystem = (layout: DetectLayout): number => ({ 'satb-2': 2, 'one-per-staff': 4, melody: 1 })[layout];
+export const staffsPerSystem = (layout: DetectLayout): number => LAYOUT_VOICES[layout].length;
 
 /** Whose melody it is, by its clef. */
 export const melodyVoice = (clef: Clef | undefined): ChoirVoice => clef === 'bass' ? 'bass' : clef === 'treble8' ? 'tenor' : 'soprano';
@@ -614,11 +676,9 @@ export interface DetectedRowPlan {
   marks: Array<{ x: number; staffStep: number; duration: Duration; dotted: boolean; barline?: boolean }>;
 }
 
-const SATB = CHOIR_VOICES;
-
 /**
- * Tracer rows from a detection. For 'satb-2' the staffs pair up into systems; on each
- * staff the upper note of a chord goes to the upper voice and the lower to the lower
+ * Tracer rows from a detection, staff by staff as the layout says. Where two voices share a
+ * staff, the upper note of a chord goes to the upper voice and the lower to the lower
  * voice (a single head goes by its stem, or to both voices when they sing in unison).
  */
 export function detectionToRows(
@@ -657,24 +717,23 @@ export function detectionToRows(
   const markOf = (head: DetectedHead) => ({ x: head.x / W, staffStep: head.step, duration: head.duration, dotted: head.dotted });
   const barMarks = (xs: number[]) => xs.map(x => ({ x: x / W, staffStep: 4, duration: '4' as Duration, dotted: false, barline: true }));
 
-  if (layout !== 'satb-2') {
-    detection.staffs.forEach((staff, index) => {
-      const voice = layout === 'melody' ? single : SATB[index % 4];
+  const voices = layoutVoices(layout, single);
+  // Voices that share a staff leave it crowded: a barline missed there is taken from the staffs beside it.
+  const sharing = voices.some(names => names.length > 1);
+
+  detection.staffs.forEach((staff, index) => {
+    const part = index % voices.length;
+    const [upperVoice, lowerVoice] = voices[part];
+    const system = voices.map((_, other) => index - part + other).filter(other => other < detection.staffs.length);
+    const bars = barMarks(barlinesFor(sharing ? system : [index]));
+    if (!lowerVoice) {
       const heads = detection.heads.filter(head => head.staff === index);
       // One voice: the top note of each chord.
       const tops = new Map<number, DetectedHead>();
       for (const head of heads) if (!tops.has(head.group) || head.step > tops.get(head.group)!.step) tops.set(head.group, head);
-      plans.push({ voice, clef: clefFor(voice), ...geometry(staff), marks: [...[...tops.values()].map(markOf), ...barMarks(barlinesFor([index]))] });
-    });
-    return plans;
-  }
-
-  for (let index = 0; index < detection.staffs.length; index++) {
-    const upperStaff = index % 2 === 0;
-    const [upperVoice, lowerVoice]: ChoirVoice[] = upperStaff ? ['soprano', 'alto'] : ['tenor', 'bass'];
-    const staff = detection.staffs[index];
-    const partner = upperStaff ? index + 1 : index - 1;
-    const bars = barMarks(barlinesFor([index, partner].filter(i => i >= 0 && i < detection.staffs.length)));
+      plans.push({ voice: upperVoice, clef: clefFor(upperVoice), ...geometry(staff), marks: [...[...tops.values()].map(markOf), ...bars] });
+      return;
+    }
     const groups = new Map<number, DetectedHead[]>();
     for (const head of detection.heads) if (head.staff === index) groups.set(head.group, [...(groups.get(head.group) ?? []), head]);
     const singles = [...groups.values()].filter(group => group.length === 1).map(group => group[0]);
@@ -694,10 +753,10 @@ export function detectionToRows(
       else if (neighbour && head.stem === 'down') lower.push(head);
       else { upper.push(head); lower.push(head); }
     }
-    const clef: Clef = upperStaff ? 'treble' : 'bass';
+    const clef: Clef = upperVoice === 'soprano' ? 'treble' : 'bass';
     const shape = geometry(staff);
     plans.push({ voice: upperVoice, clef, ...shape, marks: [...upper.map(markOf), ...bars] });
     plans.push({ voice: lowerVoice, clef, ...shape, marks: [...lower.map(markOf), ...bars] });
-  }
+  });
   return plans;
 }

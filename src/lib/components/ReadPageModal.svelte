@@ -5,9 +5,9 @@
    */
   import { untrack } from 'svelte';
   import { app } from '$lib/state.svelte';
-  import { choirOnTwoStaves } from '$lib/editor';
+  import { choirOnTwoStaves, voicesOnSharedStaves } from '$lib/editor';
   import { KEY_SIGNATURES, TIME_SIGNATURES, timeSignatureFromKey, timeSignatureKey, timeSignatureLabel } from '$lib/music';
-  import type { DetectLayout } from '$lib/page-detect';
+  import { layoutVoices, type DetectLayout } from '$lib/page-detect';
   import { pageTextToSheet } from '$lib/score-text';
   import { AI_PAGE_GUIDE, APP_ADDRESS } from '$lib/assistant-guide';
   import { importSourceFile, rotatePageBlob } from '$lib/source-import';
@@ -73,7 +73,9 @@
     }
   }
 
-  const LAYOUT_LABELS: Record<DetectLayout, string> = { melody: 'one voice', 'satb-2': 'two staffs', 'one-per-staff': 'four staffs' };
+  const LAYOUT_LABELS: Record<DetectLayout, string> = {
+    melody: 'one voice', 'satb-2': 'S+A, T+B', 'sa-t-b': 'S+A, T, B', 's-a-tb': 'S, A, T+B', 's-a-b': 'S, A, B', 'one-per-staff': 'S, A, T, B',
+  };
   const megabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / 1e6))} MB`;
   const keyLabel = (value: number) => KEY_SIGNATURES.find(key => key.value === value)?.label ?? String(value);
 
@@ -93,7 +95,8 @@
   const overall = $derived.by(() => {
     if (!progress || progress.phase !== 'read' || !pages.length) return 0;
     const within = progress.staffs ? Math.min(1, (progress.staff + progress.part) / progress.staffs) : 0;
-    return (readingPage + (progress.again ? 0.75 + within * 0.25 : within * 0.75)) / pages.length;
+    const done = progress.words ? 0.93 + within * 0.07 : progress.again ? 0.72 + within * 0.21 : within * 0.72;
+    return (readingPage + done) / pages.length;
   });
 
   // Opening: start clean, take the pictures handed over, ask how much there is to download.
@@ -204,13 +207,15 @@
       for (let index = 0; index < pages.length; index++) {
         readingPage = index;
         const page = pages[index];
-        if (page.read) continue;
+        if (page.read?.text) continue;
         const read = await readPagePicture(page.blob, update => { progress = update; }, abort.signal);
         pages = pages.map(candidate => candidate.id === page.id ? { ...candidate, read } : candidate);
         progress = { phase: 'read', staff: 0, staffs: 0, part: 0, again: false };
       }
       toDownload = 0;
       stage = 'result';
+      // The title printed on the page, unless one was typed.
+      if (!titleTouched && reading?.title) title = reading.title;
     } catch (reason) {
       stage = 'pick';
       if (!(reason instanceof ReadingCancelled)) error = reason instanceof Error ? reason.message : String(reason);
@@ -222,7 +227,7 @@
   async function create(): Promise<void> {
     if (!reading || !reading.bars) return;
     const plain = pageTextToSheet(reading.page);
-    const sheet = app.addImportedSheet((reading.layout === 'satb-2' ? choirOnTwoStaves(plain) : null) ?? plain);
+    const sheet = app.addImportedSheet((reading.layout === 'satb-2' ? choirOnTwoStaves(plain) : null) ?? voicesOnSharedStaves(plain, layoutVoices(reading.layout)));
     app.setMode('edit');
     const check = toReadingCheck(sheet, reading.checks, reading.places, pages.map(page => page.assetId));
     const first = sheet.staves[0]?.measures.findIndex(measure => measure.id === check.checks[0]?.measureId) ?? -1;
@@ -308,7 +313,7 @@
           <ul class="rp-tips">
             <li>Hold the phone straight above the page, with the whole page in the picture.</li>
             <li>Daylight or a bright lamp, no shadow of your hand.</li>
-            <li>Worn or photocopied pages are fine. Notes, rests, ties, key and time are read; you type the words afterwards.</li>
+            <li>Worn or photocopied pages are fine. Notes, rests, ties, key, time, tempo and the printed words are read.</li>
           </ul>
         {/if}
         <p class="rp-note rp-assistant">
@@ -324,7 +329,7 @@
           {:else}
             Everything happens on this device: your pictures are not sent anywhere.
           {/if}
-          Notes are read with <a href="https://github.com/liebharc/homr" target="_blank" rel="noreferrer">homr</a>'s open model (AGPL-3.0).
+          Notes are read with <a href="https://github.com/liebharc/homr" target="_blank" rel="noreferrer">homr</a>'s open model (AGPL-3.0), words with <a href="https://github.com/PaddlePaddle/PaddleOCR" target="_blank" rel="noreferrer">PaddleOCR</a>'s (Apache-2.0).
         </p>
         <button class="rp-primary" onclick={startReading} disabled={!pages.length || adding > 0 || !!unavailable}>
           {pages.length > 1 ? `Read ${pages.length} pages` : 'Read the page'}
@@ -348,6 +353,8 @@
           <p class="rp-note">
             {#if !progress.staffs}
               Finding the staffs…
+            {:else if progress.words}
+              Reading the words
             {:else if progress.again}
               Looking again at staff {Math.min(progress.staff + 1, progress.staffs)}, where a bar did not add up
             {:else}
@@ -382,6 +389,9 @@
             <p class="rp-warn"><TriangleAlert size={16} /> No staffs were found on page {index + 1}. Go back and turn it upright, or take the photo again from straight above.</p>
           {/if}
         {/each}
+        {#if pages.some(page => !page.read?.text)}
+          <p class="rp-warn"><TriangleAlert size={16} /> The words were not read: that part of the reader ({megabytes(5e6)}) must be downloaded once. Connect to the internet, go back and read again, or type the words later.</p>
+        {/if}
 
         <label class="rp-field">
           <span>Title</span>
@@ -394,6 +404,9 @@
               <option value="auto">Auto ({LAYOUT_LABELS[reading.found.layout]})</option>
               <option value="melody">One voice (melody only)</option>
               <option value="satb-2">Two staffs (S+A, T+B)</option>
+              <option value="sa-t-b">Three staffs (S+A, T, B)</option>
+              <option value="s-a-tb">Three staffs (S, A, T+B)</option>
+              <option value="s-a-b">Three voices (S, A, B)</option>
               <option value="one-per-staff">Four staffs (S, A, T, B)</option>
             </select>
           </label>

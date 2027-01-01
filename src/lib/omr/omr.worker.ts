@@ -7,6 +7,7 @@
 import { rgbaToGray } from '../page-enhance';
 import { loadModels, modelsToDownload } from './models';
 import { readPageSymbols } from './reader';
+import type { TextReader } from './text';
 import type { StaffReader } from './tromr';
 /** The decoder's symbol loop: small, part of the app; its weights are the downloaded decoder's (omr-models/loop.py). */
 import decoderLoop from '../../../omr-models/decoder-loop.onnx?url';
@@ -21,11 +22,17 @@ export type OmrRequest =
 /** Longer sides than this add nothing a staff picture (1280 wide) can show. */
 const LONGEST_SIDE = 3400;
 
-let reader: Promise<StaffReader> | null = null;
+interface Reader {
+  staff: StaffReader;
+  /** Reads the words; missing when its models could not be downloaded (offline since before they existed). */
+  text?: TextReader;
+}
+
+let reader: Promise<Reader> | null = null;
 const cancelled = new Set<number>();
 const post = (message: object) => (self as unknown as Worker).postMessage(message);
 
-function startReader(id: number): Promise<StaffReader> {
+function startReader(id: number): Promise<Reader> {
   reader ??= (async () => {
     const models = await loadModels(progress => post({ id, progress: { phase: 'download', ...progress } }));
     post({ id, progress: { phase: 'start' } });
@@ -37,14 +44,20 @@ function startReader(id: number): Promise<StaffReader> {
     const options = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' } as const;
     const encoder = await ort.InferenceSession.create(models.encoder, options);
     const decoder = await ort.InferenceSession.create(decoderLoop, { ...options, externalData: [{ path: 'decoder.onnx', data: models.decoder }] });
-    return {
-      ort: ort as never,
-      // The engine keeps this worker busy without a break: let a waiting "cancel" in before each staff.
-      encoder: { run: async (feeds: never) => { await new Promise(resolve => setTimeout(resolve)); return encoder.run(feeds) as never; } },
-      decoder: decoder as never,
-    };
+    // The engine keeps this worker busy without a break: let a waiting "cancel" in before each staff or line.
+    const giveWay = (session: { run(feeds: never): Promise<unknown> }) => ({
+      run: async (feeds: never) => { await new Promise(resolve => setTimeout(resolve)); return session.run(feeds) as never; },
+    });
+    let text: TextReader | undefined;
+    if (models.text) {
+      const finder = await ort.InferenceSession.create(models.text.finder, options);
+      const letters = await ort.InferenceSession.create(models.text.letters, options);
+      text = { ort: ort as never, finder: finder as never, letters: giveWay(letters) };
+    }
+    return { staff: { ort: ort as never, encoder: giveWay(encoder), decoder: decoder as never }, ...(text ? { text } : {}) };
   })();
-  reader.catch(() => { reader = null; });
+  // Without the words' models, the next reading tries to get them again.
+  reader.then(started => { if (!started.text) reader = null; }, () => { reader = null; });
   return reader;
 }
 
@@ -65,7 +78,7 @@ self.onmessage = async (event: MessageEvent<OmrRequest>) => {
       post({ id, result: {} });
       return;
     }
-    const staffReader = await startReader(id);
+    const started = await startReader(id);
     const bitmap = await createImageBitmap(request.blob);
     const scale = Math.min(1, LONGEST_SIDE / Math.max(bitmap.width, bitmap.height));
     const canvas = new OffscreenCanvas(Math.round(bitmap.width * scale), Math.round(bitmap.height * scale));
@@ -75,10 +88,10 @@ self.onmessage = async (event: MessageEvent<OmrRequest>) => {
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     bitmap.close();
     const gray = rgbaToGray(context.getImageData(0, 0, canvas.width, canvas.height).data);
-    const result = await readPageSymbols(staffReader, gray, canvas.width, canvas.height, progress => {
+    const result = await readPageSymbols(started.staff, gray, canvas.width, canvas.height, progress => {
       post({ id, progress: { phase: 'read', ...progress } });
       return !cancelled.has(id);
-    });
+    }, started.text);
     if (cancelled.delete(id)) post({ id, error: 'cancelled' });
     else post({ id, result: { ...result, scale } });
   } catch (error) {

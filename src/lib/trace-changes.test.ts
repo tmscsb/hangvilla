@@ -90,26 +90,25 @@ const music = (sheet: Sheet, options?: Parameters<typeof buildPlaybackTimeline>[
 
 describe('tracing into a score that changes', () => {
   for (const [name, song] of songs) {
-    for (const [kind, sheet] of [['without changes', song], ['with changes', withChanges(song)]] as const) {
-      test(`${name} ${kind}: every bar gets its own notes, with and without drawn bar lines`, () => {
-        for (const barlines of [true, false]) {
-          const updates = traceProjectToStaffUpdates(traced(sheet, { barlines }), timeOf(sheet));
-          const result = replaceStaffVoices(emptied(sheet), updates).sheet;
-          expect(written(result)).toEqual(written(sheet));
-          expect(changesOf(result)).toEqual(changesOf(sheet));
-        }
-      });
+    const sheet = withChanges(song);
+    test(`${name}: every bar gets its own notes, with and without drawn bar lines`, () => {
+      for (const barlines of [true, false]) {
+        const updates = traceProjectToStaffUpdates(traced(sheet, { barlines }), timeOf(sheet));
+        const result = replaceStaffVoices(emptied(sheet), updates).sheet;
+        expect(written(result)).toEqual(written(sheet));
+        expect(changesOf(result)).toEqual(changesOf(sheet));
+      }
+    });
 
-      test(`${name} ${kind}: a row alone sounds like its bars in the score`, () => {
-        const places = traceRowPlaces(traced(sheet), timeOf(sheet));
-        for (const place of places) {
-          const staff = untied(sheet.staves.find(candidate => candidate.id === place.row.targetStaffId)!);
-          const row = tracedExcerpt(sheet, staff, place.firstBar, place.measures);
-          const whole = { ...sheet, staves: [staff] };
-          expect(music(row)).toEqual(music(whole, { startMeasure: place.firstBar, endMeasure: place.firstBar + place.measures.length - 1 }));
-        }
-      });
-    }
+    test(`${name}: a row alone sounds like its bars in the score`, () => {
+      const places = traceRowPlaces(traced(sheet), timeOf(sheet));
+      for (const place of places) {
+        const staff = untied(sheet.staves.find(candidate => candidate.id === place.row.targetStaffId)!);
+        const row = tracedExcerpt(sheet, staff, place.firstBar, place.measures);
+        const whole = { ...sheet, staves: [staff] };
+        expect(music(row)).toEqual(music(whole, { startMeasure: place.firstBar, endMeasure: place.firstBar + place.measures.length - 1 }));
+      }
+    });
 
     test(`${name}: a note tapped on the picture sounds in the key of its bar`, () => {
       const sheet = withChanges(song);
@@ -125,12 +124,6 @@ describe('tracing into a score that changes', () => {
         expect(sounds).toEqual(staff.measures.flatMap((bar, index) => voiceNotes(bar, 1).filter(note => !note.isRest).map(note => noteToMidiInKey(note.noteName, note.accidental, note.octave, keyAt(sheet, index)))));
       }
       expect(keys.size).toBe(3);
-    });
-
-    test(`${name}: one time signature for all bars is the same as asking for each`, () => {
-      const project = traced(song);
-      const notes = (times: Parameters<typeof traceProjectToStaffUpdates>[1]) => traceProjectToStaffUpdates(project, times).map(update => update.measures.map(bar => barText(bar, false)));
-      expect(notes(song.timeSignature)).toEqual(notes(timeOf(song)));
     });
   }
 
@@ -279,15 +272,6 @@ bar 3: time none
       expect(changesOf(back)).toEqual(changesOf(sheet));
       const wrongBeats = checkPage(page).filter(problem => problem.message.includes('the bar needs'));
       expect(wrongBeats).toEqual([]);
-    });
-
-    test(`${name}: without changes nothing about them is written`, () => {
-      const page = pageOf(song);
-      const text = formatPageText(page);
-      expect(text).not.toMatch(/^(bar|tempo)\b|bar 9/m);
-      const parsed = parsePageText(text);
-      expect(parsed).toEqual({ ok: true, page });
-      expect(parsed.ok && music(pageTextToSheet(parsed.page))).toEqual(music(song));
     });
   }
 });

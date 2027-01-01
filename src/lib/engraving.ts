@@ -432,6 +432,27 @@ export function measureAt(layout: ScoreLayout, x: number, y: number): MeasureGeo
   return best;
 }
 
+/**
+ * The bar a finger means: also between the staves, on the words, in the left margin and beyond
+ * the last bar of a line. The nearest staff counts, up to `reach` staff spaces above or below it.
+ */
+export function barNear(layout: ScoreLayout, x: number, y: number, reach: number): MeasureGeo | null {
+  let best: MeasureGeo | null = null;
+  let bestDistance = Infinity;
+  for (const geo of layout.measures) {
+    const dy = Math.max(geo.topLine - y, 0, y - (geo.topLine + geo.spacing * 4));
+    if (dy > geo.spacing * reach) continue;
+    const dx = Math.max(geo.left - x, 0, x - (geo.left + geo.width));
+    // The line first, then the bar in it.
+    const distance = dy * 1000 + dx;
+    if (distance < bestDistance) {
+      best = geo;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
 /** The note (or rest) nearest to a point within `radius` pixels of its box. */
 export function noteAt(layout: ScoreLayout, x: number, y: number, radius: number): NoteGeo | null {
   let best: NoteGeo | null = null;

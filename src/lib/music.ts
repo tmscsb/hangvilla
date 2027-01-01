@@ -365,6 +365,18 @@ export function pickupBeats(sheet: Pick<Sheet, 'timeSignature' | 'pickup'>): num
   return pickup > BEAT_EPS && pickup < full - BEAT_EPS ? pickup : 0;
 }
 
+/** The number printed at bar `index`: a pickup is bar 0, and the bars after it count from 1. */
+export function barNumber(sheet: Pick<Sheet, 'timeSignature' | 'pickup'>, index: number): number {
+  return pickupBeats(sheet) ? index : index + 1;
+}
+
+/** What a bar, or bars, are called: "bar 5", "bars 5–8", "the upbeat". */
+export function barsLabel(sheet: Pick<Sheet, 'timeSignature' | 'pickup'>, from: number, to = from): string {
+  const [first, last] = [barNumber(sheet, from), barNumber(sheet, to)];
+  if (first === last) return first === 0 ? 'the upbeat' : `bar ${first}`;
+  return `bars ${first}–${last}`;
+}
+
 /** How many quarter beats bar `index` can hold: the first bar holds less when the score starts with a pickup. */
 export function measureCapacity(sheet: Pick<Sheet, 'timeSignature' | 'pickup'> & WithBars, index: number): number {
   return index === 0 && pickupBeats(sheet) ? pickupBeats(sheet) : getMeasureCapacity(timeAt(sheet, index));

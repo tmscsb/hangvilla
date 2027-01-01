@@ -86,6 +86,20 @@ html, body {
   }
 }
 
+/* An iPhone zooms the whole app into a field with smaller letters, and stays there. */
+@media (pointer: coarse) {
+  input:not([type='range'], [type='checkbox'], [type='radio']),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  input[type='checkbox'] {
+    width: 20px;
+    height: 20px;
+  }
+}
+
 .btn {
   display: inline-flex;
   align-items: center;

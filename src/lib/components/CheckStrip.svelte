@@ -3,6 +3,7 @@
    * Above the score, for a score read from photos: the bar the cursor is in, cut out of
    * the photo, with what the reader was unsure about there (reading-check.svelte.ts).
    */
+  import { barsLabel } from '$lib/music';
   import { app } from '$lib/state.svelte';
   import { readingCheck } from '$lib/reading-check.svelte';
   import { VOICE_LETTERS } from '$lib/score-text';
@@ -102,7 +103,7 @@
   </div>
   <div class="ck-row">
     <div class="ck-text">
-      <strong>Bar {index + 1}</strong>
+      <strong class="bar-name">{barsLabel(app.currentSheet, index)}</strong>
       {#if checks.length}
         <ul class={{ 'ck-done': !open }}>
           {#each checks as check, at (at)}
@@ -184,6 +185,7 @@
   }
 
   .ck-text strong { flex: none; }
+  .bar-name::first-letter { text-transform: uppercase; }
   .ck-text span { color: var(--ink-3); }
 
   .ck-text ul {

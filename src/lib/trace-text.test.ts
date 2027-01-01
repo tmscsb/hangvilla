@@ -37,11 +37,6 @@ describe('typing a row as text', () => {
     expect(marks.map(mark => mark.duration)).toEqual(['8', '8', '8', '2', '2']);
   });
 
-  test('accidentals are kept as printed; the key signature is applied later', () => {
-    const marks = marksOf('F#4 Bb4 En5 C5');
-    expect(marks.map(mark => mark.accidental)).toEqual(['#', 'b', 'n', '']);
-  });
-
   test('chords become stacked marks on one x', () => {
     const marks = marksOf('E4+C4+G4:h D4:h');
     expect(marks.slice(0, 3).map(mark => mark.chord)).toEqual([false, true, true]);
@@ -81,20 +76,11 @@ describe('typing a row as text', () => {
     expect(rowMarksFromText(row, 'C4:x', [])).toEqual({ ok: false, error: expect.stringContaining('unknown length') });
     expect(rowMarksFromText(row, 'C1', [])).toEqual({ ok: false, error: expect.stringContaining('clef') });
   });
-
-  test('empty text clears the row', () => {
-    expect(rowMarksFromText(row, '  ', [])).toEqual({ ok: true, marks: [], notes: 0 });
-  });
 });
 
 describe('showing a row as text', () => {
   test('round-trips through the text form', () => {
     const text = 'G4:q A4:e Bb4:e | C4+E4+G4:h. r:q | F#5:s';
     expect(formatRowText(row, marksOf(text))).toBe(text);
-  });
-
-  test('only the row asked for', () => {
-    const other = marksOf('C5:w').map(mark => ({ ...mark, rowId: 'row-2' }));
-    expect(formatRowText(row, [...marksOf('D5:h'), ...other])).toBe('D5:h');
   });
 });

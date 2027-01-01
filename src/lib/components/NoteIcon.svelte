@@ -71,6 +71,7 @@
     display: block;
     flex: none;
     overflow: visible;
+    pointer-events: none; /* a music glyph's own box is far taller than the sign, and would catch taps meant for the neighbours */
     font-family: Bravura, serif;
   }
 </style>

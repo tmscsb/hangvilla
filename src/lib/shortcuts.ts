@@ -1,5 +1,5 @@
 import { app } from '$lib/state.svelte';
-import { togglePlayback, stopPlayback } from '$lib/playback';
+import { listenFrom, togglePlayback, stopPlayback } from '$lib/playback';
 import type { Duration, NoteName } from '$lib/music';
 
 /** MuseScore digit → duration (3 = 16th … 7 = whole). */
@@ -115,17 +115,14 @@ export function handleEditorKey(event: KeyboardEvent, host: ShortcutHost): boole
   if (app.mode === 'view') {
     // Reading a score: only listening and moving the starting bar; nothing can change it.
     if (mod || event.altKey) return false;
-    const last = Math.max(0, (app.currentSheet.staves[0]?.measures.length ?? 1) - 1);
-    const startAt = (measureIndex: number) => {
-      const staffId = app.activeStaffId ?? app.currentSheet.staves[0]?.id;
-      if (staffId) app.run({ kind: 'placeCursor', staffId, measureIndex: Math.max(0, Math.min(last, measureIndex)) }, { silent: true });
-    };
+    // While playing, a step is counted from the bar that sounds.
+    const from = app.playingMeasureIndex ?? app.cursorMeasureIndex;
     switch (key) {
       case ' ': void togglePlayback(); return true;
       case 'e': case 'E': app.setMode('edit'); return true;
-      case 'ArrowLeft': startAt(app.cursorMeasureIndex - 1); return true;
-      case 'ArrowRight': startAt(app.cursorMeasureIndex + 1); return true;
-      case 'Home': startAt(0); return true;
+      case 'ArrowLeft': listenFrom(from - 1); return true;
+      case 'ArrowRight': listenFrom(from + 1); return true;
+      case 'Home': listenFrom(0); return true;
       case '?': host.openHelp(); return true;
     }
     return false;

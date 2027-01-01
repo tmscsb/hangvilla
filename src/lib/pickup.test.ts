@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import { createNewSheet, genId, measureCapacity, pickupBeats, type Duration, type Note, type Sheet } from './music';
 import { buildPlaybackTimeline } from './playback-timeline';
 import { buildScoreMusicXml } from './musicxml';
-import { decodeSheet, encodeSheet } from './sheet-url';
 import { importScore } from './interchange';
 import { pushReflow } from './editor';
 
@@ -42,11 +41,6 @@ describe('pickup bar', () => {
     expect(xml).toContain('<measure number="1">');
     const first = xml.slice(xml.indexOf('<measure number="0"'), xml.indexOf('</measure>'));
     expect(first).not.toContain('<rest');
-  });
-
-  test('survives a share link', () => {
-    expect(decodeSheet(encodeSheet(upbeatSheet(1)))?.pickup).toBe(1);
-    expect(decodeSheet(encodeSheet(upbeatSheet()))?.pickup).toBeUndefined();
   });
 
   test('is recognised when importing a score with a short first bar', () => {

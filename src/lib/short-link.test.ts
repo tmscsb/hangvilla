@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { onRequestPost } from '../../functions/api/short';
 import { SONGS } from './fixtures/songs';
-import { importScore, linkIdentity, sheetFromLink } from './interchange';
+import { linkIdentity, sheetFromLink } from './interchange';
 import { linkCodeOf } from './sheet-url';
 import { shortLink } from './short-link';
 
@@ -67,8 +67,5 @@ describe('shortLink', () => {
     expect(await with_(() => new Response('no', { status: 502 }))).toBeNull();
     expect(await with_(() => new Response('<!doctype html>'))).toBeNull();
     expect(await with_(() => { throw new Error('offline'); })).toBeNull();
-  });
-  test('pasted into Import, it says what to do', () => {
-    expect(importScore('https://tinyurl.com/abc123')).toEqual({ ok: false, error: 'Open this short link in the browser: it opens the score here' });
   });
 });

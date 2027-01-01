@@ -15,7 +15,18 @@ export interface ModelList {
   reader: string;
   /** The folder under /omr/ with the engine's files (onnxruntime-web, by version). */
   engine: string;
-  models: { encoder: ModelEntry; decoder: ModelEntry };
+  /** The notes need `encoder` and `decoder`; the words `finder` and `letters` (missing in older lists). */
+  models: { encoder: ModelEntry; decoder: ModelEntry; finder?: ModelEntry; letters?: ModelEntry };
+}
+
+export type ModelName = keyof ModelList['models'];
+
+export interface LoadedModels {
+  engine: string;
+  encoder: Uint8Array;
+  decoder: Uint8Array;
+  /** The models for the words; left out while they are not on the device and cannot be downloaded. */
+  text?: { finder: Uint8Array; letters: Uint8Array };
 }
 
 export interface ModelProgress {
@@ -83,7 +94,7 @@ async function modelList(dir: Folder | null): Promise<ModelList> {
       if (list.engine && list.models?.encoder && list.models?.decoder) return list;
     }
     throw new Error(navigator.onLine === false
-      ? 'Reading notes needs a one-time download (about 65 MB). Connect to the internet and try again.'
+      ? 'Reading notes needs a one-time download (about 70 MB). Connect to the internet and try again.'
       : 'The note reader is not available on this site right now.');
   }
 }
@@ -103,39 +114,50 @@ export async function modelsToDownload(): Promise<number> {
   return missing;
 }
 
-export async function loadModels(onProgress: (progress: ModelProgress) => void): Promise<{ engine: string; encoder: Uint8Array; decoder: Uint8Array }> {
+async function download(entry: ModelEntry, onBytes: (count: number) => void): Promise<Uint8Array> {
+  const bytes = new Uint8Array(entry.bytes);
+  let at = 0;
+  for (const piece of entry.pieces) {
+    const response = await fetch(`/omr/${piece}`);
+    if (!response.ok || !response.body) throw new Error(`Downloading the note reader failed (${response.status}). Try again.`);
+    const stream = response.body.getReader();
+    for (;;) {
+      const { done, value } = await stream.read();
+      if (done) break;
+      if (at + value.length > bytes.length) throw new Error('Downloading the note reader failed (unexpected size). Try again.');
+      bytes.set(value, at);
+      at += value.length;
+      onBytes(value.length);
+    }
+  }
+  if (at !== entry.bytes) throw new Error('Downloading the note reader was cut short. Try again.');
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  if ([...digest].map(byte => byte.toString(16).padStart(2, '0')).join('') !== entry.sha256) throw new Error('The downloaded note reader is damaged. Try again.');
+  return bytes;
+}
+
+export async function loadModels(onProgress: (progress: ModelProgress) => void): Promise<LoadedModels> {
   const dir = await folder();
   const list = await modelList(dir);
-  const entries = Object.entries(list.models) as Array<['encoder' | 'decoder', ModelEntry]>;
-  const stored = new Map<string, Uint8Array>();
+  const entries = Object.entries(list.models) as Array<[ModelName, ModelEntry]>;
+  const loadedModels: Partial<Record<ModelName, Uint8Array>> = {};
   for (const [name, entry] of entries) {
     const bytes = dir && await readStored(dir, fileName(name, entry));
-    if (bytes && bytes.length === entry.bytes) stored.set(name, bytes);
+    if (bytes && bytes.length === entry.bytes) loadedModels[name] = bytes;
   }
-  const total = entries.filter(([name]) => !stored.has(name)).reduce((sum, [, entry]) => sum + entry.bytes, 0);
+  const total = entries.filter(([name]) => !loadedModels[name]).reduce((sum, [, entry]) => sum + entry.bytes, 0);
   let loaded = 0;
   for (const [name, entry] of entries) {
-    if (stored.has(name)) continue;
-    const bytes = new Uint8Array(entry.bytes);
-    let at = 0;
-    for (const piece of entry.pieces) {
-      const response = await fetch(`/omr/${piece}`);
-      if (!response.ok || !response.body) throw new Error(`Downloading the note reader failed (${response.status}). Try again.`);
-      const stream = response.body.getReader();
-      for (;;) {
-        const { done, value } = await stream.read();
-        if (done) break;
-        if (at + value.length > bytes.length) throw new Error('Downloading the note reader failed (unexpected size). Try again.');
-        bytes.set(value, at);
-        at += value.length;
-        loaded += value.length;
-        onProgress({ loaded, total });
-      }
+    if (loadedModels[name]) continue;
+    let bytes: Uint8Array;
+    try {
+      bytes = await download(entry, count => { loaded += count; onProgress({ loaded, total }); });
+    } catch (error) {
+      // Someone who read pages before the words could be read, now offline: the notes still work.
+      if (name === 'finder' || name === 'letters') continue;
+      throw error;
     }
-    if (at !== entry.bytes) throw new Error('Downloading the note reader was cut short. Try again.');
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-    if ([...digest].map(byte => byte.toString(16).padStart(2, '0')).join('') !== entry.sha256) throw new Error('The downloaded note reader is damaged. Try again.');
-    stored.set(name, bytes);
+    loadedModels[name] = bytes;
     if (dir) {
       await store(dir, fileName(name, entry), bytes).catch(() => {});
       // Older versions of this model are no longer needed.
@@ -145,5 +167,6 @@ export async function loadModels(onProgress: (progress: ModelProgress) => void):
     }
   }
   navigator.storage.persist?.().catch(() => {});
-  return { engine: `/omr/${list.engine}/`, encoder: stored.get('encoder')!, decoder: stored.get('decoder')! };
+  const { encoder, decoder, finder, letters } = loadedModels;
+  return { engine: `/omr/${list.engine}/`, encoder: encoder!, decoder: decoder!, ...(finder && letters ? { text: { finder, letters } } : {}) };
 }

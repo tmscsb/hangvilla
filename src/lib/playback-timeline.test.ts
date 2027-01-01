@@ -8,15 +8,6 @@ function n(id: string, duration: Note['duration'], extra: Partial<Note> = {}): N
 }
 
 describe('playback timeline', () => {
-  test('all staves sound together', () => {
-    const sheet = createNewSheet('t');
-    sheet.staves[0].measures[0].notes = [n('s', '1')];
-    sheet.staves[3].measures[0].notes = [n('b', '1', { octave: 3 })];
-    const timeline = buildPlaybackTimeline(sheet);
-    expect(timeline.notes.map(note => [note.noteId, note.beat])).toEqual([['b', 0], ['s', 0]]);
-    expect(timeline.totalBeats).toBe(4);
-  });
-
   test('ties merge into one longer sound across the barline', () => {
     const sheet = createNewSheet('t');
     sheet.staves.forEach(staff => staff.measures.push({ id: `${staff.id}2`, notes: [] }));

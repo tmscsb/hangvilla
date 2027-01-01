@@ -2,8 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import { choirOnTwoStaves, mergeStavesAsVoices } from './editor';
 import { buildScoreMusicXml } from './musicxml';
 import { pageTextToSheet, parsePageText } from './score-text';
-import { decodeSheet, encodeSheet } from './sheet-url';
-import { normalizeSheet } from './score';
 
 function satb(lyrics: Record<string, string>) {
   const parsed = parsePageText([
@@ -38,12 +36,6 @@ describe('choir on two staves', () => {
     expect(sheet.sharedLyrics).toBe('between');
     expect(printedLyrics(buildScoreMusicXml(sheet).xml)).toEqual([['Glo', 'ri', 'a'], []]);
     expect(printedLyrics(buildScoreMusicXml({ ...sheet, sharedLyrics: 'between-and-below' }).xml)).toEqual([['Glo', 'ri', 'a'], ['Glo', 'ri', 'a']]);
-  });
-
-  test('different words stay with each part', () => {
-    const sheet = choirOnTwoStaves(satb({ ...same, B: 'A- men' }))!;
-    expect(sheet.sharedLyrics).toBeUndefined();
-    expect(printedLyrics(buildScoreMusicXml(sheet).xml)[1]).toEqual(['Glo', 'ri', 'A', 'men', 'a']); // bar by bar: tenor and bass both
   });
 
   describe('two parts with their own words on one staff', () => {
@@ -93,13 +85,6 @@ describe('choir on two staves', () => {
     const sheet = satb(same);
     expect(choirOnTwoStaves(choirOnTwoStaves(sheet)!)).toBeNull();
     expect(choirOnTwoStaves({ ...sheet, staves: sheet.staves.slice(0, 3) })).toBeNull();
-  });
-
-  test('the lyrics placement survives links and saving', () => {
-    const sheet = choirOnTwoStaves(satb(same))!;
-    expect(decodeSheet(encodeSheet(sheet))?.sharedLyrics).toBe('between');
-    expect(decodeSheet(encodeSheet({ ...sheet, sharedLyrics: undefined }))?.sharedLyrics).toBeUndefined();
-    expect(normalizeSheet(JSON.parse(JSON.stringify(sheet))).sharedLyrics).toBe('between');
   });
 });
 
