@@ -6,7 +6,7 @@ import { SONGS } from './fixtures/songs';
 import { importScore, linkIdentity, normalizeImported } from './interchange';
 import { createNewSheet, getMeasureCapacity, measureLength, type Sheet } from './music';
 import { buildScoreMusicXml } from './musicxml';
-import { buildPlaybackTimeline, timelineSounds } from './playback-timeline';
+import { buildPlaybackTimeline } from './playback-timeline';
 import { checkPage, formatPageText, parsePageText } from './score-text';
 import { decodeSheet, encodeSheet } from './sheet-url';
 
@@ -86,8 +86,6 @@ describe('a score without a time signature', () => {
     const timeline = buildPlaybackTimeline(sheet);
     expect(timeline.totalBeats).toBe(11.5);
     expect(timeline.beats.filter(beat => beat.accent).map(beat => beat.beat)).toEqual([0, 6, 7.5]);
-    const loud = timelineSounds(timeline).filter(sound => sound.velocity === 0.84).map(sound => sound.time);
-    expect([...new Set(loud)]).toEqual([0, 6, 7.5]);
   });
 
   test('saved, shared, as page text and as MIDI', () => {

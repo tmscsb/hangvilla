@@ -1,6 +1,6 @@
 /** The piano: its recorded notes, and playing them on the speaker or into a file. */
 import { readyContext, runningContext, wakeOnTaps } from '$lib/audio-context';
-import { createPlaybackMixer, type PianoSample, type PlaybackMixer } from '$lib/playback-mixer';
+import { createPlaybackMixer, hall, type PianoSample, type PlaybackMixer } from '$lib/playback-mixer';
 
 export { audioNow } from '$lib/audio-context';
 
@@ -49,7 +49,7 @@ export function playMidi(midi: number, duration = 1.0): void {
   const tapped = Date.now();
   const sound = (context: AudioContext | null) => {
     if (!context || !piano || Date.now() - tapped > LATE_MS) return;
-    if (keys?.context !== context) keys = { mixer: createPlaybackMixer(context, node => node.connect(context.destination), piano), context };
+    if (keys?.context !== context) keys = { mixer: createPlaybackMixer(context, node => node.connect(context.destination), piano, hall(context)), context };
     keys.mixer.note('keys', midi, context.currentTime, Math.max(0.03, duration), 0.76);
   };
   const ready = readyContext();
@@ -68,7 +68,7 @@ export async function openPlaybackMixer(): Promise<PlaybackMixer | string> {
   const [context, sampleFor] = await Promise.all([runningContext(), loadPiano().catch(() => null)]);
   if (!sampleFor) return 'The piano sounds could not be loaded. Check the connection and try again.';
   if (!context) return 'The sound did not start. Tap Play once more.';
-  return createPlaybackMixer(context, node => node.connect(context.destination), sampleFor);
+  return createPlaybackMixer(context, node => node.connect(context.destination), sampleFor, hall(context));
 }
 
 /** A note to sound: MIDI pitch, start and length in seconds, velocity 0–1. */
@@ -83,7 +83,7 @@ export interface SoundEvent {
 export async function renderPiano(events: SoundEvent[], seconds: number, sampleRate = 44100): Promise<Float32Array> {
   const sampleFor = await loadPiano();
   const context = new OfflineAudioContext(1, Math.ceil(seconds * sampleRate), sampleRate);
-  const mixer = createPlaybackMixer(context, node => node.connect(context.destination), sampleFor);
+  const mixer = createPlaybackMixer(context, node => node.connect(context.destination), sampleFor, hall(context));
   for (const event of events) mixer.note('all', event.midi, event.time, Math.max(0.03, event.duration), event.velocity);
   return (await context.startRendering()).getChannelData(0);
 }

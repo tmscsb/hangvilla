@@ -25,20 +25,62 @@ export interface PlaybackMixer {
 
 /** Long enough not to click, short enough to feel instant. */
 const STOP_FADE_SEC = 0.03;
-/** How quickly the piano's strings are damped after a note. */
-const DAMP_SEC = 0.018;
-const DAMP_TAIL_SEC = 0.2;
+/** How quickly the felt quiets the strings when a key comes up: the long ones of the bass take longer. */
+const dampSec = (midi: number) => Math.max(0.05, Math.min(0.14, 0.14 - (midi - 36) * 0.0018));
+/** After this many times as long nothing of it is heard. */
+const DAMPED = 6;
 const CLICK_SEC = 0.05;
 /** Time constant for level changes, so they don't crackle. */
 const LEVEL_SEC = 0.015;
+
+/** The voices are played softer than the recordings allow: this brings them back to a full sound. */
+const PIANO_LEVEL = 1.3;
+/** How much of the room is heard beside the piano itself. */
+const ROOM_LEVEL = 0.75;
+/** The channel that is not heard in the room: the metronome stays crisp. */
+export const DRY = 'metronome';
+
+const ROOM_SEC = 1.6;
+let roomSound: AudioBuffer | null = null;
+
+/** The echo of a small hall, made once: noise that dies away, its high part first, different in each ear. */
+export function hall(context: BaseAudioContext): AudioBuffer {
+  if (roomSound?.sampleRate === context.sampleRate) return roomSound;
+  const rate = context.sampleRate;
+  const buffer = context.createBuffer(2, Math.ceil(ROOM_SEC * rate), rate);
+  let seed = 1;
+  for (let side = 0; side < 2; side++) {
+    const samples = buffer.getChannelData(side);
+    let dull = 0;
+    for (let index = Math.floor(0.012 * rate); index < samples.length; index++) {
+      const at = index / samples.length;
+      seed = (seed * 16807) % 2147483647;
+      dull += ((seed / 1073741823.5 - 1) - dull) * (0.5 - 0.42 * at);
+      samples[index] = dull * Math.exp(-5.5 * at) * Math.min(1, (index / rate - 0.012) / 0.01);
+    }
+  }
+  return (roomSound = buffer);
+}
 
 export function createPlaybackMixer(
   context: BaseAudioContext,
   connectOutput: (node: AudioNode) => void,
   sampleFor: (midi: number) => PianoSample,
+  room?: AudioBuffer,
 ): PlaybackMixer {
+  // Everything goes through `master`, the sound of the room too: closing silences both.
   const master = context.createGain();
   connectOutput(master);
+  const piano = context.createGain();
+  piano.gain.value = PIANO_LEVEL;
+  piano.connect(master);
+  if (room) {
+    const walls = context.createConvolver();
+    walls.buffer = room;
+    const level = context.createGain();
+    level.gain.value = ROOM_LEVEL;
+    piano.connect(walls).connect(level).connect(master);
+  }
   const channels = new Map<string, { node: GainNode; level: number }>();
   const booked = new Set<AudioScheduledSourceNode>();
   let closed = false;
@@ -47,14 +89,15 @@ export function createPlaybackMixer(
     let entry = channels.get(key);
     if (!entry) {
       entry = { node: context.createGain(), level: 1 };
-      entry.node.connect(master);
+      entry.node.connect(key === DRY ? master : piano);
       channels.set(key, entry);
     }
     return entry;
   }
 
-  function book(source: AudioScheduledSourceNode, envelope: GainNode, key: string, at: number, end: number): void {
-    source.connect(envelope);
+  function book(source: AudioScheduledSourceNode, envelope: GainNode, key: string, at: number, end: number, tone?: BiquadFilterNode): void {
+    if (tone) source.connect(tone).connect(envelope);
+    else source.connect(envelope);
     envelope.connect(channel(key).node);
     booked.add(source);
     source.onended = () => {
@@ -84,8 +127,14 @@ export function createPlaybackMixer(
       source.playbackRate.value = rate;
       const envelope = context.createGain();
       envelope.gain.setValueAtTime(velocity, at);
-      envelope.gain.setTargetAtTime(0, at + duration, DAMP_SEC);
-      book(source, envelope, key, at, at + duration + DAMP_TAIL_SEC);
+      const damp = dampSec(midi);
+      envelope.gain.setTargetAtTime(0, at + duration, damp);
+      // A gentle strike is not only quieter but rounder; there is one recording of each key.
+      const tone = context.createBiquadFilter();
+      tone.type = 'lowpass';
+      tone.Q.value = 0;
+      tone.frequency.value = Math.min(16000, 1200 + 13000 * velocity ** 1.5);
+      book(source, envelope, key, at, at + duration + damp * DAMPED, tone);
     },
 
     click(key, at, accent) {

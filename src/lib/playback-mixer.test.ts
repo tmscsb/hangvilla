@@ -20,12 +20,13 @@ function fakeAudio() {
       gains.push(node);
       return node;
     },
+    createBiquadFilter: () => ({ type: '', Q: { value: 0 }, frequency: { value: 0 }, connect: (next: unknown) => next }),
     createBufferSource: () => source({ playbackRate: { value: 1 } }),
     createOscillator: () => source({ frequency: { value: 0 } }),
   };
   function source(extra: object) {
     const node = {
-      ...extra, start: NaN, stop: NaN, onended: null as (() => void) | null, connect() {},
+      ...extra, start: NaN, stop: NaN, onended: null as (() => void) | null, connect: (next: unknown) => next,
     };
     const record = { start: NaN, stop: NaN, onended: null as (() => void) | null };
     sources.push(record);
@@ -69,7 +70,7 @@ describe('playback mixer', () => {
   test('a level change reaches the channel, also for notes already booked', () => {
     const { mixer, gains } = fakeAudio();
     mixer.note('soprano', 72, 1, 1, 0.8);
-    const channel = gains[2]; // master, the note's envelope, its channel
+    const channel = gains[3]; // master, piano, the note's envelope, its channel
     mixer.setLevel('soprano', 0.25);
     expect(channel.level).toBe(0.25);
   });

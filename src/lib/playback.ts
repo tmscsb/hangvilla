@@ -2,7 +2,7 @@ import { app } from '$lib/state.svelte';
 import { audioNow, openPlaybackMixer } from '$lib/audio';
 import { partGain } from '$lib/parts';
 import { barsLabel, type Sheet } from '$lib/music';
-import type { PlaybackMixer } from '$lib/playback-mixer';
+import { DRY, type PlaybackMixer } from '$lib/playback-mixer';
 import { buildPlaybackTimeline, createRoundScheduler, type PlaybackTimeline } from '$lib/playback-timeline';
 
 /**
@@ -16,8 +16,8 @@ const TICK_MS = 100;
 /** From pressing Play to the first note, so its start is not cut off. */
 const LEAD_IN_SEC = 0.15;
 /** At the end of the score the last chord rings out instead of being cut. */
-const RING_OUT_SEC = 0.3;
-const CLICKS = 'metronome';
+const RING_OUT_SEC = 1.5;
+const CLICKS = DRY;
 
 /** The one playback there can be, from the press of Play (also while the piano loads) until it stops. */
 let session: { stop: (fadeSec?: number) => void } | null = null;

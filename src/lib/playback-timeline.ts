@@ -1,5 +1,6 @@
 import { countedBeatLength, getMeasureCapacity, keyAt, measureLength, noteDurationBeats, tempoAt, timeAt, type Measure, type Note, type Sheet, type TimeSignature } from '$lib/music';
 import { soundOf } from '$lib/expression';
+import { perform } from '$lib/performance';
 import { chordGroups, contentMeasureCount, midiOf, tieLandsOn, voiceNotes, type Voice } from '$lib/editor';
 
 export interface TimelineNote {
@@ -13,6 +14,8 @@ export interface TimelineNote {
   /** From the dynamics and marks: how loud next to a note without any, and how much of its length is held (absent: 1). */
   loudness?: number;
   held?: number;
+  /** A phrase ends with it: a breath or a fermata is written, or a line of the words ends. */
+  phraseEnd?: boolean;
 }
 
 export interface TimelineBeat {
@@ -124,6 +127,7 @@ export function buildPlaybackTimeline(
                 beat: measureStart + beat,
                 beats: length + chain.reduce((sum, entry) => sum + entry.beats, 0),
                 ...sounds.get(root.id),
+                ...(endsPhrase(root) ? { phraseEnd: true } : {}),
               });
             }
           }
@@ -171,6 +175,8 @@ export function buildPlaybackTimeline(
 
   return { notes, frames, beats, totalBeats, bars };
 }
+
+const endsPhrase = (root: Note) => !!root.marks?.some(mark => mark === 'breath' || mark === 'fermata') || /[,.;:!?][”"’')]*$/.test(root.lyric ?? '');
 
 /** Index of the bar (in play order) that contains `beat`. */
 function positionAt(bars: TimelineBar[], beat: number): number {
@@ -249,35 +255,21 @@ function round(value: number): number {
   return Math.round(value * 1e6) / 1e6;
 }
 
-/** How long a note sounds: a little shorter than written, so repeated notes are heard. */
-export function gate(durationSec: number): number {
-  if (durationSec <= 0.08) return durationSec * 0.9;
-  return Math.max(0.03, durationSec - Math.min(0.035, durationSec * 0.08));
-}
-
-/** Accent: the first beat of a bar loudest, other beats a little, offbeats least. */
-function velocity(inMeasure: number): number {
-  if (inMeasure < 0.001) return 0.84;
-  return Math.abs(inMeasure - Math.round(inMeasure)) < 0.001 ? 0.76 : 0.68;
-}
-
 /** A timeline's notes as sounds in seconds (as live playback plays them), with their part. `tempoFactor`: the practice speed. */
 export function timelineSounds(
   timeline: PlaybackTimeline,
   tempoFactor = 1,
 ): Array<{ staffId: string; voice: Voice; midi: number; time: number; duration: number; velocity: number }> {
   const clock = timelineClock(timeline, tempoFactor);
-  return timeline.notes.map(note => {
-    const bar = timeline.bars[positionAt(timeline.bars, note.beat)];
-    return {
-      staffId: note.staffId,
-      voice: note.voice,
-      midi: note.midi,
-      time: clock.secondOf(note.beat),
-      duration: gate(clock.lengthOf(note.beat, note.beats)) * (note.held ?? 1),
-      velocity: Math.min(1, (note.loudness ?? 1) * velocity(note.beat - bar.start + bar.offset)),
-    };
-  });
+  const touches = perform(timeline, clock.lengthOf);
+  return timeline.notes.map((note, index) => ({
+    staffId: note.staffId,
+    voice: note.voice,
+    midi: note.midi,
+    time: clock.secondOf(note.beat) + touches[index].late,
+    duration: touches[index].duration,
+    velocity: touches[index].velocity,
+  })).sort((a, b) => a.time - b.time);
 }
 
 
