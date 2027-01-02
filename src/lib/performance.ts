@@ -20,8 +20,8 @@ interface Phrase { start: number; middle: number; last: number; end: number }
 const TOUCH = 0.72;
 /** A phrase without words, rests or breaths to end it is at most this many bars. */
 const LONGEST_PHRASE_BARS = 4;
-/** Finger legato: a note is let go this long after the next one of its voice has begun. */
-const OVERLAP_SEC = 0.06;
+/** Finger legato: a note is let go this long after the next one of its voice has begun. The tune is joined most; under it the chords change cleanly. */
+const OVERLAP_SEC = { tune: 0.03, others: 0.012 };
 /** The same key again: it has to come up first, but only just. */
 const KEY_UP_SEC = 0.02;
 /** A breath between phrases, when the next one follows at once. */
@@ -118,7 +118,7 @@ export function perform(timeline: PlaybackTimeline, secondsOf: (beat: number, be
     let duration = written;
     if (held < 1 || again) duration = Math.max(written * 0.9, written - KEY_UP_SEC);
     else if (joined && note.phraseEnd) duration = written - Math.min(BREATH_SEC, written * 0.15);
-    else if (joined) duration = written + Math.min(OVERLAP_SEC, written * 0.25);
+    else if (joined) duration = written + Math.min(key === tuneKey ? OVERLAP_SEC.tune : OVERLAP_SEC.others, written * 0.25);
 
     const bar = timeline.bars[barAt(timeline, note.beat)];
     const inBar = note.beat - (bar?.start ?? 0) + (bar?.offset ?? 0);

@@ -25,18 +25,21 @@ export interface PlaybackMixer {
 
 /** Long enough not to click, short enough to feel instant. */
 const STOP_FADE_SEC = 0.03;
-/** How quickly the felt quiets the strings when a key comes up: the long ones of the bass take longer. */
-const dampSec = (midi: number) => Math.max(0.05, Math.min(0.14, 0.14 - (midi - 36) * 0.0018));
+/**
+ * How quickly the felt quiets the strings when a key comes up: the long ones of the bass take longer.
+ * Any slower and a chord is still heard under the next one, which makes the harmony thick.
+ */
+const dampSec = (midi: number) => Math.max(0.03, Math.min(0.055, 0.055 - (midi - 36) * 0.0006));
 /** After this many times as long nothing of it is heard. */
 const DAMPED = 6;
 const CLICK_SEC = 0.05;
 /** Time constant for level changes, so they don't crackle. */
 const LEVEL_SEC = 0.015;
 
-/** The voices are played softer than the recordings allow: this brings them back to a full sound. */
-const PIANO_LEVEL = 1.3;
+/** As full as it can be while a loud chord of the whole choir stays below the loudest a speaker can play. */
+const PIANO_LEVEL = 1.05;
 /** How much of the room is heard beside the piano itself. */
-const ROOM_LEVEL = 0.75;
+const ROOM_LEVEL = 0.35;
 /** The channel that is not heard in the room: the metronome stays crisp. */
 export const DRY = 'metronome';
 
