@@ -29,10 +29,27 @@ self.addEventListener('install', event => {
     await Promise.all(PRECACHE_URLS.map(async url => {
       const response = await fetch(new Request(url, { cache: 'reload' }));
       if (!response.ok) throw new Error(`${url}: ${response.status}`);
+      await refuseMixture(url, response.clone());
       await cache.put(url, await withoutRedirect(response));
     }));
   })());
 });
+
+/**
+ * For a moment while the site is being replaced, the server has files of two versions, and answers
+ * for a missing one with the app's page. Kept, that would be an app that never opens again: the
+ * installation fails instead, and is tried again at the next look for a new version.
+ */
+async function refuseMixture(url, response) {
+  const page = (response.headers.get('Content-Type') || '').includes('text/html');
+  if (url !== '/index.html') {
+    if (page) throw new Error(`${url}: not there yet`);
+    return;
+  }
+  for (const [file] of (await response.text()).matchAll(/\/assets\/[^"']+\.(?:js|css)/g)) {
+    if (!PRECACHE_URLS.includes(file)) throw new Error(`The page is of another version: ${file}`);
+  }
+}
 
 /**
  * Hosts that answer /index.html with a redirect to / hand back a "redirected" response,

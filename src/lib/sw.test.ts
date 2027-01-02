@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 
 /** The service worker (pwa/sw.js) run with caches and a network of the test's own. */
-function startWorker(existing: Record<string, string[]> = {}) {
+function startWorker(existing: Record<string, string[]> = {}, site: Record<string, string> = {}) {
   const listeners: Record<string, (event: unknown) => void> = {};
   const stores = new Map(Object.entries(existing).map(([name, urls]) => [name, new Map(urls.map(url => [url, new Response('kept')]))]));
   const urlOf = (request: Request | string) => new URL(typeof request === 'string' ? request : request.url, 'https://app.example').href;
@@ -23,10 +23,21 @@ function startWorker(existing: Record<string, string[]> = {}) {
     addEventListener: (type: string, listener: (event: unknown) => void) => { listeners[type] = listener; },
   };
   const fetched: string[] = [];
-  const fetch = async (request: Request) => { fetched.push(urlOf(request)); return new Response('file', { headers: { 'Content-Type': 'application/octet-stream' } }); };
-  new Function('self', 'caches', 'fetch', 'VERSION', 'PRECACHE_URLS', readFileSync(`${import.meta.dir}/../../pwa/sw.js`, 'utf8'))(self, caches, fetch, 'new', []);
+  const fetch = async (request: Request) => { fetched.push(urlOf(request));
+    const body = site[new URL(urlOf(request)).pathname] ?? 'file';
+    return new Response(body, { headers: { 'Content-Type': body.startsWith('<') ? 'text/html' : 'application/octet-stream' } });
+  };
+  class AppRequest extends Request {
+    constructor(url: string, init?: RequestInit) { super(urlOf(url), init); }
+  }
+  new Function('self', 'caches', 'fetch', 'Request', 'VERSION', 'PRECACHE_URLS', readFileSync(`${import.meta.dir}/../../pwa/sw.js`, 'utf8'))(self, caches, fetch, AppRequest, 'new', Object.keys(site));
   return {
     stores,
+    async install() {
+      let work!: Promise<unknown>;
+      listeners.install({ waitUntil: (given: Promise<unknown>) => { work = given; } });
+      await work;
+    },
     async activate() {
       const waits: Promise<unknown>[] = [];
       listeners.activate({ waitUntil: (work: Promise<unknown>) => waits.push(work) });
@@ -65,4 +76,12 @@ describe('what the hum listener downloads (melody-from-audio) is its own to keep
     expect(await worker.answers('https://app.example/omr/ort-1.31.1/ort-wasm.wasm')).toBe(true);
     expect(worker.stores.get('hangvilla-runtime-v1')?.size).toBe(2);
   });
+});
+
+test('a site caught while it is being replaced is not installed: that app would never open again', async () => {
+  const page = '<script src="/assets/index-new.js"></script>';
+  await startWorker({}, { '/index.html': page, '/assets/index-new.js': 'code' }).install();
+  // The page comes back for a script that is not there yet; or the page is still the old one.
+  await expect(startWorker({}, { '/index.html': page, '/assets/index-new.js': page }).install()).rejects.toThrow('not there yet');
+  await expect(startWorker({}, { '/index.html': page.replace('new', 'old'), '/assets/index-new.js': 'code' }).install()).rejects.toThrow('another version');
 });

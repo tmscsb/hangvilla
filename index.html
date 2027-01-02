@@ -28,6 +28,28 @@
     <title>Hangvilla — choir scores</title>
   </head>
   <body>
+    <script>
+      // The app's own files did not load: without the copy on the device, once; then say so.
+      addEventListener('error', async event => {
+        if (event.target?.tagName !== 'SCRIPT') return;
+        let again = false;
+        try { again = navigator.onLine && Date.now() - sessionStorage.getItem('hangvilla-repaired') > 60000; } catch {}
+        if (again) {
+          sessionStorage.setItem('hangvilla-repaired', Date.now());
+          try {
+            for (const name of await caches.keys()) if (name.startsWith('hangvilla-app-')) await caches.delete(name);
+            for (const worker of await navigator.serviceWorker.getRegistrations()) await worker.unregister();
+          } catch {}
+          return setTimeout(() => location.reload(), 1500);
+        }
+        document.querySelector('#opening p').textContent = 'Hangvilla could not be loaded. Your scores are safe.';
+        document.querySelector('#opening i').hidden = true;
+        const button = document.querySelector('#opening button');
+        button.textContent = 'Try again';
+        button.hidden = false;
+        button.onclick = () => location.reload();
+      }, true);
+    </script>
     <div id="app"></div>
     <!-- Shown until the app is drawn, and while a new version loads (src/lib/opening.ts). -->
     <div id="opening" role="status">
