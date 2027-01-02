@@ -1,106 +1,74 @@
-import type * as ToneLib from 'tone';
+/** The piano: its recorded notes, and playing them on the speaker or into a file. */
+import { readyContext, runningContext, wakeOnTaps } from '$lib/audio-context';
 import { createPlaybackMixer, type PianoSample, type PlaybackMixer } from '$lib/playback-mixer';
 
-/**
- * Tone.js is big: it comes in its own file, fetched at once but not holding up the first
- * paint of the score. Null until it is there.
- */
-let Tone: typeof ToneLib | null = null;
-let tonePromise: Promise<typeof ToneLib> | null = null;
+export { audioNow } from '$lib/audio-context';
 
-function loadTone(): Promise<typeof ToneLib> {
-  tonePromise ??= import('tone').then(module => (Tone = module)).catch(error => {
-    tonePromise = null;
+/** The Salamander piano, every third half-tone from A0 (21) to A7 (105). */
+const SAMPLES_AT = 'https://tonejs.github.io/audio/salamander/';
+const SAMPLE_NAMES = ['C', 'Cs', 'D', 'Ds', 'E', 'F', 'Fs', 'G', 'Gs', 'A', 'As', 'B'];
+const SAMPLE_MIDIS = Array.from({ length: 29 }, (_, index) => 21 + index * 3);
+
+type Piano = (midi: number) => PianoSample;
+let piano: Piano | null = null;
+let pianoPromise: Promise<Piano> | null = null;
+
+/** The piano's sounds, downloaded once and shared by playback and audio export. */
+function loadPiano(): Promise<Piano> {
+  pianoPromise ??= (async () => {
+    // Decoded away from the speaker, which a browser starts only in a tap.
+    const decoder = new OfflineAudioContext(1, 1, 44100);
+    const samples = await Promise.all(SAMPLE_MIDIS.map(async midi => {
+      const response = await fetch(`${SAMPLES_AT}${SAMPLE_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}.mp3`);
+      if (!response.ok) throw new Error(`Piano sound ${midi}: ${response.status}`);
+      return { midi, buffer: await decoder.decodeAudioData(await response.arrayBuffer()) };
+    }));
+    piano = midi => {
+      const nearest = samples.reduce((best, sample) => (Math.abs(sample.midi - midi) < Math.abs(best.midi - midi) ? sample : best));
+      return { buffer: nearest.buffer, rate: 2 ** ((midi - nearest.midi) / 12) };
+    };
+    return piano;
+  })().catch(error => {
+    pianoPromise = null; // the next try starts a new download
     throw error;
   });
-  return tonePromise;
+  return pianoPromise;
 }
 
-let sampler: ToneLib.Sampler | null = null;
-let loadPromise: Promise<void> | null = null;
-let buffersPromise: Promise<Record<string, ToneLib.ToneAudioBuffer>> | null = null;
-
-const SAMPLE_FILES: Record<string, string> = {
-  A0: 'A0.mp3',
-  C1: 'C1.mp3', 'D#1': 'Ds1.mp3', 'F#1': 'Fs1.mp3', A1: 'A1.mp3',
-  C2: 'C2.mp3', 'D#2': 'Ds2.mp3', 'F#2': 'Fs2.mp3', A2: 'A2.mp3',
-  C3: 'C3.mp3', 'D#3': 'Ds3.mp3', 'F#3': 'Fs3.mp3', A3: 'A3.mp3',
-  C4: 'C4.mp3', 'D#4': 'Ds4.mp3', 'F#4': 'Fs4.mp3', A4: 'A4.mp3',
-  C5: 'C5.mp3', 'D#5': 'Ds5.mp3', 'F#5': 'Fs5.mp3', A5: 'A5.mp3',
-  C6: 'C6.mp3', 'D#6': 'Ds6.mp3', 'F#6': 'Fs6.mp3', A6: 'A6.mp3',
-  C7: 'C7.mp3', 'D#7': 'Ds7.mp3', 'F#7': 'Fs7.mp3', A7: 'A7.mp3',
-};
-
-/** The piano samples, downloaded once and shared by live playback and audio export. */
-function loadBuffers(): Promise<Record<string, ToneLib.ToneAudioBuffer>> {
-  buffersPromise ??= loadTone().then(Tone => new Promise((resolve, reject) => {
-    const buffers: ToneLib.ToneAudioBuffers = new Tone.ToneAudioBuffers({
-      urls: SAMPLE_FILES,
-      baseUrl: 'https://tonejs.github.io/audio/salamander/',
-      onload: () => resolve(Object.fromEntries(Object.keys(SAMPLE_FILES).map(note => [note, buffers.get(note)]))),
-      onerror: reject,
-    });
-  }));
-  return buffersPromise;
+if (typeof window !== 'undefined') {
+  wakeOnTaps();
+  void loadPiano().catch(() => {}); // at once, so it is there before the first tap
 }
 
-function initSampler(): Promise<void> {
-  loadPromise ??= Promise.all([loadTone(), loadBuffers()]).then(([Tone, urls]) => {
-    sampler = new Tone.Sampler({ urls }).toDestination();
-  }).catch(error => {
-    // Forget the failed download, so the next try starts a new one.
-    loadPromise = null;
-    buffersPromise = null;
-    throw error;
-  });
-  return loadPromise;
-}
-
-// Kick off loading immediately so samples are ready before first interaction
-void initSampler().catch(() => {});
-
-function midiToNote(midi: number): string {
-  const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-  return `${names[midi % 12]}${Math.floor(midi / 12) - 1}`;
-}
+/** Single notes, as they are typed or tapped. */
+let keys: { mixer: PlaybackMixer; context: AudioContext } | null = null;
+/** A tapped note that cannot sound this soon is left out: late, it would only confuse. */
+const LATE_MS = 400;
 
 export function playMidi(midi: number, duration = 1.0): void {
-  if (!Tone) return;
-  void Tone.start();
-  if (!sampler?.loaded) return;
-  sampler.triggerAttackRelease(midiToNote(midi), Math.max(0.03, duration), undefined, 0.76);
-}
-
-/** Wake the audio and wait for the piano; false if its sounds could not be loaded. */
-export async function ensureAudioReady(): Promise<boolean> {
-  try {
-    // Started without waiting when Tone is already there: some browsers wake the audio only during the tap itself.
-    const tone = Tone ?? await loadTone();
-    await tone.start();
-    await initSampler();
-  } catch {
-    return false;
-  }
-  return !!sampler?.loaded;
-}
-
-/** The audio clock: what is heard right now. */
-export function audioNow(): number {
-  return Tone?.immediate() ?? 0;
-}
-
-/** A mixer for one playback run, playing the piano samples; null if they could not be loaded. */
-export async function openPlaybackMixer(): Promise<PlaybackMixer | null> {
-  if (!(await ensureAudioReady())) return null;
-  const tone = await loadTone();
-  const buffers = await loadBuffers();
-  const samples = Object.entries(buffers).map(([note, buffer]) => ({ midi: tone.Frequency(note).toMidi(), buffer: buffer.get()! }));
-  const sampleFor = (midi: number): PianoSample => {
-    const nearest = samples.reduce((best, sample) => (Math.abs(sample.midi - midi) < Math.abs(best.midi - midi) ? sample : best));
-    return { buffer: nearest.buffer, rate: 2 ** ((midi - nearest.midi) / 12) };
+  const tapped = Date.now();
+  const sound = (context: AudioContext | null) => {
+    if (!context || !piano || Date.now() - tapped > LATE_MS) return;
+    if (keys?.context !== context) keys = { mixer: createPlaybackMixer(context, node => node.connect(context.destination), piano), context };
+    keys.mixer.note('keys', midi, context.currentTime, Math.max(0.03, duration), 0.76);
   };
-  const context = tone.getContext().rawContext as unknown as BaseAudioContext;
-  return createPlaybackMixer(context, node => tone.connect(node, tone.getDestination()), sampleFor);
+  const ready = readyContext();
+  if (ready) sound(ready);
+  else void runningContext().then(sound);
+}
+
+/** Wake the sound and wait for the piano, should it not be there yet. */
+export async function ensureAudioReady(): Promise<void> {
+  await Promise.all([runningContext(), loadPiano().catch(() => null)]);
+}
+
+/** A mixer for one playback run, playing the piano; or why there is none, in words for the user. */
+export async function openPlaybackMixer(): Promise<PlaybackMixer | string> {
+  // Both at once: the sound has to be woken during the tap itself.
+  const [context, sampleFor] = await Promise.all([runningContext(), loadPiano().catch(() => null)]);
+  if (!sampleFor) return 'The piano sounds could not be loaded. Check the connection and try again.';
+  if (!context) return 'The sound did not start. Tap Play once more.';
+  return createPlaybackMixer(context, node => node.connect(context.destination), sampleFor);
 }
 
 /** A note to sound: MIDI pitch, start and length in seconds, velocity 0–1. */
@@ -113,13 +81,9 @@ export interface SoundEvent {
 
 /** Render notes with the playback piano, faster than real time, to one mono channel. */
 export async function renderPiano(events: SoundEvent[], seconds: number, sampleRate = 44100): Promise<Float32Array> {
-  const [tone, urls] = await Promise.all([loadTone(), loadBuffers()]);
-  const rendered = await tone.Offline(async () => {
-    const piano = new tone.Sampler({ urls }).toDestination();
-    await tone.loaded();
-    for (const event of events) {
-      piano.triggerAttackRelease(midiToNote(event.midi), Math.max(0.03, event.duration), event.time, event.velocity);
-    }
-  }, seconds, 1, sampleRate);
-  return rendered.getChannelData(0);
+  const sampleFor = await loadPiano();
+  const context = new OfflineAudioContext(1, Math.ceil(seconds * sampleRate), sampleRate);
+  const mixer = createPlaybackMixer(context, node => node.connect(context.destination), sampleFor);
+  for (const event of events) mixer.note('all', event.midi, event.time, Math.max(0.03, event.duration), event.velocity);
+  return (await context.startRendering()).getChannelData(0);
 }

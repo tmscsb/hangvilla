@@ -1,8 +1,7 @@
 /**
  * The sound of one playback run. Every note and click is booked on the audio clock ahead
  * of time, so the mixer keeps hold of each one: closing it takes back what has not sounded
- * yet and fades out what is sounding. (Tone's Sampler can't: once a note's release is
- * booked, `releaseAll` no longer knows about the note.)
+ * yet and fades out what is sounding.
  *
  * Each part has its own channel, so muting or softening a part is heard at once, also on
  * notes that are already booked.
@@ -26,7 +25,7 @@ export interface PlaybackMixer {
 
 /** Long enough not to click, short enough to feel instant. */
 const STOP_FADE_SEC = 0.03;
-/** How quickly the piano's strings are damped after a note (as Tone's Sampler does in audio export). */
+/** How quickly the piano's strings are damped after a note. */
 const DAMP_SEC = 0.018;
 const DAMP_TAIL_SEC = 0.2;
 const CLICK_SEC = 0.05;

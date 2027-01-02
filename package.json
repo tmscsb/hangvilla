@@ -39,7 +39,6 @@
     "jspdf": "4.2.1",
     "melody-from-audio": "./vendor/melody-from-audio-0.1.1.tgz",
     "opensheetmusicdisplay": "3.0.0",
-    "pdfjs-dist": "6.5.438",
-    "tone": "15.1.22"
+    "pdfjs-dist": "6.5.438"
   }
 }

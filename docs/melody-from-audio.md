@@ -28,8 +28,8 @@ Hangvilla's own `/assets/`.
 
 ## The microphone
 
-It has an audio context of its own (`mic-sound.ts`): Tone.js wraps the app's, and the browser's
-`AudioWorkletNode` takes no wrapped one.
+It has an audio context of its own (`mic-sound.ts`): an iPhone that opens the microphone
+may change or interrupt the one that asked, and playback (`src/lib/audio-context.ts`) keeps its own.
 
 ## Limits
 

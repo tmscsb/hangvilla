@@ -128,13 +128,14 @@ async function run(timeline: PlaybackTimeline, target: PlayTarget): Promise<void
   target.onStart();
 
   const output = await openPlaybackMixer();
-  if (stopped) {
-    output?.close();
+  if (typeof output === 'string') {
+    if (stopped) return;
+    self.stop();
+    target.onError(output);
     return;
   }
-  if (!output) {
-    self.stop();
-    target.onError('The piano sounds could not be loaded — check the connection and try again');
+  if (stopped) {
+    output.close();
     return;
   }
   mixer = output;

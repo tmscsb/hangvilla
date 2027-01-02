@@ -10,6 +10,7 @@
   import ChevronLeft from '@lucide/svelte/icons/chevron-left';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Check from '@lucide/svelte/icons/check';
+  import Undo2 from '@lucide/svelte/icons/undo-2';
   import X from '@lucide/svelte/icons/x';
 
   let canvas = $state<HTMLCanvasElement | null>(null);
@@ -104,7 +105,7 @@
   <div class="ck-row">
     <div class="ck-text">
       <strong class="bar-name">{barsLabel(app.currentSheet, index)}</strong>
-      {#if checks.length}
+      {#if checks.length && remaining}
         <ul class={{ 'ck-done': !open }}>
           {#each checks as check, at (at)}
             <li>{check.voice ? `${VOICE_LETTERS[check.voice]}: ` : ''}{check.message}</li>
@@ -120,8 +121,11 @@
         {#if open}
           <button class="ck-btn ck-ok" onclick={markChecked}><Check size={16} /> Compared</button>
         {:else}
-          <button class="ck-btn" onclick={() => measureId && readingCheck.setDone(measureId, false)} title="Mark as not compared yet"><Check size={16} /> Done</button>
+          <button class="ck-btn" onclick={() => measureId && readingCheck.setDone(measureId, false)} title="Mark as not compared yet"><Undo2 size={16} /> Undo</button>
         {/if}
+      {/if}
+      {#if !remaining}
+        <button class="ck-btn ck-ok" onclick={() => { readingCheck.open = false; }}><Check size={16} /> Done</button>
       {/if}
       <button class="ck-btn" onclick={() => after !== undefined && app.goToMeasure(after)} disabled={after === undefined} aria-label="Next bar to compare" title="Next bar to compare">
         {#if !checks.length && after !== undefined}<span class="ck-next">Next</span>{/if}<ChevronRight size={18} />

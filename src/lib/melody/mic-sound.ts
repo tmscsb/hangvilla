@@ -1,6 +1,6 @@
 /**
- * The sound the microphone is lent. It has an audio context of its own: Tone.js wraps the one the
- * app plays through, and a wrapped one takes no AudioWorkletNode of the browser's.
+ * The sound the microphone is lent. It has an audio context of its own: an iPhone that opens
+ * the microphone may change or interrupt the one that asked, and the app's playback keeps its own.
  */
 let context: AudioContext | null = null;
 

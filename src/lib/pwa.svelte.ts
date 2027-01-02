@@ -3,6 +3,8 @@
  * (pwa/sw.js), updating to a new version, the "Install" prompt, and files handed over
  * by the system (shared from another app, or opened with Hangvilla).
  */
+import { RETURNED_MS, newestVersion } from './opening';
+
 const SHARED_CACHE = 'hangvilla-shared-v1';
 /** How often an app left open looks for a new version. */
 const CHECK_EVERY_MS = 5 * 60_000;
@@ -32,7 +34,6 @@ class Pwa {
   /** The new version has taken over (perhaps from another tab): this page is the old one. */
   private outdated = false;
   private switching = false;
-  /** 0 while the app is untouched since it opened. */
   private lastInput = 0;
   private installEvent: InstallPromptEvent | null = null;
 
@@ -56,6 +57,7 @@ class Pwa {
   }
 
   private async register(): Promise<void> {
+    this.lastInput = Date.now(); // the newest version has just been asked for
     const touched = () => { this.lastInput = Date.now(); };
     for (const type of ['pointerdown', 'keydown', 'wheel', 'touchmove']) window.addEventListener(type, touched, { capture: true, passive: true });
     try {
@@ -80,7 +82,13 @@ class Pwa {
       registration.addEventListener('updatefound', () => watch(registration.installing));
       // The browser itself only looks when the app is opened, and an app can stay open for days.
       const check = () => { if (document.visibilityState === 'visible') void registration.update().catch(() => {}); };
-      document.addEventListener('visibilitychange', check);
+      // A phone brings the app back from the background without loading it: that is opening it too.
+      let leftAt = 0;
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') leftAt = Date.now();
+        else if (Date.now() - leftAt > RETURNED_MS && !this.busy()) void newestVersion({ busy: () => this.busy(), beforeReload: rememberScroll });
+        else check();
+      });
       window.addEventListener('focus', check);
       window.addEventListener('online', check);
       setInterval(check, CHECK_EVERY_MS);
@@ -90,8 +98,8 @@ class Pwa {
   }
 
   /**
-   * A new version switches on by itself, without a word: at once when the app was just
-   * opened or is in the background, otherwise at the first pause, so nobody is interrupted
+   * As the app opens a new version comes first (opening.ts). One that appears later switches on
+   * by itself, without a word: at once in the background, otherwise at the first pause, so nobody is interrupted
    * mid-work. The page saves as it closes (App.svelte), so the reload loses nothing written.
    */
   private switchWhenQuiet(): void {
@@ -104,19 +112,13 @@ class Pwa {
         return;
       }
       this.switching = false;
-      if (this.outdated) this.reload();
+      if (this.outdated) {
+        rememberScroll();
+        window.location.reload();
+      }
       else this.registration?.waiting?.postMessage('skip-waiting'); // then: controllerchange
     };
     attempt();
-  }
-
-  /** Reload where the reader was: the score scrolls in its own area, which browsers do not restore. */
-  private reload(): void {
-    const scroller = document.querySelector('[data-score-scroll]');
-    try {
-      if (scroller) sessionStorage.setItem(SCROLL_KEY, JSON.stringify([scroller.scrollLeft, scroller.scrollTop]));
-    } catch { /* no storage: the page opens at its top */ }
-    window.location.reload();
   }
 
   async install(): Promise<boolean> {
@@ -131,6 +133,14 @@ class Pwa {
 }
 
 export const pwa = new Pwa();
+
+/** To reload where the reader was: the score scrolls in its own area, which browsers do not restore. */
+function rememberScroll(): void {
+  const scroller = document.querySelector('[data-score-scroll]');
+  try {
+    if (scroller) sessionStorage.setItem(SCROLL_KEY, JSON.stringify([scroller.scrollLeft, scroller.scrollTop]));
+  } catch { /* no storage: the page opens at its top */ }
+}
 
 /** After an update's reload: scroll back once the score is drawn tall enough, unless the reader moves first. */
 export function restoreScroll(scroller: HTMLElement): void {

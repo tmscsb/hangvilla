@@ -6,19 +6,21 @@
  *
  * - The app's files are fetched once when the worker installs, and served from there.
  * - A new version installs beside the running one and takes over when the app asks
- *   (at the first pause, see src/lib/pwa.svelte.ts) or when every Hangvilla tab has been closed.
+ *   (as the app opens, or at the first pause, see src/lib/pwa.svelte.ts) or when every Hangvilla tab has been closed.
  * - Big files only some people need (the note reader's engine) are kept the first time
  *   they are fetched. The reader's models are not cached here: the app keeps them in its
  *   own files (see src/lib/omr/models.ts).
  * - What "New score from a hum" downloads, its models and its engine, is kept by the package
  *   melody-from-audio in a cache of its own. This worker neither keeps a second copy nor clears
  *   that cache: the user sees and deletes those files in the app.
+ * - The piano's sounds come from another site, and are kept too: music without a connection.
  * - Photos or PDFs shared to Hangvilla from another app are parked for the app to pick up.
  */
 /* global VERSION, PRECACHE_URLS */
 const PRECACHE = `hangvilla-app-${VERSION}`;
 const RUNTIME = 'hangvilla-runtime-v1';
 const SHARED = 'hangvilla-shared-v1';
+const PIANO = 'https://tonejs.github.io/audio/';
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 
 self.addEventListener('install', event => {
@@ -125,6 +127,10 @@ self.addEventListener('fetch', event => {
 
   if (FONT_HOSTS.includes(url.hostname)) {
     event.respondWith(freshenInBackground(request));
+    return;
+  }
+  if (url.href.startsWith(PIANO)) {
+    event.respondWith(keepFirstFetch(request));
     return;
   }
   if (url.origin !== self.location.origin) return;

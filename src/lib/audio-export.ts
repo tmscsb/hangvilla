@@ -2,7 +2,7 @@
  * Audio export: the score as MP3 files that sound like the app's playback, one for
  * everyone and one per voice to practise with (that voice loud, the others soft or muted).
  *
- * Each voice is rendered once (Tone.js offline, same piano as playback), then the mixes
+ * Each voice is rendered once (offline, the same piano as playback), then the mixes
  * are sums of those stems, so five files cost four renders, not twenty.
  */
 import type { Sheet } from './music';
